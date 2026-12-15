@@ -147,10 +147,16 @@ numbers, so raw out-of-order segments belong in the packet analyzer.
 
 The [ruleexpr package](ruleexpr/) has a hand-written lexer, precedence parser,
 bytecode compiler and stack VM. The compiler emits local slot indices, constants
-and branch targets in one pass. Short-circuit conditions and ternaries skip
-unused branches. The VM resolves host names on first use, shares a budget across
-nested calls and clears reusable frames after a run. Programs that can capture
-their environment use private frames. No goroutine is started for an expression.
+and branch targets, then fuses byte and length comparisons and simple byte
+reductions. An eligible loop can sum, subtract, AND, OR or XOR bytes into an
+integer with an optional constant mask. The fast path charges the same
+instruction budget and preserves the last key and value. Other types, host
+calls and loops with side effects use ordinary bytecode.
+
+Short-circuit conditions and ternaries skip unused branches. The VM resolves host
+names on first use, shares a budget across nested calls and clears reusable
+frames after a run. Programs that can capture their environment use private
+frames. No goroutine is started for an expression.
 
 ```go
 func countMatches(payloads [][]byte) (int, error) {
@@ -249,70 +255,127 @@ concurrent reuse of a compiled definition.
 
 ## Performance
 
-Measurements below are medians of five runs on an Apple M1 Ultra, macOS
-arm64, Go 1.22.12, CGO enabled, one Go execution thread (`-cpu 1`) and one
-reassembly worker. The machine was shared and under load. The old and new
-binaries ran sequentially, reversing order on alternating rounds. Each
-benchmark used a 500 ms target. The ranges show the observed minimum and
-maximum across runs. Actual link capacity depends on the workload and host.
+### How much traffic can one worker decode?
 
-### Expression and operator costs
+On the Linux runner one worker decoded **677 Mbit/s** of captured frames
+with 1 KiB MQTT bodies and **3.14 Gbit/s** with 64 KiB bodies. The same worker
+handled **80,754 DNS queries/s** on the small-packet workload.
 
-The baseline is [486c0c1](https://github.com/yaklang/shark/commit/486c0c179c9f515086877f4d975b57a26f7e4b6a)
-with the same benchmark functions. `Eval` includes a warm cache lookup.
-`Program.Run` skips it. The guard checks length and two bytes. The scan sums
-64 bytes modulo 256. The node operator reads flags from context and attaches
-version metadata to a prebuilt node. Its timing includes host binding.
+Each replay reads a PCAP from memory,
+processes Ethernet and IPv4, tracks transport state, decodes messages and
+delivers events to a callback through EOF. For TCP it also reassembles bytes
+and frames MQTT messages. The final row measures only TCP reassembly and a
+byte-counting callback. It skips all application work.
 
-| Operation | Baseline ns/op | Bytecode ns/op (range) | B/op before → after | Allocs/op before → after |
+The [Linux measurement](https://github.com/yaklang/shark/actions/runs/49480916217) used
+an AMD EPYC 7763 (amd64), Go 1.22.12 with CGO, one Go execution
+thread and one reassembly worker. Each number is the median of three 500 ms
+benchmark samples on the same runner. The comparisons below use `036de57` with
+`ee9db5d`. The latter predates the fix that keeps transferred buffers charged
+through session admission. Check the latest CI artifact for each revision.
+
+| Workload | Base frame Mbit/s | Frame Mbit/s | Payload Mbit/s | Packets/s | Messages/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DNS 29 B | 33.7 | **45.9** | 18.7 | 80,754 | 80,754 |
+| MQTT 128 B | 95.7 | **107** | 103 | 9,018 | 96,290 |
+| MQTT 1 KiB | 579 | **677** | 653 | 56,121 | 79,344 |
+| MQTT 16 KiB | 2,600 | **2,695** | 2,599 | 223,283 | 20,130 |
+| MQTT 64 KiB | 3,180 | **3,140** | 3,027 | 260,170 | 6,134 |
+| TCP reassembly only | 10,758 | **9,977** | 9,620 | 826,478 | — |
+
+The MQTT [benchmark](pcaputil/bandwidth_test.go) starts with SYN and one
+CONNECT, sends a continuous stream of 16 to 1,024 PUBLISH messages on one
+connection, then closes with FIN. TCP segments carry up to 1,460 bytes. A
+segment can include parts of multiple messages. The size in the table is the
+application body of each PUBLISH. The benchmark checks the message count,
+the total bytes delivered and the length and boundary bytes of every payload.
+The [DNS workload](shark_test.go) repeats the same 29-byte UDP query 1,024
+times. It checks decoded event counts and field presence.
+
+- **Payload Mbit/s** counts unique transport payload including application
+  headers. Go reports this as decimal MB/s. Multiply by eight for Mbit/s.
+- **Frame Mbit/s** counts captured Ethernet bytes including IP and transport
+  headers. It excludes the PCAP file and record headers, Ethernet FCS,
+  preamble and inter-frame gaps. Packets/s counts captured frames including
+  TCP control packets. Messages/s includes CONNECT.
+- **Capacity planning** needs both rates. A 1 Gbit/s stream of 71-byte
+  captured DNS frames would require about 1.76 million packets/s on this
+  accounting basis. Large PUBLISH messages amortize the cost of field maps,
+  session correlation and callback delivery over many more bytes.
+
+These are offline replay measurements. They exclude NIC loss, storage, JSON
+formatting, matching and downstream work. One flow stays on one worker.
+Measure representative captures with your callback, flow count, message sizes
+and arrival order before provisioning a live capture service.
+
+### Independent arm64 comparison
+
+Five interleaved runs compared [the merge of #1](https://github.com/yaklang/shark/commit/036de570f6576e206b1f9b5b90e6119e53fbcd28)
+and the optimized version with identical benchmark code. The host was a shared Apple M1
+Ultra running macOS, Go 1.22.12 and CGO. The binaries ran sequentially, with
+order reversed on alternating rounds. Each sample targeted 500 ms with
+`-cpu 1` and one reassembly worker. Values are medians. Ranges are the lowest
+and highest observed samples.
+
+| Workload | Previous frame Mbit/s | Current frame Mbit/s (range) | Allocations per replay, previous → current |
+| --- | ---: | ---: | ---: |
+| DNS/UDP | 12.4 | 18.3 (12.9–27.3) | 112,108 → 82,390 |
+| MQTT 128 B | 34.1 | 37.3 (32.9–49.4) | 50,985 → 40,553 |
+| MQTT 1 KiB | 241 | 234 (167–314) | 53,265 → 41,569 |
+| MQTT 16 KiB | 854 | 1,076 (712–1,284) | 5,788 → 4,034 |
+| MQTT 64 KiB | 1,291 | 1,095 (921–1,488) | 3,179 → 2,161 |
+| TCP reassembly only | 3,919 | 3,632 (3,019–4,205) | 131 → 131 |
+
+The allocation reductions were consistent. Timings varied under load and
+the 1 KiB and 64 KiB replay medians were lower on this host. TCP can transfer
+a complete privately buffered message to an event. Borrowed bytes, coalesced
+prefixes and small slices of large buffers still require copies. MQTT validates
+and projects fields using local scratch space. DNS keeps one immutable private
+copy of the decoded tree for field and session queries. Callers can still retain
+events and modify the results of `Decode` independently.
+
+A separate segmentation test splits each of 256 1 KiB PUBLISH messages in
+half. Ordered input delivered 25.87 MB/s of unique TCP payload. Sending the
+second half twice before the first delivered 29.75 MB/s. Both runs produced
+257 decoded messages, including CONNECT. The timing ranges overlap. The
+reordered workload took 13,576 allocations per capture, up from 12,297 for
+ordered input.
+
+### VM costs
+
+The same arm64 comparison measured a compiled `Program.Run` using an existing
+binding map. These timings cover expression evaluation alone. The native MQTT
+and DNS decoders above do not run this sum for each packet.
+
+| Operation | Previous ns/op | Current ns/op | B/op before → after | Allocs/op before → after |
 | --- | ---: | ---: | ---: | ---: |
-| `Eval/Guard` | 661 | 421 (266–562) | 66 → 0 | 5 → 0 |
-| `Eval/Scan64` | 30,837 | 8,175 (5,231–10,615) | 1,216 → 0 | 137 → 0 |
-| `OperatorBindings` | 26,773 | 1,345 (1,223–1,900) | 12,056 → 144 | 128 → 5 |
-| `Program/Guard` | — | 305 (286–423) | 0 | 0 |
-| `Program/Scan64` | — | 7,313 (6,857–8,079) | 0 | 0 |
-| Compile the scan from source | — | 9,764 (8,529–10,566) | 3,104 | 18 |
+| Length and two byte checks | 430 | 286 | 0 → 0 | 0 → 0 |
+| Sum 64 bytes modulo 256 | 8,507 | 309 | 0 → 0 | 0 → 0 |
+| Sum 1,460 bytes into an integer | 213,248 | 1,125 | 11,320 → 8 | 1,415 → 1 |
+| Compile the 64-byte scan | 8,879 | 11,379 | 3,104 → 3,200 | 18 → 20 |
 
-The two warm expression cases reached zero allocations. Other rules can
-allocate for strings, collections, closures, large integers or reflective Go
-calls. A four-byte [custom rule](rule_test.go) including tree construction,
-two extension calls and field projection measured **17.50 µs**, 6,354 B and
-81 allocations per message. Retain compiled rules across messages.
+On the Linux runner the guard took 108 ns, the 64-byte scan took 137 ns
+and the 1,460-byte sum took 834 ns. These represent 1.84×, 30.3× and 88.2×
+the previous execution rates, respectively.
 
-### Decoding and replay throughput
+The optimizer adds work at compile time. Reuse a compiled program. A complete
+four-byte [custom rule](rule_test.go) including tree construction, two Go
+extension calls and field projection measured 26.15 µs and 81 allocations.
+Closures, strings, collections and reflective calls can still allocate.
 
-| Workload | Time per operation (range) | Messages/s | Useful MB/s | Useful Mbit/s |
-| --- | ---: | ---: | ---: | ---: |
-| One 29-byte DNS query, `ParseStructured` | 4.17 µs (3.20–5.08) | 239,751 | 6.95 | 55.6 |
-| PCAP with 1,024 DNS/UDP queries | 34.39 ms (31.51–44.19) | 29,779 | 0.86 | 6.9 |
-| MQTT/TCP PCAP, ordered segments | 8.36 ms (7.89–10.48) | 30,748 | 31.55 | 252.4 |
-| MQTT/TCP PCAP, reordered plus duplicates | 7.91 ms (6.01–10.18) | 32,479 | 33.32 | 266.6 |
-
-Each replay reads an in-memory capture through EOF and checks decoded event
-counts and fields. The MQTT session has one CONNECT and 256 PUBLISH messages
-with 1,024-byte payloads. Each PUBLISH is split in half. The reordered version
-delivers the second half twice before the first half. Both deliver exactly
-257 messages. Their timing ranges overlap. The extra segments increased
-median allocations from 15,636 to 16,660 per capture.
-
-Throughput counts unique application bytes including protocol headers
-(29,696 bytes per DNS replay and 263,696 per MQTT replay). It excludes capture
-records, link/IP/transport headers and retransmitted bytes. MB and Mbit use
-decimal units. Disk, live device loss, JSON output and extra callback work are
-outside these measurements. Small packets cost more per byte. Benchmark your
-own message sizes, flow count, arrival order and field projection before sizing
-a deployment.
+### Reproduce the measurements
 
 ```sh
 go test -p 1 -run '^$' -cpu 1 -benchmem -benchtime=500ms -count=5 \
-  -bench '^Benchmark(Eval|Program|Compile|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' \
+  -bench '^Benchmark(Eval|Program|Compile|PayloadSum|Traffic|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' \
   ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil
 ```
 
 The [expression](ruleexpr/benchmark_test.go), [operator](bin-parser/parser/stream_parser/bytecode_test.go),
-[DNS](shark_test.go) and [TCP replay](pcaputil/bandwidth_test.go) benchmarks
-are part of the repository. CI publishes three samples in the Actions summary
-and fails on incorrect results. Timings on shared runners can vary.
+DNS and TCP benchmarks run in CI. The Actions summary shows three samples.
+The `shark-benchmarks` artifact keeps raw results for 30 days, including a PR
+base comparison when the harness is compatible. Incorrect results fail the
+current build. Timing is informational on shared runners.
 
 ### Mixed captures and incomplete traffic
 
@@ -324,8 +387,10 @@ The benchmark accepts only the expected capture errors and requires the same
 decoded byte count on every iteration. This ratio measures byte coverage of
 those eight files. It does not estimate accuracy across the full corpus.
 
-Median replay time was 5.89 ms per batch (5.13–7.03 ms). Median input
-throughput was 113.4 Mbit/s, with 13.67 MB/s of decoded message bytes.
+The arm64 median was 7.25 ms per batch (5.13–8.51 ms). Input throughput was
+92.15 Mbit/s of delivered transport payload, with 11.11 MB/s of decoded
+message bytes. On Linux the median was 3.40 ms per batch, 196.7 Mbit/s of
+input and 23.71 MB/s decoded. This workload includes per-file setup and teardown.
 
 ```sh
 go test ./pcaputil -cpu 1 -count=5 -benchtime=500ms -benchmem \
@@ -365,9 +430,10 @@ go test -race ./ruleexpr .
 go test -run '^$' -fuzz '^FuzzCompile$' -fuzztime 30s ./ruleexpr
 ```
 
-Changes to `main` require a pull request, two approvals and all six required
-checks. New commits dismiss stale approvals. Resolve review conversations and
-update the branch against `main` before merging.
+Branch protection on `main` requires a pull request, two approvals and all six
+required checks. New commits dismiss stale approvals. Resolve conversations
+and update the branch against `main` before merging. Repository administrators
+can bypass these requirements.
 
 ## Dependencies and license
 
