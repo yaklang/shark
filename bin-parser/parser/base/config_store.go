@@ -42,7 +42,10 @@ func configWriteOption(key string, value any) NodeConfigFun {
 }
 
 func (s *configStore) exposeReplayLocked() {
-	s.expandLocked()
+	if s.configStoreLegacy == nil {
+		s.expandCompactLocked(true)
+		return
+	}
 	i, ok := s.findLocked(CfgOptionFuns)
 	if !ok {
 		return
@@ -328,6 +331,28 @@ func (s *configStore) copyInto(target *configStore) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.exposeReplayLocked()
+	// The first SetItem inserts the journal at position one. When the
+	// source has that layout, copying the second entry would immediately
+	// replace the first temporary journal with the source's option slice.
+	// Copy the final ordered entries directly and perform the same appends,
+	// one at a time, so writes through spare callback capacity still alias.
+	if len(s.entries) >= 2 && len(s.entries) <= 16 && s.entries[1].key == CfgOptionFuns {
+		if options, ok := s.entries[1].value.([]NodeConfigFun); ok {
+			dst := &configStoreLegacy{}
+			if len(s.entries) <= len(dst.inline) {
+				dst.entries = dst.inline[:len(s.entries)]
+			} else {
+				dst.entries = make([]configEntry, len(s.entries), 16)
+			}
+			copy(dst.entries, s.entries)
+			for _, entry := range s.entries[1:] {
+				options = append(options, configWriteOption(entry.key, entry.value))
+			}
+			dst.entries[1].value = options
+			target.configStoreLegacy = dst
+			return
+		}
+	}
 	for _, entry := range s.entries {
 		target.setConfigItemLocked(entry.key, entry.value, 4)
 	}

@@ -156,6 +156,9 @@ type capturedPacket struct {
 	presentation          packetPresentation
 	reference             pcaputil.PacketReference
 	events                []*pcaputil.ProtocolEvent
+	// Only the bounded statistics queue holds the physical decode.
+	physicalPacket        gopacket.Packet
+	observedHeaders       []string
 	observedPDUs          []map[string]any
 	countOnly             bool
 	publishedPDUs         []map[string]any
@@ -203,6 +206,7 @@ func startCapture(parent context.Context, src *captureSource, cfg captureConfig,
 	} // body ownership shares capture backpressure
 	s := &captureSession{packets: make(chan *capturedPacket, queue), done: make(chan struct{}), cancel: cancel, streams: newStreamStore(cfg.maxStreams, cfg.streamBytes)}
 	s.streams.captureReplay = src.offline
+	s.streams.countOnly = cfg.countOnly
 	go func() {
 		defer close(s.packets)
 		defer close(s.done)
@@ -222,7 +226,10 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 	if cfg.protocolHistoryMiB > 0 {
 		bytes = cfg.protocolHistoryMiB << 20
 	}
-	history, _ := pcaputil.NewProtocolInspector(messages, bytes)
+	var history *pcaputil.ProtocolInspector
+	if !cfg.countOnly {
+		history, _ = pcaputil.NewProtocolInspector(messages, bytes)
+	}
 	if s.streams != nil {
 		s.streams.mu.Lock()
 		s.streams.history = history
@@ -246,6 +253,17 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 	}
 	if src.offline {
 		options = append(options, pcaputil.WithCaptureReplayClock())
+	}
+	if cfg.countOnly {
+		// Feed publishes the original physical packet after all protocol
+		// callbacks. Reuse it for the domain and frame summary. The earlier
+		// transport observer only requires the reader's section and interface.
+		options = append(options, pcaputil.WithEveryPacket(func(p gopacket.Packet) {
+			if current != nil && p != nil {
+				current.physicalPacket = p
+				current.reference.Domain = pcaputil.CapturePacketEvidence(p).Domain
+			}
+		}))
 	}
 	options = append(options, pcaputil.WithBeforeTransportPacket(func(packet gopacket.Packet) {
 		if current != nil {
@@ -278,7 +296,9 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			s.streams.nativePacket(flow, conn, refs, ts, current)
 		}
 	}), pcaputil.WithOnProtocolMessage(func(e *pcaputil.ProtocolEvent) {
-		history.OnEvent(e)
+		if history != nil {
+			history.OnEvent(e)
+		}
 		if s.streams != nil {
 			s.streams.observeProtocol(e)
 		}
@@ -302,10 +322,13 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 					if current.fieldsAtObservation {
 						current.recordObservedPDU(e)
 					}
-					if len(current.eventIDs) < 128 {
+					if history != nil && len(current.eventIDs) < 128 {
 						current.eventIDs = append(current.eventIDs, e.ID)
 					}
 					current.presentation.add(e)
+					if cfg.countOnly && current.presentation.networkRefused && len(current.observedHeaders) == 0 {
+						current.observedHeaders = presentationNetworkHeaders(current.presentation, []*pcaputil.ProtocolEvent{e})
+					}
 					if (e.Status == "decoded" || e.Status == "deferred" || protectedSSHEvent(e) || protectedConversationEvent(e)) && (e.Transport == "tcp" || e.Transport == "udp") {
 						current.messageTransport, current.messageSource, current.messageDestination = e.Transport, e.Source, e.Destination
 						current.messageDomain = e.Domain
@@ -470,7 +493,9 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 		if ref.Number == 0 {
 			ref.Number = n
 		}
-		ref.Domain = pcaputil.PacketDomain(data, ci, link)
+		if !cfg.countOnly {
+			ref.Domain = pcaputil.PacketDomain(data, ci, link)
+		}
 		packet := &capturedPacket{physicalRecord: true, countOnly: cfg.countOnly, number: ref.Number, data: data, ci: ci, link: link, history: history, reference: ref, filterObserver: filterObserver}
 		if cfg.freezePacketFields {
 			packet.fieldsAtObservation = true

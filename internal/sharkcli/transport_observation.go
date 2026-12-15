@@ -73,18 +73,24 @@ func (p *capturedPacket) observeTransportHeader(packet gopacket.Packet) {
 		v.HeaderLength, v.PayloadLength = len(t.LayerContents()), len(t.Payload)
 		v.Sequence, v.Acknowledgment = t.Seq, t.Ack
 		v.TCPFlags = uint16(t.LayerContents()[12]&15)<<8 | uint16(t.LayerContents()[13])
-		v.Info = fmt.Sprintf("%d → %d TCP header Seq=%d Ack=%d Payload=%d · sequence acceptance separate", v.SourcePort, v.DestinationPort, t.Seq, t.Ack, len(t.Payload))
+		if !p.countOnly {
+			v.Info = fmt.Sprintf("%d → %d TCP header Seq=%d Ack=%d Payload=%d · sequence acceptance separate", v.SourcePort, v.DestinationPort, t.Seq, t.Ack, len(t.Payload))
+		}
 	case *layers.UDP:
 		if len(t.LayerContents()) != 8 || t.Length != 0 && t.Length < 8 {
 			return
 		}
 		v.Protocol, v.SourcePort, v.DestinationPort = "udp", uint16(t.SrcPort), uint16(t.DstPort)
 		v.HeaderLength, v.PayloadLength = 8, len(t.Payload)
-		v.Info = fmt.Sprintf("%d → %d UDP header Payload=%d · application identity unconfirmed", v.SourcePort, v.DestinationPort, len(t.Payload))
+		if !p.countOnly {
+			v.Info = fmt.Sprintf("%d → %d UDP header Payload=%d · application identity unconfirmed", v.SourcePort, v.DestinationPort, len(t.Payload))
+		}
 	default:
 		return
 	}
 	v.Layers, v.LayersComplete = pcaputil.CaptureTransportLayers(packet)
-	v.Header = bytes.Clone(transport.LayerContents())
+	if !p.countOnly {
+		v.Header = bytes.Clone(transport.LayerContents())
+	}
 	p.transportView = v
 }

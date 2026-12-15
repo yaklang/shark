@@ -425,7 +425,6 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 			e.Raw = w[:len(w):len(w)]
 			if identity, suffix, ok := dnsQueryKey(w); ok && p.name != "mdns" && a.budget.MaxCollectionElements >= 1 {
 				e.nativeDNSObservation = true
-				e.Session = make(map[string]any)
 				e.Completeness = "message"
 				// Queries carry no answer records. Publish their identity
 				// immediately so later responses see the same association.
@@ -536,7 +535,11 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 				}
 			}
 		}
-		if p.name != "rtps" && p.name != "rtps-control" && p.name != "rtps-wire" || err == nil {
+		// A successful deferred event only needs the private projection.
+		// Avoid boxing a map just to discard it at the end of this block.
+		deferFields := err == nil && a.config.Deferred
+		refusedRTPS := err != nil && (p.name == "rtps" || p.name == "rtps-control" || p.name == "rtps-wire")
+		if !deferFields && !refusedRTPS {
 			projection := e.semanticFields
 			if e.ownsNativeFields() {
 				// fields is already the caller-owned Session projection. Keep

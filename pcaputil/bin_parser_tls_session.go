@@ -246,6 +246,14 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	}
 
 	if encrypted {
+		// A borrowed opaque record reconstructs its public fields on
+		// demand. The common no-key path has no other result consumer.
+		opaqueRecord := func() map[string]any {
+			if e.viewTLS != nil {
+				return nil
+			}
+			return map[string]any{"fields": info}
+		}
 		info["Content Visibility"] = "encrypted"
 		if held, err := f.retainTLSEarlyRecord(dir, e, info); held {
 			return map[string]any{"fields": info}, err
@@ -258,13 +266,13 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 			t.notePHAGap(dir)
 			info["Secret Lookup Status"] = "missing-context"
 			f.retainPrecontextFinished(dir, e, info)
-			return map[string]any{"fields": info}, nil
+			return opaqueRecord(), nil
 		}
 		if !tlsSupportedSuite(t.version, t.suite) {
 			t.notePHAGap(dir)
 			info["Secret Lookup Status"] = "unsupported-suite"
 			f.discardPrecontextFinished(dir)
-			return map[string]any{"fields": info}, nil
+			return opaqueRecord(), nil
 		}
 		var err error
 		var early bool
@@ -284,7 +292,7 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 				if len(t.precontext[dir]) != 0 {
 					f.retainPrecontextFinished(dir, e, info)
 				}
-				return map[string]any{"fields": info}, nil
+				return opaqueRecord(), nil
 			}
 		}
 		if !early && err == nil {

@@ -303,9 +303,9 @@ concurrent reuse of a compiled definition.
 
 ### Real mixed traffic on one worker
 
-On an Apple M1 Ultra, the Go SDK processed **100,896 packets/s at 471 Mbit/s**
+On an Apple M1 Ultra, the Go SDK processed **112,439 packets/s at 525 Mbit/s**
 with owned, eagerly decoded events. Reading only event metadata reached
-**133,083 packets/s at 621 Mbit/s**. The rates count captured frame bytes.
+**144,756 packets/s at 676 Mbit/s**. The rates count captured frame bytes.
 This is offline replay with one Go execution thread and one reassembly worker.
 Live capture, sustained packet loss, NIC overhead, logging and downstream
 storage need separate measurements.
@@ -320,19 +320,18 @@ warm-up are excluded.
 
 | SDK workload | Packets/s | Frame Mbit/s | Parser input Mbit/s | Allocated B/packet | Allocations/packet |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Analyze, eager at `f4135a5` | 95,103 | 444 | 368 | 9,024 | 80.9 |
-| Analyze, eager | 100,896 | 471 | 390 | 8,247 | 73.9 |
-| Analyze, deferred at `f4135a5` | 86,212 | 402 | 333 | 8,612 | 77.8 |
-| Analyze, deferred | 107,829 | 503 | 417 | 7,835 | 70.8 |
-| Scan, request every accepted field tree | 110,890 | 518 | 429 | 7,864 | 73.8 |
-| Scan, request only DNS fields | 127,139 | 593 | 492 | 6,274 | 61.3 |
-| Scan, metadata only | 133,083 | 621 | 514 | 6,004 | 59.2 |
+| Analyze, eager at `1dcf35f` | 109,795 | 512 | 424 | 8,247 | 73.9 |
+| Analyze, eager | 112,439 | 525 | 435 | 8,070 | 69.6 |
+| Scan, request every accepted field tree | 119,437 | 557 | 462 | 7,601 | 69.0 |
+| Scan, request only DNS fields | 140,910 | 658 | 545 | 6,010 | 56.6 |
+| Scan, metadata only at `1dcf35f` | 139,915 | 653 | 541 | 6,005 | 59.2 |
+| Scan, metadata only | 144,756 | 676 | 560 | 5,740 | 54.4 |
 
 Medians of five alternating runs per revision on macOS arm64 with Go 1.22.12,
-CGO enabled, 600 ms per sample. The eager harness was copied unchanged into
-`f4135a5`. Allocated bytes measure cumulative heap churn. The eager throughput
-ranges overlap (80–98 kpps before, 78–107 kpps after), so interpret the 6%
-median gain cautiously. Metadata-only Scan ranged from 124 to 136 kpps.
+CGO enabled and a 600 ms benchmark target. The eager ranges overlap
+(106.5–111.1 kpps before, 110.0–116.3 kpps after), so treat the small median
+throughput gain cautiously. The mixed replay allocated 69.6 objects per
+captured packet for owned events and 54.4 for metadata-only views.
 
 Every iteration checks packet, byte, event and accepted message totals.
 Of 7,392 events, 6,050 were accepted, including 4,222 TLS records, 878 DNS
@@ -345,9 +344,10 @@ ordered events, diagnostics, statistics and retained fields against deferred
 `Analyze`.
 
 The separate synthetic small-packet test repeats a 29-byte DNS query in
-71-byte frames. Eager replay went from 155,696 to 161,587 packets/s and
-80.5 to 65.1 allocations/packet. Metadata-only Scan reached 385,457 packets/s
-(219 Mbit/s), 28.1 allocations and 1,579 allocated bytes/packet. Repeated
+71-byte frames. Eager replay was essentially flat at 179,732 vs 178,668
+packets/s. Metadata-only Scan went from 405,818 to 425,626 packets/s
+(242 Mbit/s). Allocations fell from 28.1 to 26.1 per packet and allocated
+bytes from 1,579 to 1,244 per packet for that mode. Repeated
 queries on a single flow exercise less state than the mixed captures.
 
 ```sh
@@ -355,37 +355,54 @@ go test . -run '^Test(Scan|EnterpriseViews)$' -cpu 1 -benchmem -benchtime=600ms 
   -bench '^Benchmark(EnterpriseReplay|EnterpriseDeferred|EnterpriseScan|DNSReplay|DNSScan)$'
 ```
 
-### Command-line comparison with TShark
+### Protocol statistics and TShark comparison
 
-The table shows elapsed milliseconds on the same Mac. Each file starts a
-separate process, including startup, opening the file and writing the report.
-The five-file column is the median of five batch totals. The other columns
-are independent medians. A one-frame prefix of file 3 illustrates startup
-cost. No startup time was subtracted.
+The [in-process CLI benchmark](internal/sharkcli/statistics_benchmark_test.go)
+opens the five files, attributes protocols to frames, reassembles messages,
+and generates a JSON `--stats proto` report for each. It checks totals and
+the full report on each replay. The [differential test](internal/sharkcli/statistics_fast_test.go)
+also checks conversation, endpoint and interval counts against the display
+path. With the same CPU and sampling settings as the SDK benchmark:
+
+| Statistics | Packets/s | Frame Mbit/s | Time/batch | Allocated MB/batch | Allocations/batch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `1dcf35f` | 29,800 | 139 | 479 ms | 445.6 | 4,066,386 |
+| Unfiltered counts | 52,555 | 245 | 272 ms | 258.9 | 2,234,396 |
+
+Unfiltered counts reuse the physical packet decode and keep stream window
+sizes and protocol identity without retaining preview payloads or an
+interactive history. Display filters and object exports still use full
+field snapshots. Allocated MB measures cumulative heap allocations. Peak
+resident memory and live packet loss require separate measurements.
+
+```sh
+go test ./internal/sharkcli -run '^TestStatisticsEnterpriseParity$' -cpu 1 \
+  -bench '^BenchmarkEnterpriseStatistics$' -benchmem -benchtime=600ms -count=5
+```
+
+The separate wall-clock comparison below starts a process for each file,
+including startup, opening the file and writing a text report. The five-file
+column is the median of five batch totals. Other columns are independent
+medians. A one-frame prefix of file 3 illustrates startup cost. No startup
+time was subtracted.
 
 | Command | Five PCAPs | File 3 (12,329 frames) | One frame |
 | --- | ---: | ---: | ---: |
-| Shark `--stats proto --plain` at `f4135a5` | 4,274 | 3,389 | 30 |
-| Shark `--stats proto --plain` | 857 | 621 | 28 |
-| TShark 4.2.5 `-n -q -z io,phs` | 836 | 231 | 145 |
-| Shark `scan --eager` | 333 | 204 | 28 |
-| Shark `scan` | 302 | 178 | 28 |
+| Shark `--stats proto --plain` at `1dcf35f` | 740 ms | 567 ms | 24 ms |
+| Shark `--stats proto --plain` | 464 ms | 319 ms | 26 ms |
+| TShark 4.2.5 `-n -q -z io,phs` | 754 ms | 206 ms | 131 ms |
 
-All commands processed the same frame and byte totals. Shark's unfiltered
-statistics now skip display-field serialization. The five protocol reports
-matched the previous revision byte for byte. Display filters and object
-exports still use field snapshots. TShark reports a protocol hierarchy.
-Shark statistics include frame and message counts by protocol and status.
-`scan` returns only totals and event counts by protocol and status. The
-different work and startup costs prevent inferring equivalent dissection
-speed or coverage. On file 3 the full Shark statistics took 2.7 times as
-long as TShark. Compare larger independent captures and verify common field
-outputs before drawing conclusions about sustained throughput.
+All commands reported identical total frame and byte counts. Shark's five
+protocol reports matched the previous revision byte for byte. TShark
+reports a protocol hierarchy. Shark includes frame and message counts by
+protocol and status. On file 3, Shark took 1.55 times as long as TShark.
+Startup cost matters more on the smaller files. These results cover
+different reports and cannot establish equivalent dissection coverage or
+sustained throughput. For aggregate event counts without frame attribution,
+use `shark scan`.
 
 ```sh
 GOMAXPROCS=1 ./shark -r "$file" --stats proto --plain
-GOMAXPROCS=1 ./shark scan -r "$file" --eager
-GOMAXPROCS=1 ./shark scan -r "$file"
 tshark -n -q -z io,phs -r "$file"
 ```
 

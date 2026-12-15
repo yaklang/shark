@@ -649,6 +649,8 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 
 // info can be nil only for a validated single-question query. Its wire
 // identity and original bytes are still required for retransmission checks.
+// These queries have no session map. They still update IDs, the pending
+// table and budgets, but have no consumer for human-readable session labels.
 func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity, suffix string, wire ...[]byte) {
 	a.dnsMu.Lock()
 	defer a.dnsMu.Unlock()
@@ -692,9 +694,11 @@ func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity
 	}
 	clock := s.expireOwner(owner, e.Timestamp, a.retireDNS)
 	if _, refused := s.pending[dnsRefusalKey(owner, identity)]; refused {
-		e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
-		if info["Response"] == true {
-			e.Session["Unmatched"] = true
+		if e.Session != nil {
+			e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+			if info["Response"] == true {
+				e.Session["Unmatched"] = true
+			}
 		}
 		return
 	}
@@ -761,7 +765,9 @@ func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity
 		if p, ok := s.pending[key]; ok {
 			if p.active && !p.ambiguous && p.digest == digest {
 				e.TransactionID = p.id
-				e.Session["Retransmission"] = true
+				if e.Session != nil {
+					e.Session["Retransmission"] = true
+				}
 				p.touched = clock
 				s.touchActive(owner, key)
 			} else {
@@ -769,7 +775,9 @@ func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity
 				p.active = false
 				p.id = 0
 				s.deactivate(owner, key, p.identity)
-				e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+				if e.Session != nil {
+					e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+				}
 			}
 			s.pending[key] = p
 		} else {
@@ -779,7 +787,9 @@ func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity
 				s.set(key, dnsObservation{identity: identity, id: e.ID, ts: e.Timestamp, touched: clock, clock: clock, flow: flow, cost: cost, owner: owner, digest: digest, active: true})
 			} else {
 				s.untrackedInput(flow)
-				e.Session["Association"], e.Session["Association Status"] = "limited", "limited"
+				if e.Session != nil {
+					e.Session["Association"], e.Session["Association Status"] = "limited", "limited"
+				}
 			}
 		}
 	}
