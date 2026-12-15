@@ -36,14 +36,16 @@ jobs:
             echo "Shark must build independently of yaklang/yaklang"
             exit 1
           fi
-      - name: Check embedded rules and build the CLI
+      - name: Check embedded rules and build CLI tools
         run: |
           go generate ./bin-parser/rules
           git diff --exit-code -- bin-parser/rules/rules.tar.zst
           go vet ./...
           go build -o "$RUNNER_TEMP/shark" ./cmd/shark
+          go build -o "$RUNNER_TEMP/pcap-inspect" ./cmd/pcap-inspect
+          go build -o "$RUNNER_TEMP/pcap-load" ./cmd/pcap-load
           "$RUNNER_TEMP/shark" decode --rule application-layer.dns --entry DNS --hex 123401000001000000000000076578616d706c6503636f6d0000010001 | grep -F example
-      - name: Test parser, fixtures, SDK and CLI
+      - name: Test parser, fixtures, oracle, enterprise manifests, SDK and CLI
         run: |
           go list ./... > "$RUNNER_TEMP/packages"
           grep -Fxv github.com/yaklang/shark/pcaputil "$RUNNER_TEMP/packages" | xargs go test -timeout 30m -count=1

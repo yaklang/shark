@@ -7,7 +7,7 @@ import (
 
 	"github.com/urfave/cli"
 
-	"github.com/yaklang/shark/internal/sharkcli"
+	"github.com/yaklang/shark/sharkcli"
 )
 
 func newApp() *cli.App {

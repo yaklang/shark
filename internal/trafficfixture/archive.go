@@ -595,8 +595,8 @@ func fixtureAlias(rel string) string {
 		return "common/" + rel
 	case strings.HasPrefix(rel, "pcaputil/"):
 		return "common/pcapx/" + rel
-	case strings.HasPrefix(rel, "internal/sharkcli/"):
-		return "common/yak/cmd/yakcmds/shark-cli/" + strings.TrimPrefix(rel, "internal/sharkcli/")
+	case strings.HasPrefix(rel, "sharkcli/"):
+		return "common/yak/cmd/yakcmds/shark-cli/" + strings.TrimPrefix(rel, "sharkcli/")
 	}
 	return rel
 }
