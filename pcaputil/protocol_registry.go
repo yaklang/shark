@@ -420,7 +420,25 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 		if explicit != "" {
 			e.Admission = "explicit-decode-as"
 		}
-		e.Raw = append([]byte(nil), w...)
+		dns := p.name == "dns" || p.name == "mdns" || p.name == "llmnr"
+		if a.view && dns {
+			e.Raw = w[:len(w):len(w)]
+			if identity, suffix, ok := dnsQueryKey(w); ok && p.name != "mdns" && a.budget.MaxCollectionElements >= 1 {
+				e.nativeDNSObservation = true
+				e.Session = make(map[string]any)
+				e.Completeness = "message"
+				// Queries carry no answer records. Publish their identity
+				// immediately so later responses see the same association.
+				a.associateDNS(e, nil, identity, suffix)
+				e.Status = "deferred"
+				a.messages.Add(1)
+				a.messageBytes.Add(uint64(len(w)))
+				a.deferred.Add(1)
+				return true
+			}
+		} else {
+			e.Raw = append([]byte(nil), w...)
+		}
 		if p.name == "syslog" {
 			e.syslogFraming, e.syslogBudget = syslogDatagram, a.budget.MaxCollectionElements
 			e.syslogMaxBytes = a.config.MaxMessageBytes
@@ -498,8 +516,12 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 				a.dhcp6Observation(e)
 			}
 		}
-		e.semanticFields = cloneSession(fields)
-		if p.name == "dns" || p.name == "mdns" || p.name == "llmnr" {
+		if a.view && dns {
+			e.semanticFields = fields
+		} else {
+			e.semanticFields = cloneSession(fields)
+		}
+		if !a.view && dns {
 			// Session["DNS"] and Fields point to the same decoded tree. The
 			// private projections may share one immutable snapshot. Decode
 			// still clones both before returning them to a consumer.

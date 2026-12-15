@@ -2,6 +2,7 @@ package pcaputil
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/gopacket/gopacket/layers"
@@ -106,8 +107,29 @@ func (e *ProtocolEvent) summarizeProtocol() {
 			e.Session["Handshake Parsing"] == "unavailable after missing protected handshake bytes" {
 			name = "Handshake · boundary unavailable"
 		}
+		length, hasLength := e.Session["Record Length"].(int)
+		visibility, hasVisibility := e.Session["Content Visibility"].(string)
+		sni, _ := e.Session["SNI"].(string)
+		if hasLength && hasVisibility {
+			var b strings.Builder
+			b.Grow(32 + len(name) + len(visibility) + len(sni))
+			b.WriteString("TLS ")
+			b.WriteString(name)
+			b.WriteString(" (")
+			var digits [20]byte
+			b.Write(strconv.AppendInt(digits[:0], int64(length), 10))
+			b.WriteString(" bytes, ")
+			b.WriteString(visibility)
+			b.WriteByte(')')
+			if sni != "" {
+				b.WriteString(" SNI=")
+				b.WriteString(sni)
+			}
+			e.Summary = b.String()
+			return
+		}
 		e.Summary = fmt.Sprintf("TLS %s (%v bytes, %v)", name, e.Session["Record Length"], e.Session["Content Visibility"])
-		if sni, ok := e.Session["SNI"].(string); ok && sni != "" {
+		if sni != "" {
 			e.Summary += " SNI=" + sni
 		}
 	case "dns", "mdns", "llmnr":
@@ -115,26 +137,44 @@ func (e *ProtocolEvent) summarizeProtocol() {
 		if !ok {
 			return
 		}
-		name := strings.ToUpper(e.Protocol)
-		if e.Protocol == "mdns" {
+		name := "DNS"
+		switch e.Protocol {
+		case "mdns":
 			name = "mDNS"
+		case "llmnr":
+			name = "LLMNR"
 		}
-		role := "query"
+		role := " query"
 		if dns["Response"] == true {
-			role = "response"
+			role = " response"
 		}
 		questions, _ := dns["Questions"].([]map[string]any)
 		answers, _ := dns["Answers"].([]map[string]any)
-		e.Summary = fmt.Sprintf("%s %s (questions=%d answers=%d)", name, role, len(questions), len(answers))
 		rows := questions
 		if len(rows) == 0 {
 			rows = answers
 		}
+		var b strings.Builder
+		b.Grow(64)
+		b.WriteString(name)
+		b.WriteString(role)
+		b.WriteString(" (questions=")
+		b.WriteString(strconv.Itoa(len(questions)))
+		b.WriteString(" answers=")
+		b.WriteString(strconv.Itoa(len(answers)))
+		b.WriteByte(')')
 		if len(rows) > 0 {
-			e.Summary += fmt.Sprintf(" %v", rows[0]["Name"])
+			b.WriteByte(' ')
+			if value, ok := rows[0]["Name"].(string); ok {
+				b.WriteString(value)
+			} else {
+				fmt.Fprint(&b, rows[0]["Name"])
+			}
 			if typ, ok := rows[0]["Type"].(uint16); ok {
-				e.Summary += " " + layers.DNSType(typ).String()
+				b.WriteByte(' ')
+				b.WriteString(layers.DNSType(typ).String())
 			}
 		}
+		e.Summary = b.String()
 	}
 }

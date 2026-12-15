@@ -55,11 +55,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|PayloadSum|Traffic|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
+          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|PayloadSum|Traffic|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay|EnterpriseReplay|EnterpriseDeferred|EnterpriseScan|DNSScan)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
           go test -run '^$' -bench '^BenchmarkPcapBinParserCorpus$/^workers=1$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./pcaputil | tee -a "$RUNNER_TEMP/bench.txt"
           {
             echo '### Single-thread benchmarks'
-            echo 'MB/s counts unique payload bytes. frame-Mbit/s counts captured Ethernet bytes. ReassemblyOnly skips protocol decoding.'
+            echo 'Enterprise MB/s and frame-Mbit/s use captured bytes. input-Mbit/s uses bytes delivered to the protocol parser. Other replay MB/s uses unique payload. ReassemblyOnly skips protocol decoding.'
             echo
             echo '```text'
             grep -E '^(goos:|goarch:|cpu:|Benchmark)' "$RUNNER_TEMP/bench.txt"
@@ -79,9 +79,9 @@ jobs:
           base="$RUNNER_TEMP/shark-base"
           mkdir -p "$base"
           git archive "$BASE_SHA" | tar -x -C "$base"
-          cp --parents ruleexpr/benchmark_test.go shark_test.go pcaputil/bandwidth_test.go "$base"
+          cp --parents ruleexpr/benchmark_test.go shark_test.go mixed_benchmark_test.go pcaputil/bandwidth_test.go "$base"
           cd "$base"
-          go test -p 1 -run '^$' -bench '^Benchmark(Program|PayloadSum|Traffic|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr . ./pcaputil > "$RUNNER_TEMP/bench-base.txt"
+          go test -p 1 -run '^$' -bench '^Benchmark(Program|PayloadSum|Traffic|DNSReplay|MQTTReplay|EnterpriseReplay|EnterpriseDeferred)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr . ./pcaputil > "$RUNNER_TEMP/bench-base.txt"
           echo "Base samples for $BASE_SHA are in the shark-benchmarks artifact." >> "$GITHUB_STEP_SUMMARY"
       - name: Save raw benchmark samples
         uses: actions/upload-artifact@v4
@@ -125,4 +125,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/stream_parser ./pcaputil
+      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/stream_parser ./pcaputil

@@ -41,6 +41,7 @@ type CaptureConfig struct {
 	canISOTransports            map[int][]CANISOTransport
 	canDecodeAs                 map[int]string
 	binParserConfig             *BinParserConfig
+	protocolView                bool
 	binParser                   *binParser
 	transportNormalizer         *binParser
 	extendedTunnelDecapsulation bool

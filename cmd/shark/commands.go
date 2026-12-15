@@ -29,6 +29,10 @@ var commands = []cli.Command{
 		cli.StringFlag{Name: "entry", Usage: "Entry node, e.g. DNS"},
 		cli.StringFlag{Name: "hex", Usage: "Hexadecimal message (default: binary stdin)"},
 	}, Action: decode},
+	{Name: "scan", Usage: "Count protocol events and diagnostics in pcap or pcapng as JSON", Flags: []cli.Flag{
+		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
+		cli.BoolFlag{Name: "eager", Usage: "Decode owned events before counting them"},
+	}, Action: scan},
 	{Name: "events", Usage: "Stream protocol events from pcap or pcapng as JSON Lines", Flags: []cli.Flag{
 		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
 		cli.StringSliceFlag{Name: "match", Usage: "Keep payloads matching any pattern (repeatable)"},

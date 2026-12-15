@@ -32,6 +32,7 @@ type captureConfig struct {
 	retentionPackets              int
 	protocolHistoryMiB            int
 	freezePacketFields            bool
+	countOnly                     bool
 	exportProtocolPublications    bool
 	collectObjects                bool
 }
@@ -156,6 +157,7 @@ type capturedPacket struct {
 	reference             pcaputil.PacketReference
 	events                []*pcaputil.ProtocolEvent
 	observedPDUs          []map[string]any
+	countOnly             bool
 	publishedPDUs         []map[string]any
 	observedFields        []pcaputil.DisplayFieldSnapshot
 	objects               []*objectObservation
@@ -319,7 +321,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 				current.recordPublishedPDU(e)
 			}
 		} else if publishingClose && cfg.exportProtocolPublications {
-			publication := &capturedPacket{publicationPhase: "capture_close", fieldsAtObservation: true, observedFieldBudget: observedPacketFieldBytes - 1024, filterObserver: filterObserver}
+			publication := &capturedPacket{publicationPhase: "capture_close", fieldsAtObservation: true, countOnly: cfg.countOnly, observedFieldBudget: observedPacketFieldBytes - 1024, filterObserver: filterObserver}
 			publication.recordObservedPDU(e)
 			if cfg.collectObjects {
 				for _, observation := range observedObjects(e) {
@@ -469,7 +471,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			ref.Number = n
 		}
 		ref.Domain = pcaputil.PacketDomain(data, ci, link)
-		packet := &capturedPacket{physicalRecord: true, number: ref.Number, data: data, ci: ci, link: link, history: history, reference: ref, filterObserver: filterObserver}
+		packet := &capturedPacket{physicalRecord: true, countOnly: cfg.countOnly, number: ref.Number, data: data, ci: ci, link: link, history: history, reference: ref, filterObserver: filterObserver}
 		if cfg.freezePacketFields {
 			packet.fieldsAtObservation = true
 			packet.observedFieldBudget = observedPacketFieldBytes - 1024

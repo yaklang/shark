@@ -62,7 +62,9 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 		limit = 4096
 	}
 	flags := binary.BigEndian.Uint16(w[2:])
-	out := map[string]any{"ID": binary.BigEndian.Uint16(w), "Flags": flags, "Response": flags&0x8000 != 0, "Opcode": (flags >> 11) & 15, "RCODE": flags & 15, "Truncated": flags&0x200 != 0}
+	out := make(map[string]any, 10)
+	out["ID"], out["Flags"], out["Response"] = binary.BigEndian.Uint16(w), flags, flags&0x8000 != 0
+	out["Opcode"], out["RCODE"], out["Truncated"] = (flags>>11)&15, flags&15, flags&0x200 != 0
 	pos, total := 12, 0
 	optSeen := false
 	name := func(end int) (string, error) {
@@ -100,8 +102,12 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 			typ, class := binary.BigEndian.Uint16(w[pos:]), binary.BigEndian.Uint16(w[pos+2:])
 			pos += 4
 			row := map[string]any{"Name": nm, "Type": typ, "Class": class, "Class Base": class & 0x7fff}
-			if display := dnsDisplayName(nameWire); display != nm {
-				row["Display Name"], row["Name Wire"] = display, nameWire
+			// dnsParseNameWire already escaped dots and backslashes. Only
+			// spaces, controls or non-ASCII labels can have different display text.
+			if strings.Contains(nm, `\`) {
+				if display := dnsDisplayName(nameWire); display != nm {
+					row["Display Name"], row["Name Wire"] = display, nameWire
+				}
 			}
 			if section == 0 {
 				row["QU"] = class&0x8000 != 0
@@ -520,6 +526,10 @@ func dnsIdentity(info map[string]any) string {
 	if !idOK || !opcodeOK {
 		return fmt.Sprint(info["ID"], "/", info["Opcode"])
 	}
+	return dnsIdentityParts(id, opcode)
+}
+
+func dnsIdentityParts(id, opcode uint16) string {
 	var buf [11]byte
 	key := strconv.AppendUint(buf[:0], uint64(id), 10)
 	key = append(key, '/')
@@ -531,7 +541,6 @@ func dnsQuestionKey(info map[string]any) string {
 }
 
 func dnsQuestionSuffix(identity string, info map[string]any) string {
-	const digits = "0123456789abcdef"
 	var b strings.Builder
 	questions := info["Questions"].([]map[string]any)
 	if len(questions) == 0 {
@@ -540,16 +549,7 @@ func dnsQuestionSuffix(identity string, info map[string]any) string {
 	b.Grow(len(identity) + 2*len(questions[0]["Name Wire"].([]byte)) + 13)
 	b.WriteString(identity)
 	for _, q := range questions {
-		b.WriteByte('/')
-		// Fold only ASCII, preserving binary labels and their length octets.
-		// Write hex directly without a temporary wire copy or encoded string.
-		for _, c := range q["Name Wire"].([]byte) {
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			b.WriteByte(digits[c>>4])
-			b.WriteByte(digits[c&15])
-		}
+		writeDNSLabel(&b, q["Name Wire"].([]byte))
 		for _, name := range [...]string{"Type", "Class"} {
 			b.WriteByte('/')
 			if n, ok := q[name].(uint16); ok {
@@ -561,6 +561,57 @@ func dnsQuestionSuffix(identity string, info map[string]any) string {
 		}
 	}
 	return b.String()
+}
+
+func writeDNSLabel(b *strings.Builder, wire []byte) {
+	const digits = "0123456789abcdef"
+	b.WriteByte('/')
+	// Fold only ASCII, preserving binary labels and their length octets.
+	// Write hex directly without a temporary wire copy or encoded string.
+	for _, c := range wire {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(digits[c>>4])
+		b.WriteByte(digits[c&15])
+	}
+}
+
+// An uncompressed one-question query needs only its canonical identity
+// before the callback. Other layouts must use the complete DNS validator.
+func dnsQueryKey(w []byte) (identity, suffix string, ok bool) {
+	if len(w) < 17 || len(w) > 12+255+4 || w[2]&0x80 != 0 || binary.BigEndian.Uint64(w[4:12]) != 1<<48 {
+		return "", "", false
+	}
+	end := len(w) - 4
+	for pos := 12; ; {
+		if pos >= end {
+			return "", "", false
+		}
+		n := int(w[pos])
+		pos++
+		if n == 0 {
+			if pos != end {
+				return "", "", false
+			}
+			break
+		}
+		if n > 63 {
+			return "", "", false
+		}
+		pos += n
+	}
+	identity = dnsIdentityParts(binary.BigEndian.Uint16(w), uint16(w[2]>>3)&15)
+	var b strings.Builder
+	b.Grow(len(identity) + 2*(end-12) + 13)
+	b.WriteString(identity)
+	writeDNSLabel(&b, w[12:end])
+	for _, at := range [...]int{end, end + 2} {
+		b.WriteByte('/')
+		var digits [5]byte
+		b.Write(strconv.AppendUint(digits[:0], uint64(binary.BigEndian.Uint16(w[at:])), 10))
+	}
+	return identity, b.String(), true
 }
 
 func (a *binParser) closeDNSFlow(id uint64) {
@@ -591,6 +642,14 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		e.Session["Association"] = "multicast-observation"
 		return nil
 	}
+	identity := dnsIdentity(info)
+	a.associateDNS(e, info, identity, dnsQuestionSuffix(identity, info), wire...)
+	return nil
+}
+
+// info can be nil only for a validated single-question query. Its wire
+// identity and original bytes are still required for retransmission checks.
+func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity, suffix string, wire ...[]byte) {
 	a.dnsMu.Lock()
 	defer a.dnsMu.Unlock()
 	s := &a.dns
@@ -606,14 +665,12 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		flow = e.FlowID
 		if flow == 0 {
 			e.Session["Association Status"] = "missing-connection"
-			return nil
+			return
 		}
 	}
 	ownerFor := func(server string) string {
 		return dnsOwner(e, e.Protocol, flow, src, server)
 	}
-	identity := dnsIdentity(info)
-	suffix := dnsQuestionSuffix(identity, info)
 	owner := ownerFor(dst)
 	key := owner + "/" + suffix
 	multicast := false
@@ -639,7 +696,7 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		if info["Response"] == true {
 			e.Session["Unmatched"] = true
 		}
-		return nil
+		return
 	}
 	if e.ID == 0 {
 		e.ID = a.ids.Add(1)
@@ -666,7 +723,7 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 						e.Completeness = "message"
 						delete(e.Session, "Matched Request")
 						e.Session["Association Status"] = "limited"
-						return nil
+						return
 					}
 					p.responders[e.Source] = struct{}{}
 					p.cost += cost
@@ -726,5 +783,4 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 			}
 		}
 	}
-	return nil
 }

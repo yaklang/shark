@@ -33,6 +33,10 @@ shark -r trace.pcapng
 shark -r trace.pcapng --plain -Y 'http.host == "example.com"'
 shark -r trace.pcapng --stats proto --stats conv
 
+# Aggregate counts without retaining display history
+shark scan -r trace.pcapng
+shark scan --eager -r trace.pcapng
+
 # One JSON object per protocol message or diagnostic
 shark events -r trace.pcapng
 shark events -r trace.pcap --match '(?i)example' --match 'application/json'
@@ -56,6 +60,7 @@ pattern indices. Treat exports as sensitive because they can contain raw traffic
 | Ordered TCP bytes or UDP datagrams | `shark.NewSession(transport, firstPort, secondPort, budget)` | Use one session per flow. Preserve direction and process final events from `Close`. |
 | Raw link-layer frames | `pcaputil.NewPacketAnalyzer(options...)` | Call `Feed(raw, captureInfo, linkType)` in capture order and check `Close()`. |
 | PCAP or PCAPNG | `shark.Analyze(ctx, reader, visit, options...)` | Keep the reader open until the call returns. |
+| PCAP or PCAPNG, selective fields | `shark.Scan(ctx, reader, visit, options...)` | Use the view only inside the callback. |
 | Live interface | `pcaputil.Sniff` | Set the device, context, message callback and resource limits. |
 
 The catalog has **529 entries** across **280 YAML files**. An entry can
@@ -95,6 +100,47 @@ error stops delivery. A nil callback requests statistics only. To interrupt a
 blocked read, also unblock the underlying reader. Check `Status` and diagnostic
 events before consuming fields. To delay field decoding, pass
 `pcaputil.WithProtocolDeferred(true)` and call `event.GetFields()` on demand.
+
+### Scan with a lightweight callback
+
+Use `Scan` when a counter or classifier needs only selected fields. For
+example, this visitor counts every event but requests a field tree only for
+accepted DNS messages.
+
+```go
+counts := make(map[string]int)
+var dnsResponses int
+stats, err := shark.Scan(ctx, r, func(v shark.View) error {
+    counts[v.Protocol()]++
+    if v.Protocol() != "dns" || (v.Status() != "decoded" && v.Status() != "deferred") {
+        return nil
+    }
+    fields, err := v.Fields()
+    if err != nil {
+        return err
+    }
+    if fields["Response"] == true {
+        dnsResponses++
+    }
+    return nil
+})
+```
+
+Callbacks run serially. The view and the read-only slice returned by `Raw()`
+expire when the callback returns. Copy needed bytes with `bytes.Clone`. Scalar
+values and the map from `Fields()` may be kept. Repeated successful calls on
+the same view share that map. Diagnostics return an error from `Fields()`.
+Use `Analyze` for retained events, summaries, hashes and packet references.
+`pcaputil.WithOnProtocolView` provides the same callback boundary for lower
+level capture APIs.
+
+Scan still performs framing, length checks, transaction matching and session
+updates. Some protocols need decoded fields to advance state. For a simple
+UDP DNS query, it can match a later response using the canonical question key
+without building the whole field tree. For opaque TLS application data it can
+postpone projecting record metadata. Calling `Fields()` leaves the original
+status and statistics unchanged. Always check the returned error.
+
 
 ## Reassembly and framing
 
@@ -255,7 +301,95 @@ concurrent reuse of a compiled definition.
 
 ## Performance
 
-### How much traffic can one worker decode?
+### Real mixed traffic on one worker
+
+On an Apple M1 Ultra, the Go SDK processed **100,896 packets/s at 471 Mbit/s**
+with owned, eagerly decoded events. Reading only event metadata reached
+**133,083 packets/s at 621 Mbit/s**. The rates count captured frame bytes.
+This is offline replay with one Go execution thread and one reassembly worker.
+Live capture, sustained packet loss, NIC overhead, logging and downstream
+storage need separate measurements.
+
+The [benchmark](mixed_benchmark_test.go) reads all five original host and user
+identification PCAPs from the pinned enterprise traffic archive. The batch
+contains 14,286 frames and 8,333,442 captured bytes, including 6,680 frames
+of 128 bytes or less. File 3 accounts for 86% of packets. Each file starts
+with fresh flow state. Timing includes PCAP reading from memory, transport
+reassembly, parsing, callbacks and close. Archive extraction and the initial
+warm-up are excluded.
+
+| SDK workload | Packets/s | Frame Mbit/s | Parser input Mbit/s | Allocated B/packet | Allocations/packet |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Analyze, eager at `f4135a5` | 95,103 | 444 | 368 | 9,024 | 80.9 |
+| Analyze, eager | 100,896 | 471 | 390 | 8,247 | 73.9 |
+| Analyze, deferred at `f4135a5` | 86,212 | 402 | 333 | 8,612 | 77.8 |
+| Analyze, deferred | 107,829 | 503 | 417 | 7,835 | 70.8 |
+| Scan, request every accepted field tree | 110,890 | 518 | 429 | 7,864 | 73.8 |
+| Scan, request only DNS fields | 127,139 | 593 | 492 | 6,274 | 61.3 |
+| Scan, metadata only | 133,083 | 621 | 514 | 6,004 | 59.2 |
+
+Medians of five alternating runs per revision on macOS arm64 with Go 1.22.12,
+CGO enabled, 600 ms per sample. The eager harness was copied unchanged into
+`f4135a5`. Allocated bytes measure cumulative heap churn. The eager throughput
+ranges overlap (80–98 kpps before, 78–107 kpps after), so interpret the 6%
+median gain cautiously. Metadata-only Scan ranged from 124 to 136 kpps.
+
+Every iteration checks packet, byte, event and accepted message totals.
+Of 7,392 events, 6,050 were accepted, including 4,222 TLS records, 878 DNS
+messages, 223 SMB2 messages and 123 HTTP messages. The other 1,342 include
+819 QUIC events requiring context and 415 incomplete IP events. Accepted
+TLS records can contain opaque ciphertext. One frame may contain several
+messages or contribute to part of one. Event counts cannot establish packet
+coverage or decryption success. [The parity test](scan_test.go) checks
+ordered events, diagnostics, statistics and retained fields against deferred
+`Analyze`.
+
+The separate synthetic small-packet test repeats a 29-byte DNS query in
+71-byte frames. Eager replay went from 155,696 to 161,587 packets/s and
+80.5 to 65.1 allocations/packet. Metadata-only Scan reached 385,457 packets/s
+(219 Mbit/s), 28.1 allocations and 1,579 allocated bytes/packet. Repeated
+queries on a single flow exercise less state than the mixed captures.
+
+```sh
+go test . -run '^Test(Scan|EnterpriseViews)$' -cpu 1 -benchmem -benchtime=600ms -count=5 \
+  -bench '^Benchmark(EnterpriseReplay|EnterpriseDeferred|EnterpriseScan|DNSReplay|DNSScan)$'
+```
+
+### Command-line comparison with TShark
+
+The table shows elapsed milliseconds on the same Mac. Each file starts a
+separate process, including startup, opening the file and writing the report.
+The five-file column is the median of five batch totals. The other columns
+are independent medians. A one-frame prefix of file 3 illustrates startup
+cost. No startup time was subtracted.
+
+| Command | Five PCAPs | File 3 (12,329 frames) | One frame |
+| --- | ---: | ---: | ---: |
+| Shark `--stats proto --plain` at `f4135a5` | 4,274 | 3,389 | 30 |
+| Shark `--stats proto --plain` | 857 | 621 | 28 |
+| TShark 4.2.5 `-n -q -z io,phs` | 836 | 231 | 145 |
+| Shark `scan --eager` | 333 | 204 | 28 |
+| Shark `scan` | 302 | 178 | 28 |
+
+All commands processed the same frame and byte totals. Shark's unfiltered
+statistics now skip display-field serialization. The five protocol reports
+matched the previous revision byte for byte. Display filters and object
+exports still use field snapshots. TShark reports a protocol hierarchy.
+Shark statistics include frame and message counts by protocol and status.
+`scan` returns only totals and event counts by protocol and status. The
+different work and startup costs prevent inferring equivalent dissection
+speed or coverage. On file 3 the full Shark statistics took 2.7 times as
+long as TShark. Compare larger independent captures and verify common field
+outputs before drawing conclusions about sustained throughput.
+
+```sh
+GOMAXPROCS=1 ./shark -r "$file" --stats proto --plain
+GOMAXPROCS=1 ./shark scan -r "$file" --eager
+GOMAXPROCS=1 ./shark scan -r "$file"
+tshark -n -q -z io,phs -r "$file"
+```
+
+### Earlier synthetic workloads on Linux
 
 On the Linux runner one worker decoded **677 Mbit/s** of captured frames
 with 1 KiB MQTT bodies and **3.14 Gbit/s** with 64 KiB bodies. The same worker

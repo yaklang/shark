@@ -3,6 +3,7 @@ package pcaputil
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 // legacy WithBinParser callbacks may run concurrently for different flows.
 // Messages in one TCP flow are delivered in order.
 type ProtocolEvent struct {
+	viewTLS                            *binTLS // borrowed during a view callback only
 	nativeHTTPMessage                  *httpMessageEvidence
 	kerberosSummaryFacts               map[string]any
 	kerberosClassified                 bool
@@ -725,6 +727,7 @@ func WithBinParser(callback func(*BinParserEvent)) CaptureOption {
 		if c.binParserConfig == nil {
 			c.binParserConfig = &BinParserConfig{}
 		}
+		c.protocolView = false
 		c.binParserConfig.OnEvent = callback
 		return nil
 	}
@@ -735,6 +738,7 @@ func WithBinParserConfig(config BinParserConfig) CaptureOption {
 		copyConfig := config
 		copyConfig.Bindings = append([]BinParserBinding(nil), config.Bindings...)
 		copyConfig.MMSISOPorts = append([]uint16(nil), config.MMSISOPorts...)
+		c.protocolView = false
 		c.binParserConfig = &copyConfig
 		return nil
 	}
@@ -766,6 +770,7 @@ type binSpec struct {
 	plan        *binparser.StructuredPlan
 }
 type binParser struct {
+	view                                                                       bool
 	l2tp3Mu                                                                    sync.Mutex
 	l2tp3                                                                      *l2tp3Store
 	extendedTunnels                                                            bool
@@ -874,6 +879,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 		return fmt.Errorf("protocol parser requires exclusive streaming reassembly; disable capture cache and built-in full-stream HTTP/TLS helpers")
 	}
 	config := *c.binParserConfig
+	if c.protocolView {
+		config.Deferred = true
+	}
 	config.MMSISOPorts = append([]uint16(nil), config.MMSISOPorts...)
 	for _, port := range config.MMSISOPorts {
 		if port == 0 {
@@ -904,12 +912,12 @@ func (c *CaptureConfig) prepareBinParser() error {
 	if config.MaxMessageBytes < 64 || config.MaxMessageBytes > 64<<20 || config.MaxBufferedBytes < config.MaxMessageBytes || config.ProbeBytes < 16 || config.ProbeBytes > config.MaxMessageBytes {
 		return fmt.Errorf("invalid protocol parser limits: message=%d (64..67108864), buffered=%d (must cover message), probe=%d (16..message)", config.MaxMessageBytes, config.MaxBufferedBytes, config.ProbeBytes)
 	}
-	a := &binParser{config: config, extendedTunnels: c.extendedTunnelDecapsulation, specs: make(map[string]*binSpec), budget: DefaultParserBudget(), rtspMedia: &rtspMediaRegistry{index: make(map[rtspMediaTuple][]rtspMediaBinding)}}
+	a := &binParser{view: c.protocolView, config: config, extendedTunnels: c.extendedTunnelDecapsulation, specs: sharedBinSpecs(), budget: DefaultParserBudget(), rtspMedia: &rtspMediaRegistry{index: make(map[rtspMediaTuple][]rtspMediaBinding)}}
 	a.budget.MaxMessageBytes, a.budget.MaxFrameBytes = config.MaxMessageBytes, config.MaxMessageBytes
 	a.budget.MaxBufferedBytes, a.budget.ProbeBytes = config.MaxBufferedBytes, config.ProbeBytes
 	a.bindings = make(map[uint16][]*BinParserBinding)
-	for _, s := range builtinBinSpecs {
-		a.addSpec(s[0], s[1])
+	if len(config.Bindings) > 0 {
+		a.specs = maps.Clone(a.specs)
 	}
 	for _, b := range config.Bindings {
 		if b.Protocol == "" || b.Rule == "" || b.Probe == nil || b.Frame == nil {
@@ -946,6 +954,16 @@ func (c *CaptureConfig) prepareBinParser() error {
 	c.reassemblyOptions.Stream = true
 	return nil
 }
+
+// The built-in plans are immutable. A capture with caller-supplied
+// bindings gets its own map before adding any entries.
+var sharedBinSpecs = sync.OnceValue(func() map[string]*binSpec {
+	a := binParser{specs: make(map[string]*binSpec, len(builtinBinSpecs))}
+	for _, s := range builtinBinSpecs {
+		a.addSpec(s[0], s[1])
+	}
+	return a.specs
+})
 
 func (a *binParser) addSpec(rule, entry string) {
 	key := rule + "/" + entry
@@ -1019,6 +1037,12 @@ func (a *binParser) emit(e *BinParserEvent) {
 	if a.config.OnEvent == nil {
 		return
 	}
+	if a.view {
+		// A view never publishes the mutable event or presentation caches.
+		// Keep the same delivery and panic handling as owned messages.
+		a.deliverEvent(e)
+		return
+	}
 	e.setStructured(e.Structured)
 	if e.nativeSessionMessage && (e.Protocol == "smb" || e.Protocol == "smb2") {
 		// Structured/Fields are public compatibility projections. Keep the
@@ -1039,6 +1063,10 @@ func (a *binParser) emit(e *BinParserEvent) {
 	if (e.nativeDNSStreamObservation || e.nativeDLMSOrSLMPObservation || e.nativeSTUNObservation || e.nativeSIPObservation || e.nativeTFTPObservation) && e.semanticSession == nil && e.Session != nil {
 		e.semanticSession = cloneSession(e.Session)
 	}
+	a.deliverEvent(e)
+}
+
+func (a *binParser) deliverEvent(e *ProtocolEvent) {
 	defer func() {
 		if p := recover(); p != nil {
 			a.panics.Add(1)
@@ -1221,8 +1249,19 @@ func (f *binFlow) ownMessage(d *binDirection, raw []byte) []byte {
 
 func (f *binFlow) event(dir int, raw []byte, status, detail string) *BinParserEvent {
 	d := &f.directions[dir]
-	e := &BinParserEvent{FlowID: f.id, Timestamp: d.ts, Transport: "tcp", Source: f.endpoints[dir], Destination: f.endpoints[1-dir], Direction: dir, Offset: d.offset, Length: len(raw), Protocol: f.protocol, Status: status, Summary: detail}
-	if status == "deferred" {
+	borrow := status == "deferred" && f.a != nil && f.a.view && f.binding == nil
+	var e *ProtocolEvent
+	if borrow && f.protocol == "tls" {
+		e = viewEvents.Get().(*ProtocolEvent)
+	} else {
+		e = new(ProtocolEvent)
+	}
+	*e = ProtocolEvent{FlowID: f.id, Timestamp: d.ts, Transport: "tcp", Source: f.endpoints[dir], Destination: f.endpoints[1-dir], Direction: dir, Offset: d.offset, Length: len(raw), Protocol: f.protocol, Status: status, Summary: detail}
+	if borrow && (f.protocol == "mqtt" || f.protocol == "tls") {
+		// The synchronous view ends before the next segment can overwrite
+		// these bytes. TLS early records keep a separate owned wire copy.
+		e.Raw = raw[:len(raw):len(raw)]
+	} else if status == "deferred" {
 		e.Raw = f.ownMessage(d, raw)
 	} else {
 		e.Raw = append([]byte(nil), raw...)
@@ -1924,7 +1963,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 						result = map[string]any{"fields": cloneSession(fields)}
 					}
 				}
-				if e.nativeSessionMessage {
+				if e.nativeSessionMessage && (f.protocol != "smb2" || e.Session == nil) {
 					result = map[string]any{"fields": cloneSession(e.Session)}
 				}
 				if e.Profile == "rtsp-apple-control" {
@@ -1934,7 +1973,11 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 					result = map[string]any{"fields": e.Session}
 				}
 				if f.protocol == "smb2" && e.Session != nil {
-					e.semanticFields = cloneSession(e.Session)
+					if a.view {
+						e.semanticFields = e.Session
+					} else {
+						e.semanticFields = cloneSession(e.Session)
+					}
 					result = map[string]any{"fields": e.semanticFields}
 				}
 				if f.protocol == "snmp" && e.Session != nil {
@@ -2054,7 +2097,9 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 			if err == nil && e.nativeDNSStreamObservation {
 				e.retainRuleEnvelope(result)
 			}
-			if err == nil && (stateful || e.Protocol == "tls") {
+			// consumeTLS already captured the validated fields, including
+			// resumption context. Do not overwrite them with a second clone.
+			if err == nil && stateful && e.Protocol != "tls" {
 				// This exact result has already been accepted by the bounded
 				// session codec. Retain its owned field projection for deferred
 				// decoding and history; retrying a different grammar loses fields
@@ -2070,7 +2115,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				} else if e.Protocol == "ssh" || e.nativeIMAPObservation || e.nativeSIPObservation || (e.Protocol == "iec104" || e.Protocol == "dnp3") || e.Protocol == "goose" || e.Protocol == "mqtt" || e.nativeOPCUAObservation || e.Protocol == "websocket" && e.Session["OCPP"] != nil || e.Protocol == "rtp" && e.Transport != "udp" {
 					e.retainRuleEnvelope(result)
 				}
-				if e.nativeRADIUSObservation || e.nativeDNSStreamObservation || e.nativeATGObservation || e.nativeHARTIPObservation || e.nativeENIPObservation || e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields" || e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "snmp" || e.Protocol == "slmp" || e.Protocol == "dlms-wrapper" || e.Protocol == "dlms" || e.Protocol == "c37118" {
+				if e.nativeRADIUSObservation || e.nativeDNSStreamObservation || e.nativeATGObservation || e.nativeHARTIPObservation || e.nativeENIPObservation || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields" || e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "snmp" || e.Protocol == "slmp" || e.Protocol == "dlms-wrapper" || e.Protocol == "dlms" || e.Protocol == "c37118" {
 					e.semanticFields = cloneSession(e.semanticFields)
 				}
 			}
@@ -2243,6 +2288,9 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		}
 		if d.stopped {
 			return
+		}
+		if e.viewTLS != nil && !failed {
+			releaseViewEvent(e)
 		}
 		d.ts = ts
 	}
