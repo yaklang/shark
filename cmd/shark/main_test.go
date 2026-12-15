@@ -1,0 +1,49 @@
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCommands(t *testing.T) {
+	const query = "123401000001000000000000076578616d706c6503636f6d0000010001"
+	const ethernet = "060708090a0b000102030405080045000039000000004011f6b0c0000201c0000202afc8003500250000"
+	const header = "d4c3b2a1020004000000000000000000ffff0000010000002a000000000000004700000047000000"
+	capture, err := hex.DecodeString(header + ethernet + query)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "example.pcap")
+	require.NoError(t, os.WriteFile(path, capture, 0600))
+	run := func(args ...string) (string, error) {
+		app := newApp()
+		var buf bytes.Buffer
+		app.Writer = &buf
+		app.ErrWriter = &buf
+		err := app.Run(append([]string{"shark"}, args...))
+		return buf.String(), err
+	}
+	msg, err := run("decode", "--rule", "application-layer.dns", "--entry", "DNS", "--hex", query)
+	require.NoError(t, err)
+	require.True(t, json.Valid([]byte(msg)))
+	require.Contains(t, msg, "example")
+	_, err = run("decode", "--rule", "application-layer.dns", "--hex", "zz")
+	require.Error(t, err)
+	events, err := run("events", "-r", path, "--match", "absent", "--match", "example")
+	require.NoError(t, err)
+	require.True(t, json.Valid([]byte(events)))
+	require.Contains(t, events, `"Protocol":"dns"`)
+	require.Contains(t, events, `"matches":[1]`)
+	empty, err := run("events", "-r", path, "--match", "absent")
+	require.NoError(t, err)
+	require.Empty(t, empty)
+	_, err = run("events", "-r", path, "--match", "(")
+	require.Error(t, err)
+	frames, err := run("-r", path, "--json")
+	require.NoError(t, err)
+	require.Contains(t, frames, "example.com")
+}
