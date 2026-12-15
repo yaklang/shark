@@ -17,7 +17,7 @@ import (
 	"github.com/yaklang/shark/pcaputil"
 )
 
-func query(t *testing.T) []byte {
+func query(t testing.TB) []byte {
 	t.Helper()
 	b, err := hex.DecodeString("123401000001000000000000076578616d706c6503636f6d0000010001")
 	require.NoError(t, err)
@@ -60,7 +60,9 @@ func TestSessions(t *testing.T) {
 	require.Error(t, err)
 }
 
-func capture(t *testing.T, ng bool) []byte {
+func capture(t *testing.T, ng bool) []byte { return dnsCapture(t, ng, 2) }
+
+func dnsCapture(t testing.TB, ng bool, count int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	var writer interface {
@@ -79,7 +81,7 @@ func capture(t *testing.T, ng bool) []byte {
 	headers, err := hex.DecodeString("060708090a0b000102030405080045000039000000004011f6b0c0000201c0000202afc8003500250000")
 	require.NoError(t, err)
 	pkt := append(headers, query(t)...)
-	for i := 0; i < 2; i++ {
+	for i := 0; i < count; i++ {
 		require.NoError(t, writer.WritePacket(gopacket.CaptureInfo{Timestamp: time.Unix(int64(42+i), 0), Length: len(pkt), CaptureLength: len(pkt)}, pkt))
 	}
 	if w, ok := writer.(*pcapgo.NgWriter); ok {
@@ -115,4 +117,38 @@ func TestAnalyze(t *testing.T) {
 	cancel()
 	_, err := shark.Analyze(canceled, bytes.NewReader(nil), nil)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func BenchmarkDNSStructured(b *testing.B) {
+	msg := query(b)
+	b.SetBytes(int64(len(msg)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v, err := shark.ParseStructured(msg, "application-layer.dns", "DNS")
+		if err != nil || v["fields"] == nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// Count application bytes, excluding the pcap and link/transport headers.
+func BenchmarkDNSReplay(b *testing.B) {
+	const n = 1024
+	data := dnsCapture(b, false, n)
+	b.SetBytes(int64(n * len(query(b))))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		events := 0
+		stats, err := shark.Analyze(context.Background(), bytes.NewReader(data), func(e *shark.Event) error {
+			if e.Protocol == "dns" && e.Status == "decoded" && e.Fields != nil {
+				events++
+			}
+			return nil
+		}, pcaputil.WithTCPReassemblyWorkers(1))
+		if err != nil || events != n || stats.Decoded != n {
+			b.Fatal(err, events, stats.Decoded)
+		}
+	}
 }
