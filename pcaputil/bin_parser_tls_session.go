@@ -162,6 +162,23 @@ func (t *binTLS) storage() int64 {
 	return 2048 + t.extraStorage + t.early.storage() + t.resumption.storage() + t.requestContextStorage() + t.precontextStorage() + int64(cap(t.handshake[0])+cap(t.handshake[1])+cap(t.firstHello)+cap(t.retryCookie)+cap(t.alpnOffer)+cap(t.keyExchangeOffers.groups)+cap(t.keyExchangeOffers.signatures))
 }
 func tlsU24(b []byte) int { return int(b[0])<<16 | int(b[1])<<8 | int(b[2]) }
+
+// projectHeader adds the inexpensive record and negotiation fields. For a
+// borrowed ciphertext view the session is stable until the visitor returns.
+func (t *binTLS) projectHeader(info map[string]any, w []byte) {
+	info["Record Type"], info["Record Version"], info["Record Length"] = w[0], binary.BigEndian.Uint16(w[1:3]), len(w)-5
+	info["Authentication Verified"], info["Certificate Trust"] = false, "not-evaluated"
+	if t.version != 0 && t.suite != 0 {
+		info["Negotiated Version"], info["Cipher Suite"] = t.version, t.suite
+	}
+	if t.sni != "" {
+		info["SNI"] = t.sni
+	}
+	if t.alpn != "" {
+		info["ALPN"] = t.alpn
+	}
+}
+
 func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) {
 	t := f.tls
 	if t == nil {
@@ -180,22 +197,29 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	// Preserve already observed negotiation on encrypted records too. Missing
 	// keys and unsupported suites return early; neither erases the wire-proven
 	// version, SNI or selected ALPN from the connection.
-	info := map[string]any{"Record Type": typ, "Record Version": binary.BigEndian.Uint16(w[1:3]), "Record Length": len(plain), "Authentication Verified": false, "Certificate Trust": "not-evaluated"}
-	if s := f.wcfTLS; s != nil {
-		info["Observed WCF Carrier"] = s.contextFields()
-	}
-	if t.version != 0 && t.suite != 0 {
-		info["Negotiated Version"], info["Cipher Suite"] = t.version, t.suite
-	}
-	if t.sni != "" {
-		info["SNI"] = t.sni
-	}
-	if t.alpn != "" {
-		info["ALPN"] = t.alpn
+	// Never defer record admission, length checks, key lookup or updates
+	// to connection state. Only postpone presentation for opaque data.
+	view := f.a != nil && f.a.view
+	var info map[string]any
+	if view && typ == 23 && f.wcfTLS == nil && f.a.tlsSecrets == nil && t.keys[dir] == nil && !t.earlyEligible(dir) {
+		e.viewTLS = t
+		info = make(map[string]any, 2)
+	} else {
+		info = make(map[string]any, 12)
+		t.projectHeader(info, w)
+		if s := f.wcfTLS; s != nil {
+			info["Observed WCF Carrier"] = s.contextFields()
+		}
 	}
 	e.Session = info
 	defer func() {
-		t.resumption.project(info)
+		if e.viewTLS == nil {
+			t.resumption.project(info)
+		}
+		if view {
+			e.semanticFields = info
+			return
+		}
 		// A refused record still has exact header/authentication observations.
 		// Freeze those separately from editable public maps. sessionError is
 		// checked before this cache by Decode/GetFields, so it grants no
@@ -222,6 +246,14 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	}
 
 	if encrypted {
+		// A borrowed opaque record reconstructs its public fields on
+		// demand. The common no-key path has no other result consumer.
+		opaqueRecord := func() map[string]any {
+			if e.viewTLS != nil {
+				return nil
+			}
+			return map[string]any{"fields": info}
+		}
 		info["Content Visibility"] = "encrypted"
 		if held, err := f.retainTLSEarlyRecord(dir, e, info); held {
 			return map[string]any{"fields": info}, err
@@ -234,13 +266,13 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 			t.notePHAGap(dir)
 			info["Secret Lookup Status"] = "missing-context"
 			f.retainPrecontextFinished(dir, e, info)
-			return map[string]any{"fields": info}, nil
+			return opaqueRecord(), nil
 		}
 		if !tlsSupportedSuite(t.version, t.suite) {
 			t.notePHAGap(dir)
 			info["Secret Lookup Status"] = "unsupported-suite"
 			f.discardPrecontextFinished(dir)
-			return map[string]any{"fields": info}, nil
+			return opaqueRecord(), nil
 		}
 		var err error
 		var early bool
@@ -260,7 +292,7 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 				if len(t.precontext[dir]) != 0 {
 					f.retainPrecontextFinished(dir, e, info)
 				}
-				return map[string]any{"fields": info}, nil
+				return opaqueRecord(), nil
 			}
 		}
 		if !early && err == nil {

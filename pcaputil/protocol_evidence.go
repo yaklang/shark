@@ -83,8 +83,25 @@ func packetEvidence(p gopacket.Packet) captureEvidence {
 
 func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence {
 	e := evidenceFrom(p.Metadata().CaptureInfo)
-	outer, directionalOuter := "", ""
-	ethernetPeers := ""
+	// Ordinary TCP and UDP packets don't need formatted addresses for
+	// their capture domain. Resolve the nearest outer pair only at an
+	// encapsulation boundary, preserving direction for PPTP call IDs.
+	var network gopacket.NetworkLayer
+	var ethernet *layers.Ethernet
+	outer := func(directional bool) string {
+		if network == nil {
+			return ""
+		}
+		src, dst := network.NetworkFlow().Endpoints()
+		a, b := src.String(), dst.String()
+		if directional {
+			return a + ">" + b
+		}
+		if a > b {
+			a, b = b, a
+		}
+		return a + "~" + b
+	}
 	for _, l := range p.Layers() {
 		// A generic decoder can expose apparent children behind a parent
 		// whose native profile is unselected. Their VLAN/SID bytes cannot
@@ -93,30 +110,16 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 			break
 		}
 		if n, ok := l.(gopacket.NetworkLayer); ok {
-			a, b := n.NetworkFlow().Src().String(), n.NetworkFlow().Dst().String()
-			directionalOuter = a + ">" + b
-			if a > b {
-				a, b = b, a
-			}
-			outer = a + "~" + b
+			network = n
 		}
 		switch v := l.(type) {
 		case *layers.Ethernet:
-			// RFC 2516 scopes Session ID to the Ethernet source/destination
-			// pair. Keep the nearest Ethernet after any tunnel normalization.
-			ethernetPeers = ""
-			if len(v.SrcMAC) == 6 && len(v.DstMAC) == 6 {
-				src, dst := v.SrcMAC.String(), v.DstMAC.String()
-				if src > dst {
-					src, dst = dst, src
-				}
-				ethernetPeers = src + "~" + dst
-			}
+			ethernet = v
 		case *layers.LinuxSLL, *layers.LinuxSLL2:
-			ethernetPeers = "" // One cooked link address is not a peer pair.
+			ethernet = nil
 		case *capturePIM:
 			if v.Type == 1 && !v.NullRegister && v.ChecksumVerified && v.MessageExtentComplete {
-				e.Ref.Domain.Encapsulation += "/pim-register:" + outer
+				e.Ref.Domain.Encapsulation += "/pim-register:" + outer(false)
 			}
 		case *captureERSPAN3:
 			e.Ref.Domain.Encapsulation += fmt.Sprintf("/erspan3:%d:%d:%t:%d:%d", v.SessionID, v.HardwareID, v.OptionalPlatform, v.PlatformID, v.SourceIndex)
@@ -126,8 +129,12 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 		case *captureMPacket:
 			e.Ref.Domain.Encapsulation += "/mpacket:express"
 		case *layers.PPPoE:
-			if ethernetPeers != "" {
-				e.Ref.Domain.Encapsulation += fmt.Sprintf("/pppoe:%s:%d", ethernetPeers, v.SessionId)
+			if ethernet != nil && len(ethernet.SrcMAC) == 6 && len(ethernet.DstMAC) == 6 {
+				src, dst := ethernet.SrcMAC.String(), ethernet.DstMAC.String()
+				if src > dst {
+					src, dst = dst, src
+				}
+				e.Ref.Domain.Encapsulation += fmt.Sprintf("/pppoe:%s~%s:%d", src, dst, v.SessionId)
 			} else {
 				// Header observations retain the literal SID. Native ingress
 				// refuses capture-session ownership without the peer pair.
@@ -135,7 +142,7 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 			}
 		case *layers.IPv6:
 			if v.NextHeader == layers.IPProtocolIPv4 || v.NextHeader == layers.IPProtocolIPv6 {
-				e.Ref.Domain.Encapsulation += fmt.Sprintf("/ip6-tunnel:%s:%d", outer, v.NextHeader)
+				e.Ref.Domain.Encapsulation += fmt.Sprintf("/ip6-tunnel:%s:%d", outer(false), v.NextHeader)
 			}
 		case *capturePPILayer:
 			e.Ref.Domain.Encapsulation += "/ppi:ethernet"
@@ -146,31 +153,31 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vlan:%d", v.VLANIdentifier)
 		case *layers.VXLAN:
 			if len(v.LayerContents()) >= 7 {
-				e.Ref.Domain.Encapsulation += fmt.Sprintf("/vxlan:%s:%d", outer, v.VNI)
+				e.Ref.Domain.Encapsulation += fmt.Sprintf("/vxlan:%s:%d", outer(false), v.VNI)
 			}
 		case *captureVXLANGPE:
 			h := v.LayerContents()
 			vni := uint32(h[4])<<16 | uint32(h[5])<<8 | uint32(h[6])
-			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vxlan-gpe:%s:%d", outer, vni)
+			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vxlan-gpe:%s:%d", outer(false), vni)
 		case *layers.GRE:
-			if directionalOuter != "" && selectedPPTPGRE(v) {
+			if network != nil && selectedPPTPGRE(v) {
 				// RFC 2637 divides Key into changing Payload Length and the
 				// receiver's Call ID. Missing call-control traffic does not
 				// authorize pairing the peers' independently assigned IDs.
-				e.Ref.Domain.Encapsulation += fmt.Sprintf("/pptp:%s:%d", directionalOuter, uint16(v.Key))
+				e.Ref.Domain.Encapsulation += fmt.Sprintf("/pptp:%s:%d", outer(true), uint16(v.Key))
 			} else {
-				e.Ref.Domain.Encapsulation += fmt.Sprintf("/gre:%s:%d", outer, v.Key)
+				e.Ref.Domain.Encapsulation += fmt.Sprintf("/gre:%s:%d", outer(false), v.Key)
 			}
 		case *layers.Geneve:
-			e.Ref.Domain.Encapsulation += fmt.Sprintf("/geneve:%s:%d", outer, v.VNI)
+			e.Ref.Domain.Encapsulation += fmt.Sprintf("/geneve:%s:%d", outer(false), v.VNI)
 			if !selectedGeneveMode(v, extendedTunnels) {
 				return e // Keep its literal outer VNI, never unselected child IDs.
 			}
 		case *layers.IPv4:
 			// A fragmented outer packet has no decoded inner carrier yet. Defer
 			// that domain suffix until reassembly instead of applying it twice.
-			if v.FragOffset == 0 && v.Flags&layers.IPv4MoreFragments == 0 {
-				e.Ref.Domain.Encapsulation += ipEncapsulation(v.Protocol, outer)
+			if v.FragOffset == 0 && v.Flags&layers.IPv4MoreFragments == 0 && (v.Protocol == layers.IPProtocolIPv4 || v.Protocol == layers.IPProtocolIPv6) {
+				e.Ref.Domain.Encapsulation += ipEncapsulation(v.Protocol, outer(false))
 			}
 		}
 	}
@@ -191,11 +198,17 @@ func (e *ProtocolEvent) finalizeEvidence() {
 	e.normalizeKerberosContext()
 	e.SourceBytes.CompletedIn = nil
 	if (e.Status == "decoded" || e.Status == "deferred") && len(e.Raw) > 0 {
+		// Completion is the highest capture number, not necessarily the
+		// last contributor in TCP order. Publish a separate copy only once.
+		var last PacketReference
 		for _, ref := range e.SourceBytes.PacketRefs {
-			if ref.Number != 0 && (e.SourceBytes.CompletedIn == nil || ref.Number > e.SourceBytes.CompletedIn.Number) {
-				owned := ref
-				e.SourceBytes.CompletedIn = &owned
+			if ref.Number > last.Number {
+				last = ref
 			}
+		}
+		if last.Number != 0 {
+			owned := last
+			e.SourceBytes.CompletedIn = &owned
 		}
 	}
 	if e.Profile == "" {
@@ -305,6 +318,11 @@ func (f *binFlow) eventEvidence(dir int, e *ProtocolEvent) {
 				}
 			}
 			if s.ref.Number != 0 && (len(e.SourceBytes.PacketRefs) == 0 || e.SourceBytes.PacketRefs[len(e.SourceBytes.PacketRefs)-1] != s.ref) {
+				if e.SourceBytes.PacketRefs == nil && len(d.contributions) > 1 {
+					// Several prior segments can end in this message. Avoid
+					// growing a slice for every power of two.
+					e.SourceBytes.PacketRefs = make([]PacketReference, 0, min(64, len(d.contributions)))
+				}
 				e.SourceBytes.PacketRefs = append(e.SourceBytes.PacketRefs, s.ref)
 			}
 		}

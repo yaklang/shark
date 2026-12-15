@@ -252,7 +252,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 				if !d.conf.binParser.config.DisableCrossTransportSync {
 					d.conf.trafficPool.synchronizeProtocolContext()
 				}
-				d.conf.binParser.datagramFields(network.(gopacket.NetworkLayer), &d.udp, withEvidence(ci, evidence), d.truncated)
+				d.conf.binParser.datagramWithEvidence(network.(gopacket.NetworkLayer), &d.udp, ci, d.truncated, evidence)
 			}
 			return false
 		}

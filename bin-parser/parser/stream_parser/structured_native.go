@@ -34,6 +34,8 @@ func structuredNativeDecoder(source string) StructuredDecoder {
 			f = decodeTDSFields
 		case "parseLDAPFields":
 			f = decodeLDAPFields
+		case "parseNetworkControl":
+			f = decodeNetworkControl
 		case "parseMySQLFields":
 			f, endian = decodeMySQLFields, "little"
 		case "parsePostgreSQLFields":
@@ -55,7 +57,7 @@ func structuredNativeDecoder(source string) StructuredDecoder {
 		case "parseMQTTFields":
 			if arg == "3" || arg == "4" || arg == "5" {
 				level := int(arg[0] - '0')
-				decode = func(w []byte) ([]tlsCertificateField, map[string]any, error) { return decodeMQTTFields(w, level) }
+				return func(w []byte) (any, map[string]any, error) { return projectMQTT(w, level) }
 			}
 		case "parseKerberosFields":
 			if arg == "true" || arg == "false" {

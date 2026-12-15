@@ -440,6 +440,14 @@ func (a *binParser) matchRTSPMedia(domain CaptureDomain, source, destination str
 	if a.rtspMedia == nil {
 		return rtspMediaMatch{}
 	}
+	// Most captures never negotiate a media tuple. Check the registry
+	// before parsing and rebuilding both endpoint strings on every datagram.
+	r := a.rtspMedia
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.entries) == 0 {
+		return rtspMediaMatch{}
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -448,9 +456,6 @@ func (a *binParser) matchRTSPMedia(domain CaptureDomain, source, destination str
 	if !okSrc || !okDst {
 		return rtspMediaMatch{}
 	}
-	r := a.rtspMedia
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	a.pruneRTSPMediaLocked(r, now)
 	bindings := r.index[rtspMediaTuple{domain: domain, src: src, dst: dst}]
 	if len(bindings) == 0 {

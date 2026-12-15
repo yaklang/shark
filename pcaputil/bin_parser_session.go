@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 )
 
 const binH2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -2264,12 +2266,16 @@ func sessionContext(why string) error { return fmt.Errorf("%w: %s", errBinContex
 func cloneSessionValue(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
-		if x == nil {
-			return map[string]any(nil)
-		}
-		out := make(map[string]any, len(x))
+		// Most decoded fields are scalars. Clone the map buckets once
+		// and only rehash keys whose values need a private deep copy.
+		out := maps.Clone(x)
 		for k, v := range x {
-			out[k] = cloneSessionValue(v)
+			switch v.(type) {
+			case nil, string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+				continue
+			default:
+				out[k] = cloneSessionValue(v)
+			}
 		}
 		return out
 	case []map[string]any:

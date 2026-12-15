@@ -67,6 +67,8 @@ const (
 	opPanic
 	opAssert
 	opChoose
+	opTest
+	opReduce
 )
 
 // Operands address constant/slot tables or absolute instruction indices.
@@ -81,12 +83,14 @@ type iteration struct{ key, value int }
 // Program is immutable after compilation. Independent runs do not share
 // variables, temporary storage or instruction budgets.
 type Program struct {
-	code      []instruction
-	constants []any
-	names     []string
-	loops     []iteration
-	params    int
-	captures  bool
+	code       []instruction
+	constants  []any
+	names      []string
+	loops      []iteration
+	predicates []predicate
+	reductions []reduction
+	params     int
+	captures   bool
 }
 
 var cache = utils.NewLRUCache[*Program](2048)
@@ -114,6 +118,7 @@ func Compile(source string) (program *Program, err error) {
 	}()
 	p.statements(false)
 	p.expect("")
+	p.Program.optimize()
 	return p.Program, nil
 }
 

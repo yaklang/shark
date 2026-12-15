@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	cli "github.com/urfave/cli"
 	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/pcaputil"
-	cli "github.com/urfave/cli"
 	"golang.org/x/term"
 )
 
@@ -244,6 +244,9 @@ func run(c *cli.Context) (resultErr error) {
 	cfg.freezePacketFields = !interactive && (asJSON || displayFilter != nil || statistics != nil || exporter != nil)
 	cfg.exportProtocolPublications = asJSON || exporter != nil || statistics != nil
 	cfg.collectObjects = exporter != nil
+	// The unfiltered statistics consumer only reads protocol, status and
+	// length. Filtered and object output still need full field snapshots.
+	cfg.countOnly = statistics != nil && displayFilter == nil && exporter == nil
 	session := startCapture(ctx, src, cfg, interactive)
 	defer session.Stop()
 	if interactive {

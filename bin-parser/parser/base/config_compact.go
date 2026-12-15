@@ -133,6 +133,13 @@ func (s *configStore) compactSet(key string, value any, replay bool, reserve int
 // aliases. It does not expose callbacks: ordinary replay can still use data.
 // Caller must hold the write lock (or own an unpublished configuration).
 func (s *configStore) expandLocked() {
+	s.expandCompactLocked(false)
+}
+
+// When a caller is about to expose the callback slice, construct it directly
+// from the compact history. Building and immediately discarding a second
+// journal costs an allocation and another traversal for every copied node.
+func (s *configStore) expandCompactLocked(expose bool) {
 	if s.configStoreLegacy != nil {
 		return
 	}
@@ -145,14 +152,28 @@ func (s *configStore) expandLocked() {
 	for _, k := range s.order[:s.orderLen] {
 		var value any
 		if k == 1 {
-			journal := &configReplay{writes: make([]configEntry, 0, int(s.historyCount))}
+			var options []NodeConfigFun
+			var writes []configEntry
+			if !expose {
+				writes = make([]configEntry, 0, int(s.historyCount))
+			}
 			for i := 0; i < s.compactWriteCount(); i++ {
 				w := s.compactWrite(i)
-				if w.replay {
-					journal.writes = append(journal.writes, configEntry{compactConfigKeys[w.key], w.value})
+				if !w.replay {
+					continue
+				}
+				key := compactConfigKeys[w.key]
+				if expose {
+					options = append(options, configWriteOption(key, w.value))
+				} else {
+					writes = append(writes, configEntry{key, w.value})
 				}
 			}
-			value = journal
+			if expose {
+				value = options
+			} else {
+				value = &configReplay{writes: writes}
+			}
 		} else {
 			value = s.compactWrite(int(s.positions[k] - 1)).value
 		}

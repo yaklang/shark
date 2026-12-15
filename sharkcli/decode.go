@@ -71,7 +71,10 @@ type packetSummary struct {
 
 // The hot path never invokes the Yak VM. Deep dissectors run only for selected packets.
 func summarize(raw *capturedPacket) packetSummary {
-	p := gopacket.NewPacket(raw.data, pcaputil.CaptureLinkDecoder(raw.link), gopacket.DecodeOptions{NoCopy: true})
+	p := raw.physicalPacket
+	if p == nil {
+		p = gopacket.NewPacket(raw.data, pcaputil.CaptureLinkDecoder(raw.link), gopacket.DecodeOptions{NoCopy: true})
+	}
 	row := packetSummary{Number: raw.number, Time: raw.ci.Timestamp, Length: raw.ci.Length, CapturedLength: len(raw.data), Protocol: raw.link.String()}
 	row.CaptureDomain = raw.reference.Domain
 	row.TCPFlowID = raw.tcpFlowID
@@ -123,28 +126,34 @@ func summarize(raw *capturedPacket) packetSummary {
 		transport = "tcp"
 		srcPort, dstPort = uint16(tcp.SrcPort), uint16(tcp.DstPort)
 		payload = tcp.Payload
-		var flags []string
-		for _, f := range []struct {
-			on   bool
-			name string
-		}{{tcp.SYN, "SYN"}, {tcp.ACK, "ACK"}, {tcp.FIN, "FIN"}, {tcp.RST, "RST"}, {tcp.PSH, "PSH"}, {tcp.URG, "URG"}} {
-			if f.on {
-				flags = append(flags, f.name)
+		if !raw.countOnly {
+			var flags []string
+			for _, f := range []struct {
+				on   bool
+				name string
+			}{{tcp.SYN, "SYN"}, {tcp.ACK, "ACK"}, {tcp.FIN, "FIN"}, {tcp.RST, "RST"}, {tcp.PSH, "PSH"}, {tcp.URG, "URG"}} {
+				if f.on {
+					flags = append(flags, f.name)
+				}
 			}
+			row.Info = fmt.Sprintf("%d → %d [%s] Seq=%d Ack=%d Payload=%d", srcPort, dstPort, strings.Join(flags, ","), tcp.Seq, tcp.Ack, len(payload))
 		}
-		row.Info = fmt.Sprintf("%d → %d [%s] Seq=%d Ack=%d Payload=%d", srcPort, dstPort, strings.Join(flags, ","), tcp.Seq, tcp.Ack, len(payload))
 	} else if udp, ok := selectedTransport.(*layers.UDP); ok {
 		transport = "udp"
 		srcPort, dstPort = uint16(udp.SrcPort), uint16(udp.DstPort)
 		payload = udp.Payload
-		row.Info = fmt.Sprintf("%d → %d Payload=%d", srcPort, dstPort, len(payload))
+		if !raw.countOnly {
+			row.Info = fmt.Sprintf("%d → %d Payload=%d", srcPort, dstPort, len(payload))
+		}
 	}
 	headerObservation := false
 	if view := raw.transportView; view != nil && (transport != view.Protocol || row.Source != view.Source || row.Destination != view.Destination || srcPort != view.SourcePort || dstPort != view.DestinationPort || len(payload) != view.PayloadLength) {
 		owned := *view
 		owned.Layers = append([]string(nil), view.Layers...)
-		owned.Header = bytes.Clone(view.Header)
-		owned.HeaderSHA256 = fmt.Sprintf("%x", sha256.Sum256(owned.Header))
+		if !raw.countOnly {
+			owned.Header = bytes.Clone(view.Header)
+			owned.HeaderSHA256 = fmt.Sprintf("%x", sha256.Sum256(owned.Header))
+		}
 		owned.PacketRefs = append([]pcaputil.PacketReference(nil), view.PacketRefs...)
 		row.TransportView = &owned
 		row.Source, row.Destination = view.Source, view.Destination
@@ -177,7 +186,7 @@ func summarize(raw *capturedPacket) packetSummary {
 	}
 	dns, hasDNS := p.Layer(layers.LayerTypeDNS).(*layers.DNS)
 	validDNS := false
-	if hasDNS && raw.history == nil && p.ErrorLayer() == nil && int(dns.QDCount)+int(dns.ANCount)+int(dns.NSCount)+int(dns.ARCount) > 0 {
+	if hasDNS && raw.history == nil && !raw.countOnly && p.ErrorLayer() == nil && int(dns.QDCount)+int(dns.ANCount)+int(dns.NSCount)+int(dns.ARCount) > 0 {
 		_, err := pcaputil.DecodeDNSMessage(dns.LayerContents(), 4096)
 		validDNS = err == nil
 	}
@@ -187,7 +196,7 @@ func summarize(raw *capturedPacket) packetSummary {
 		for _, q := range dns.Questions {
 			row.Info += " " + q.Type.String() + " " + safeText(string(q.Name))
 		}
-	} else if name := sniffTCPPayload(transport, payload); name != "" && raw.history == nil && len(raw.events) == 0 && len(raw.connectionStack) == 0 && raw.evidence != "validated protocol events" && (raw.application == "" || strings.EqualFold(raw.application, name)) {
+	} else if name := standaloneProtocolHint(raw, transport, payload); name != "" {
 		row.Protocol = name
 		if name == "HTTP" || name == "SSH" {
 			row.Info += " " + safeText(strings.SplitN(string(payload), "\n", 2)[0])
@@ -219,11 +228,15 @@ func summarize(raw *capturedPacket) packetSummary {
 		row.PhysicalSource, row.PhysicalDestination = physicalSource, physicalDestination
 	}
 	presentation := raw.presentation
-	if presentation.protocol == "" && raw.history == nil {
+	if presentation.protocol == "" && raw.history == nil && !raw.countOnly {
 		presentation = presentEvents(raw.events)
 	}
 	if presentation.networkRefused {
-		row = applyCapturedNetworkEndpoints(row, &presentation, p, raw.data, presentationNetworkHeaders(presentation, raw.protocolEvents()))
+		names := raw.observedHeaders
+		if !raw.countOnly {
+			names = presentationNetworkHeaders(presentation, raw.protocolEvents())
+		}
+		row = applyCapturedNetworkEndpoints(row, &presentation, p, raw.data, names)
 	}
 	row = presentation.apply(row)
 	if !presentation.networkRefused {
@@ -272,6 +285,17 @@ func summarize(raw *capturedPacket) packetSummary {
 		return row // A rejected parent cannot inherit a cached child application.
 	}
 	return applyApplication(row, raw.application, raw.evidence, raw.streamID)
+}
+
+func standaloneProtocolHint(raw *capturedPacket, transport string, payload []byte) string {
+	if raw.countOnly || raw.history != nil || len(raw.events) != 0 || len(raw.connectionStack) != 0 || raw.evidence == "validated protocol events" {
+		return ""
+	}
+	name := sniffTCPPayload(transport, payload)
+	if raw.application != "" && !strings.EqualFold(raw.application, name) {
+		return ""
+	}
+	return name
 }
 
 func sniffTCPPayload(transport string, payload []byte) string {

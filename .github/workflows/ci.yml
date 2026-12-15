@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The pull request merge commit and both parents.
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -47,6 +50,8 @@ jobs:
           "$RUNNER_TEMP/shark" decode --rule application-layer.dns --entry DNS --hex 123401000001000000000000076578616d706c6503636f6d0000010001 | grep -F example
       - name: Test parser, fixtures, oracle, enterprise manifests, SDK and CLI
         run: |
+          # Go skips testdata directories when expanding ./...
+          go test -count=1 ./testdata/enterprise-traffic-analysis
           go list ./... > "$RUNNER_TEMP/packages"
           grep -Fxv github.com/yaklang/shark/pcaputil "$RUNNER_TEMP/packages" | xargs go test -timeout 30m -count=1
 
@@ -54,15 +59,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
+          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|PayloadSum|Traffic|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay|EnterpriseReplay|OtherReplay|OtherScan|EnterpriseDeferred|EnterpriseScan|DNSScan|EnterpriseStatistics)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil ./sharkcli | tee "$RUNNER_TEMP/bench.txt"
+          go test -run '^$' -bench '^BenchmarkPcapBinParserCorpus$/^workers=1$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./pcaputil | tee -a "$RUNNER_TEMP/bench.txt"
           {
             echo '### Single-thread benchmarks'
-            echo 'Throughput counts unique application bytes. See the README for workload definitions.'
+            echo 'Enterprise MB/s and frame-Mbit/s use captured bytes. input-Mbit/s uses bytes delivered to the protocol parser. Other replay MB/s uses unique payload. ReassemblyOnly skips protocol decoding.'
             echo
             echo '```text'
             grep -E '^(goos:|goarch:|cpu:|Benchmark)' "$RUNNER_TEMP/bench.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare the pull request base on the same runner
+        if: github.event_name == 'pull_request'
+        # A future benchmark may need an API that the base does not have.
+        # Only the current revision is required to build and validate results.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/shark-base"
+          mkdir -p "$base"
+          git archive "$BASE_SHA" | tar -x -C "$base"
+          cp --parents ruleexpr/benchmark_test.go shark_test.go mixed_benchmark_test.go pcaputil/bandwidth_test.go sharkcli/statistics_benchmark_test.go "$base"
+          cd "$base"
+          go test -p 1 -run '^$' -bench '^Benchmark(Program|PayloadSum|Traffic|DNSReplay|MQTTReplay|EnterpriseReplay|OtherReplay|EnterpriseDeferred|EnterpriseStatistics)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr . ./pcaputil ./sharkcli > "$RUNNER_TEMP/bench-base.txt"
+          echo "Base samples for $BASE_SHA are in the shark-benchmarks artifact." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save raw benchmark samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: shark-benchmarks
+          path: ${{ runner.temp }}/bench*.txt
+          if-no-files-found: error
+          retention-days: 30
 
   capture:
     name: Capture and sessions ${{ matrix.shard }}
@@ -98,4 +129,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/stream_parser ./pcaputil
+      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ConfigCopy.*|StatisticsCountOnly|StatisticsStreamWindow|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/base ./bin-parser/parser/stream_parser ./pcaputil ./sharkcli

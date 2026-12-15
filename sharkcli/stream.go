@@ -33,6 +33,7 @@ func connectionKey(network, transport gopacket.Flow) streamKey {
 }
 
 type streamChunk struct {
+	size      int // logical preview bytes, even when count-only mode omits data
 	pdu       uint64
 	direction int
 	offset    uint64
@@ -81,6 +82,7 @@ type tcpStream struct {
 // All assembly happens before the lossy display queue. The UI only reads copied
 // snapshots, so display skips and a pinned packet list cannot lose stream bytes.
 type streamStore struct {
+	countOnly                       bool
 	captureReplay                   bool
 	protocolConversations           map[protocolConversationKey]*list.Element
 	protocolConversationLRU         list.List
@@ -216,7 +218,7 @@ func (r *tcpStream) appendData(d int, data []byte, skip int, timestamp time.Time
 			side.broken = true
 		}
 	}
-	if !side.broken && len(side.prefix) < streamPrefixLimit {
+	if !r.store.countOnly && !side.broken && len(side.prefix) < streamPrefixLimit {
 		if len(side.prefix) == 0 && n > 0 {
 			side.prefixTime = timestamp
 			side.startKnown = side.syn && skip == 0 && side.bytes == 0
@@ -238,22 +240,29 @@ func (r *tcpStream) appendData(d int, data []byte, skip int, timestamp time.Time
 		data = data[n-r.store.perStream:]
 	}
 	for len(r.chunks) > 0 && (r.retained+len(data) > r.store.perStream || len(r.chunks) >= 4096) {
-		old := len(r.chunks[0].data)
+		old := r.chunks[0].size
 		r.retained -= old
 		r.store.retained -= old
 		r.omitted += old
 		r.chunks[0] = streamChunk{}
 		r.chunks = r.chunks[1:]
 	}
-	if len(r.chunks) > 0 {
+	// Maintain exactly the same eviction, coalescing and gap boundaries
+	// for statistics. Only a stream preview needs to copy payload bytes.
+	var chunk *streamChunk
+	if len(r.chunks) > 0 && skip == 0 {
 		last := &r.chunks[len(r.chunks)-1]
-		if skip == 0 && last.direction == d && len(last.data)+len(data) <= 16<<10 {
-			last.data = append(last.data, data...)
-		} else {
-			r.chunks = append(r.chunks, streamChunk{direction: d, offset: offset, gap: skip, data: append([]byte(nil), data...)})
+		if last.direction == d && last.size+len(data) <= 16<<10 {
+			chunk = last
 		}
-	} else {
-		r.chunks = append(r.chunks, streamChunk{direction: d, offset: offset, gap: skip, data: append([]byte(nil), data...)})
+	}
+	if chunk == nil {
+		r.chunks = append(r.chunks, streamChunk{direction: d, offset: offset, gap: skip})
+		chunk = &r.chunks[len(r.chunks)-1]
+	}
+	chunk.size += len(data)
+	if !r.store.countOnly {
+		chunk.data = append(chunk.data, data...)
 	}
 	r.retained += len(data)
 	r.store.retained += len(data)

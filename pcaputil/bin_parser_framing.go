@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 
 	"github.com/gopacket/gopacket"
@@ -577,11 +578,30 @@ func (a *binParser) datagram(packet gopacket.Packet, udp *layers.UDP) {
 
 // The caller has already excluded IP fragments and validated the network layer.
 func (a *binParser) datagramFields(network gopacket.NetworkLayer, udp *layers.UDP, ci gopacket.CaptureInfo, truncated bool) {
+	a.datagramWithEvidence(network, udp, ci, truncated, evidenceFrom(ci))
+}
+
+func datagramEndpoint(ep gopacket.Endpoint, port layers.UDPPort) string {
+	if ep.EndpointType() == layers.EndpointIPv4 || ep.EndpointType() == layers.EndpointIPv6 {
+		if ip, ok := netip.AddrFromSlice(ep.Raw()); ok {
+			var buf [48]byte
+			return string(netip.AddrPortFrom(ip.Unmap(), uint16(port)).AppendTo(buf[:0]))
+		}
+	}
+	return net.JoinHostPort(ep.String(), strconv.Itoa(int(port)))
+}
+
+func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *layers.UDP, ci gopacket.CaptureInfo, truncated bool, evidence captureEvidence) {
 	wire := udp.Payload
 	a.input.Add(uint64(len(wire)))
 	src, dst := network.NetworkFlow().Endpoints()
-	e := &BinParserEvent{Timestamp: ci.Timestamp, Transport: "udp", Source: net.JoinHostPort(src.String(), strconv.Itoa(int(udp.SrcPort))), Destination: net.JoinHostPort(dst.String(), strconv.Itoa(int(udp.DstPort))), Length: len(wire), Status: "unrecognized", Summary: "unrecognized UDP datagram"}
-	evidence := evidenceFrom(ci)
+	var e *ProtocolEvent
+	if a.view {
+		e = viewEvents.Get().(*ProtocolEvent)
+	} else {
+		e = new(ProtocolEvent)
+	}
+	*e = ProtocolEvent{Timestamp: ci.Timestamp, Transport: "udp", Source: datagramEndpoint(src, udp.SrcPort), Destination: datagramEndpoint(dst, udp.DstPort), Length: len(wire), Status: "unrecognized", Summary: "unrecognized UDP datagram"}
 	e.Domain = evidence.Ref.Domain
 	e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
 	e.SourceBytes.ParentPDUs = append([]uint64(nil), evidence.parents...)
@@ -738,6 +758,9 @@ func (a *binParser) datagramFields(network gopacket.NetworkLayer, udp *layers.UD
 			a.emit(e)
 			for _, event := range children {
 				a.emit(event)
+			}
+			if a.view && e.nativeDNSObservation {
+				releaseViewEvent(e)
 			}
 			return
 		}

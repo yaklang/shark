@@ -5,10 +5,10 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -62,7 +62,9 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 		limit = 4096
 	}
 	flags := binary.BigEndian.Uint16(w[2:])
-	out := map[string]any{"ID": binary.BigEndian.Uint16(w), "Flags": flags, "Response": flags&0x8000 != 0, "Opcode": (flags >> 11) & 15, "RCODE": flags & 15, "Truncated": flags&0x200 != 0}
+	out := make(map[string]any, 10)
+	out["ID"], out["Flags"], out["Response"] = binary.BigEndian.Uint16(w), flags, flags&0x8000 != 0
+	out["Opcode"], out["RCODE"], out["Truncated"] = (flags>>11)&15, flags&15, flags&0x200 != 0
 	pos, total := 12, 0
 	optSeen := false
 	name := func(end int) (string, error) {
@@ -100,8 +102,12 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 			typ, class := binary.BigEndian.Uint16(w[pos:]), binary.BigEndian.Uint16(w[pos+2:])
 			pos += 4
 			row := map[string]any{"Name": nm, "Type": typ, "Class": class, "Class Base": class & 0x7fff}
-			if display := dnsDisplayName(nameWire); display != nm {
-				row["Display Name"], row["Name Wire"] = display, nameWire
+			// dnsParseNameWire already escaped dots and backslashes. Only
+			// spaces, controls or non-ASCII labels can have different display text.
+			if strings.Contains(nm, `\`) {
+				if display := dnsDisplayName(nameWire); display != nm {
+					row["Display Name"], row["Name Wire"] = display, nameWire
+				}
 			}
 			if section == 0 {
 				row["QU"] = class&0x8000 != 0
@@ -296,6 +302,7 @@ type dnsObservation struct {
 	responders         map[string]struct{}
 }
 type dnsOwnerIndex struct {
+	hasRefusal       bool
 	clock            time.Time
 	total            int
 	activeOrder      *list.List
@@ -418,9 +425,11 @@ func (s *dnsObservationCorrelation) expireOwner(owner string, clock time.Time, r
 		if clock.Sub(p.touched) <= 30*time.Second {
 			break
 		}
-		retire(&p)
-		s.pending[k] = p
-		s.deactivate(owner, k, p.identity)
+		// Only an expired observation needs to escape through the callback.
+		expired := p
+		retire(&expired)
+		s.pending[k] = expired
+		s.deactivate(owner, k, expired.identity)
 	}
 	return clock
 }
@@ -497,9 +506,22 @@ func (s *dnsObservationCorrelation) newOwnerAllowed(flow uint64) bool {
 }
 
 func dnsOwner(e *ProtocolEvent, proto string, flow uint64, src, server string) string {
-	return fmt.Sprintf("%v/%s/%s/%d/%s/%s", e.Domain, proto, e.Transport, flow, src, server)
+	// Preserve the owner key and its exact byte cost in the evidence budget.
+	d := e.Domain
+	return "{" + strconv.FormatUint(uint64(d.Section), 10) + " " + strconv.Itoa(d.Interface) + " " + d.Encapsulation + "}/" + proto + "/" + e.Transport + "/" + strconv.FormatUint(flow, 10) + "/" + src + "/" + server
 }
 func dnsRefusalKey(owner, identity string) string { return "refused/" + owner + "/" + identity }
+
+// Most owners never hit a resource refusal. Keep the charged history as
+// the authority, but avoid formatting a second key for every valid message.
+func (s *dnsObservationCorrelation) refused(owner, identity string) bool {
+	if bucket := s.byOwner[owner]; bucket == nil || !bucket.hasRefusal {
+		return false
+	}
+	_, found := s.pending[dnsRefusalKey(owner, identity)]
+	return found
+}
+
 func (a *binParser) retireDNS(p *dnsObservation) {
 	for peer := range p.responders {
 		cost := int64(len(peer) + 32)
@@ -512,21 +534,98 @@ func (a *binParser) retireDNS(p *dnsObservation) {
 	p.id = 0
 }
 
+func dnsIdentity(info map[string]any) string {
+	id, idOK := info["ID"].(uint16)
+	opcode, opcodeOK := info["Opcode"].(uint16)
+	if !idOK || !opcodeOK {
+		return fmt.Sprint(info["ID"], "/", info["Opcode"])
+	}
+	return dnsIdentityParts(id, opcode)
+}
+
+func dnsIdentityParts(id, opcode uint16) string {
+	var buf [11]byte
+	key := strconv.AppendUint(buf[:0], uint64(id), 10)
+	key = append(key, '/')
+	return string(strconv.AppendUint(key, uint64(opcode), 10))
+}
+
 func dnsQuestionKey(info map[string]any) string {
+	return dnsQuestionSuffix(dnsIdentity(info), info)
+}
+
+func dnsQuestionSuffix(identity string, info map[string]any) string {
 	var b strings.Builder
-	fmt.Fprint(&b, info["ID"], "/", info["Opcode"])
-	for _, q := range info["Questions"].([]map[string]any) {
-		// Canonicalize only ASCII case; label lengths and all other octets remain
-		// part of the identity. Display escaping must not define association.
-		wire := bytes.Clone(q["Name Wire"].([]byte))
-		for i, c := range wire {
-			if c >= 'A' && c <= 'Z' {
-				wire[i] = c + ('a' - 'A')
+	questions := info["Questions"].([]map[string]any)
+	if len(questions) == 0 {
+		return identity
+	}
+	b.Grow(len(identity) + 2*len(questions[0]["Name Wire"].([]byte)) + 13)
+	b.WriteString(identity)
+	for _, q := range questions {
+		writeDNSLabel(&b, q["Name Wire"].([]byte))
+		for _, name := range [...]string{"Type", "Class"} {
+			b.WriteByte('/')
+			if n, ok := q[name].(uint16); ok {
+				var buf [5]byte
+				b.Write(strconv.AppendUint(buf[:0], uint64(n), 10))
+			} else {
+				fmt.Fprint(&b, q[name])
 			}
 		}
-		fmt.Fprintf(&b, "/%s/%v/%v", hex.EncodeToString(wire), q["Type"], q["Class"])
 	}
 	return b.String()
+}
+
+func writeDNSLabel(b *strings.Builder, wire []byte) {
+	const digits = "0123456789abcdef"
+	b.WriteByte('/')
+	// Fold only ASCII, preserving binary labels and their length octets.
+	// Write hex directly without a temporary wire copy or encoded string.
+	for _, c := range wire {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(digits[c>>4])
+		b.WriteByte(digits[c&15])
+	}
+}
+
+// An uncompressed one-question query needs only its canonical identity
+// before the callback. Other layouts must use the complete DNS validator.
+func dnsQueryKey(w []byte) (identity, suffix string, ok bool) {
+	if len(w) < 17 || len(w) > 12+255+4 || w[2]&0x80 != 0 || binary.BigEndian.Uint64(w[4:12]) != 1<<48 {
+		return "", "", false
+	}
+	end := len(w) - 4
+	for pos := 12; ; {
+		if pos >= end {
+			return "", "", false
+		}
+		n := int(w[pos])
+		pos++
+		if n == 0 {
+			if pos != end {
+				return "", "", false
+			}
+			break
+		}
+		if n > 63 {
+			return "", "", false
+		}
+		pos += n
+	}
+	identity = dnsIdentityParts(binary.BigEndian.Uint16(w), uint16(w[2]>>3)&15)
+	var b strings.Builder
+	b.Grow(len(identity) + 2*(end-12) + 13)
+	b.WriteString(identity)
+	writeDNSLabel(&b, w[12:end])
+	for _, at := range [...]int{end, end + 2} {
+		b.WriteByte('/')
+		var digits [5]byte
+		b.Write(strconv.AppendUint(digits[:0], uint64(binary.BigEndian.Uint16(w[at:])), 10))
+	}
+	return identity, b.String(), true
 }
 
 func (a *binParser) closeDNSFlow(id uint64) {
@@ -557,6 +656,16 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		e.Session["Association"] = "multicast-observation"
 		return nil
 	}
+	identity := dnsIdentity(info)
+	a.associateDNS(e, info, identity, dnsQuestionSuffix(identity, info), wire...)
+	return nil
+}
+
+// info can be nil only for a validated single-question query. Its wire
+// identity and original bytes are still required for retransmission checks.
+// These queries have no session map. They still update IDs, the pending
+// table and budgets, but have no consumer for human-readable session labels.
+func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity, suffix string, wire ...[]byte) {
 	a.dnsMu.Lock()
 	defer a.dnsMu.Unlock()
 	s := &a.dns
@@ -572,41 +681,40 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		flow = e.FlowID
 		if flow == 0 {
 			e.Session["Association Status"] = "missing-connection"
-			return nil
+			return
 		}
 	}
 	ownerFor := func(server string) string {
 		return dnsOwner(e, e.Protocol, flow, src, server)
 	}
-	keyFor := func(server string) string { return ownerFor(server) + "/" + dnsQuestionKey(info) }
-	key := keyFor(dst)
+	owner := ownerFor(dst)
+	key := owner + "/" + suffix
 	multicast := false
 	if e.Protocol == "llmnr" && e.Transport == "udp" {
 		host, port, _ := net.SplitHostPort(dst)
 		multicast = port == "5355" && (host == "224.0.0.252" || host == "ff02::1:3")
 		if multicast {
-			key = keyFor("multicast")
+			owner = ownerFor("multicast")
+			key = owner + "/" + suffix
 		}
 		if info["Response"] == true {
 			_, responderPort, _ := net.SplitHostPort(e.Source)
 			if _, ok := s.pending[key]; !ok && responderPort == "5355" {
-				key = keyFor("multicast")
+				owner = ownerFor("multicast")
+				key = owner + "/" + suffix
 				multicast = true
 			}
 		}
 	}
-	owner := ownerFor(dst)
-	if multicast {
-		owner = ownerFor("multicast")
-	}
 	clock := s.expireOwner(owner, e.Timestamp, a.retireDNS)
-	identity := fmt.Sprint(info["ID"], "/", info["Opcode"])
-	if _, refused := s.pending[dnsRefusalKey(owner, identity)]; refused {
-		e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
-		if info["Response"] == true {
-			e.Session["Unmatched"] = true
+	if s.refused(owner, identity) {
+		if e.Session != nil {
+			e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+			if info["Response"] == true {
+				e.Session["Unmatched"] = true
+			}
 		}
-		return nil
+		return
 	}
 	if e.ID == 0 {
 		e.ID = a.ids.Add(1)
@@ -633,7 +741,7 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 						e.Completeness = "message"
 						delete(e.Session, "Matched Request")
 						e.Session["Association Status"] = "limited"
-						return nil
+						return
 					}
 					p.responders[e.Source] = struct{}{}
 					p.cost += cost
@@ -671,7 +779,9 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 		if p, ok := s.pending[key]; ok {
 			if p.active && !p.ambiguous && p.digest == digest {
 				e.TransactionID = p.id
-				e.Session["Retransmission"] = true
+				if e.Session != nil {
+					e.Session["Retransmission"] = true
+				}
 				p.touched = clock
 				s.touchActive(owner, key)
 			} else {
@@ -679,7 +789,9 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 				p.active = false
 				p.id = 0
 				s.deactivate(owner, key, p.identity)
-				e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+				if e.Session != nil {
+					e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
+				}
 			}
 			s.pending[key] = p
 		} else {
@@ -689,9 +801,10 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 				s.set(key, dnsObservation{identity: identity, id: e.ID, ts: e.Timestamp, touched: clock, clock: clock, flow: flow, cost: cost, owner: owner, digest: digest, active: true})
 			} else {
 				s.untrackedInput(flow)
-				e.Session["Association"], e.Session["Association Status"] = "limited", "limited"
+				if e.Session != nil {
+					e.Session["Association"], e.Session["Association Status"] = "limited", "limited"
+				}
 			}
 		}
 	}
-	return nil
 }

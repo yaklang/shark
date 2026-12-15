@@ -3,8 +3,8 @@ package base
 import (
 	"errors"
 	"fmt"
-	"github.com/yaklang/shark/internal/utils"
 	yaml "github.com/yaklang/shark/internal/orderedyaml"
+	"github.com/yaklang/shark/internal/utils"
 	"strconv"
 	"strings"
 	"unicode"
@@ -208,7 +208,7 @@ func (n *Node) Copy() *Node {
 	res := &Node{
 		Name:     n.Name,
 		Origin:   n.Origin,
-		Children: make([]*Node, 0),
+		Children: make([]*Node, 0, len(n.Children)),
 		Cfg:      CopyConfig(n.Cfg),
 		Ctx:      n.Ctx,
 	}

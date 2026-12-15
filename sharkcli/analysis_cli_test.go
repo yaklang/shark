@@ -263,3 +263,27 @@ func TestAnalysisCLIStatisticsCountFilteredFramesAndPDUs(t *testing.T) {
 	require.NoError(t, stats.add(packetSummary{Time: time.Unix(-1, 500000000), CapturedLength: 10}))
 	require.Contains(t, stats.buckets, int64(-1))
 }
+
+func TestStatisticsCountOnly(t *testing.T) {
+	p := &capturedPacket{countOnly: true}
+	e := &pcaputil.ProtocolEvent{Protocol: "tls", Status: "decoded", Length: 64}
+	p.recordObservedPDU(e)
+	e.Protocol = "dns"
+	p.recordPublishedPDU(e)
+	require.Empty(t, p.observedFields)
+	require.Equal(t, []map[string]any{{"protocol": "tls", "status": "decoded", "length": 64}}, p.observedPDUs)
+	require.Equal(t, []map[string]any{{"protocol": "dns", "status": "decoded", "length": 64}}, p.publishedPDUs)
+	for i := 0; i < 128; i++ {
+		p.recordObservedPDU(e)
+	}
+	require.True(t, p.observedFieldsLimited)
+	require.Len(t, p.observedPDUs, 128)
+	require.Equal(t, "limited", p.observedPDUs[127]["status"])
+
+	// A match-all display filter still uses the full snapshot consumer.
+	input := analysisHTTPFixture(t, []string{"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"}, []string{"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"})
+	var fast, full bytes.Buffer
+	require.NoError(t, invoke(&fast, "-r", input, "--stats", "proto", "--json"))
+	require.NoError(t, invoke(&full, "-r", input, "--stats", "proto", "--json", "-Y", "frame.number >= 1"))
+	require.JSONEq(t, full.String(), fast.String())
+}

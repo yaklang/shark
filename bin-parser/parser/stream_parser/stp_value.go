@@ -6,6 +6,27 @@ import (
 	"net"
 )
 
+// IsFixedSTPWire reports whether a non-SNAP LLC payload is exactly a
+// fixed-layout BPDU. It checks the same constraints as DecodeSTPWire for
+// these three layouts. A miss still needs the full decoder (notably MSTP).
+func IsFixedSTPWire(w []byte) bool {
+	if len(w) < 4 || w[0] != 0 || w[1] != 0 {
+		return false
+	}
+	switch w[3] {
+	case 128:
+		return len(w) == 4
+	case 0:
+		// As with TCN, the type selects the layout even for a nonzero
+		// version. DecodeSTPWire supplies the conformance warning.
+		return len(w) == 35
+	case 2:
+		return w[2] == 2 && len(w) == 36 && w[35] == 0
+	default:
+		return false
+	}
+}
+
 // DecodeSTPWire reads one complete, explicitly bounded BPDU, after LLC/SNAP.
 // pvst must come from the observed Cisco SNAP OUI/PID, not a destination MAC
 // or a previous packet. Advertised roots/roles never prove topology or peer

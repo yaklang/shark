@@ -53,6 +53,10 @@ func (p *capturedPacket) recordPDUAtObservation(e *pcaputil.ProtocolEvent, publi
 		limited()
 		return
 	}
+	if p.countOnly {
+		appendPDU(map[string]any{"protocol": e.Protocol, "status": e.Status, "length": e.Length})
+		return
+	}
 	var values pcaputil.DisplayFieldSnapshot
 	if p.filterObserver != nil {
 		values = p.filterObserver.Observe(e)

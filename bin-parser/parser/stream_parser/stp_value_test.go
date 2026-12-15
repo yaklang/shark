@@ -129,6 +129,27 @@ func TestSTPConfigurationAndTCNCompatibilityKeepsLiteralVersion(t *testing.T) {
 	}
 }
 
+func TestFixedSTPWireMatchesDecoder(t *testing.T) {
+	for _, version := range []byte{0, 1, 2, 3, 255} {
+		for _, typ := range []byte{0, 2, 128, 255} {
+			for _, n := range []int{3, 4, 5, 34, 35, 36, 37} {
+				w := make([]byte, n)
+				copy(w, []byte{0, 0, version, typ})
+				for _, index := range []int{-1, 0, 1, 35} {
+					wire := bytes.Clone(w)
+					if index >= 0 && index < len(wire) {
+						wire[index] = 1
+					}
+					_, err := DecodeSTPWire(wire, false, 1)
+					require.Equal(t, err == nil, IsFixedSTPWire(wire), "version %d type %d length %d change %d", version, typ, n, index)
+				}
+			}
+		}
+	}
+	require.False(t, IsFixedSTPWire(stpTestWire(3, false)))
+	require.False(t, IsFixedSTPWire(stpTestWire(2, true)))
+}
+
 func FuzzSTPCompleteBoundedWire(f *testing.F) {
 	for _, v := range []byte{0, 2, 3} {
 		f.Add(stpTestWire(v, false), false)
@@ -141,7 +162,11 @@ func FuzzSTPCompleteBoundedWire(f *testing.F) {
 		if len(w) > 2048 {
 			return
 		}
-		if m, err := DecodeSTPWire(w, pvst, 64); err == nil {
+		m, err := DecodeSTPWire(w, pvst, 64)
+		if !pvst && IsFixedSTPWire(w) {
+			require.NoError(t, err)
+		}
+		if err == nil {
 			require.EqualValues(t, len(w), m["PDU Length"])
 			require.Equal(t, false, m["Authentication Verified"])
 			require.NotEmpty(t, m["Protocol Name"])

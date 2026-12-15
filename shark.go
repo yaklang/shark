@@ -19,6 +19,7 @@ type (
 	Node           = base.Node
 	StructuredPlan = parser.StructuredPlan
 	Event          = pcaputil.ProtocolEvent
+	View           = pcaputil.ProtocolView
 	Stats          = pcaputil.ProtocolStats
 	Budget         = pcaputil.ParserBudget
 	Session        = pcaputil.ProtocolSession
@@ -63,6 +64,21 @@ func NewSession(transport string, first, second uint16, budget Budget, options .
 // only. The context and subscriptions here take precedence over options.
 // To interrupt a blocked Read the caller must also unblock the underlying reader.
 func Analyze(ctx context.Context, r io.Reader, visit func(*Event) error, options ...CaptureOption) (Stats, error) {
+	return analyze(ctx, r, visit, pcaputil.WithOnProtocolMessage, options)
+}
+
+// Scan serializes callback-scoped message views and defers field projection.
+// Never retain a View or its read-only Raw slice. Call Fields selectively.
+// Deferred messages stay deferred in the statistics even when inspected.
+// Use Analyze when events must survive the callback.
+func Scan(ctx context.Context, r io.Reader, visit func(View) error, options ...CaptureOption) (Stats, error) {
+	if visit == nil {
+		return Stats{}, errors.New("shark: Scan requires a visitor")
+	}
+	return analyze(ctx, r, visit, pcaputil.WithOnProtocolView, options)
+}
+
+func analyze[T any](ctx context.Context, r io.Reader, visit func(T) error, subscribe func(func(T)) CaptureOption, options []CaptureOption) (Stats, error) {
 	var stats Stats
 	if ctx == nil || r == nil {
 		return stats, errors.New("shark: context and reader are required")
@@ -73,9 +89,9 @@ func Analyze(ctx context.Context, r io.Reader, visit func(*Event) error, options
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var visitErr error
-	var callback func(*Event)
+	var callback func(T)
 	if visit != nil {
-		callback = func(e *Event) {
+		callback = func(e T) {
 			if visitErr != nil || run.Err() != nil {
 				return
 			}
@@ -86,7 +102,7 @@ func Analyze(ctx context.Context, r io.Reader, visit func(*Event) error, options
 		}
 	}
 	opts := slices.Clone(options)
-	opts = append(opts, pcaputil.WithContext(run), pcaputil.WithOnProtocolMessage(callback), pcaputil.WithOnProtocolStats(func(s Stats) { stats = s }))
+	opts = append(opts, pcaputil.WithContext(run), subscribe(callback), pcaputil.WithOnProtocolStats(func(s Stats) { stats = s }))
 	err := pcaputil.ReplayPcap(r, opts...)
 	return stats, errors.Join(visitErr, ctx.Err(), err)
 }

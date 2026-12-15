@@ -366,16 +366,20 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 			return a.decodeRTSPMediaDatagram(e, w, media)
 		}
 	}
-	if rtpIsRTCP(w) {
-		// An RTP marker plus payload type 72-76 has the same second octet as
-		// RTCP types 200-204. Prefer a valid RTCP packet only when captured SDP
-		// signals this endpoint as RTCP; otherwise try a valid RTP packet on
-		// the separately signaled RTP endpoint, even when RTCP length parsing
-		// fails because those bytes are actually an RTP sequence number.
-		if _, _, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, true); err == nil {
-			match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, 0, true, e.Timestamp)
-			if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
-				return a.decodeRTPDatagram(e, w, false, true, match)
+	// A non-v2 datagram cannot pass either inspector. Explicit RTP and
+	// captured RTSP associations above still receive the full diagnostics.
+	if len(w) != 0 && w[0]>>6 == 2 {
+		if rtpIsRTCP(w) {
+			// An RTP marker plus payload type 72-76 has the same second octet as
+			// RTCP types 200-204. Prefer a valid RTCP packet only when captured SDP
+			// signals this endpoint as RTCP; otherwise try a valid RTP packet on
+			// the separately signaled RTP endpoint, even when RTCP length parsing
+			// fails because those bytes are actually an RTP sequence number.
+			if _, _, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, true); err == nil {
+				match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, 0, true, e.Timestamp)
+				if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
+					return a.decodeRTPDatagram(e, w, false, true, match)
+				}
 			}
 		}
 		if _, pt, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, false); err == nil {
@@ -383,11 +387,6 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 			if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
 				return a.decodeRTPDatagram(e, w, false, false, match)
 			}
-		}
-	} else if _, pt, err := inspectRTPDatagram(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements); err == nil {
-		match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, pt, false, e.Timestamp)
-		if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
-			return a.decodeRTPDatagram(e, w, false, false, match)
 		}
 	}
 	if (explicit == "" || explicit == "ntp") && a.decodeNTPDatagram(e, w, src, dst, explicit == "ntp") {
@@ -420,7 +419,24 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 		if explicit != "" {
 			e.Admission = "explicit-decode-as"
 		}
-		e.Raw = append([]byte(nil), w...)
+		dns := p.name == "dns" || p.name == "mdns" || p.name == "llmnr"
+		if a.view && dns {
+			e.Raw = w[:len(w):len(w)]
+			if identity, suffix, ok := dnsQueryKey(w); ok && p.name != "mdns" && a.budget.MaxCollectionElements >= 1 {
+				e.nativeDNSObservation = true
+				e.Completeness = "message"
+				// Queries carry no answer records. Publish their identity
+				// immediately so later responses see the same association.
+				a.associateDNS(e, nil, identity, suffix)
+				e.Status = "deferred"
+				a.messages.Add(1)
+				a.messageBytes.Add(uint64(len(w)))
+				a.deferred.Add(1)
+				return true
+			}
+		} else {
+			e.Raw = append([]byte(nil), w...)
+		}
 		if p.name == "syslog" {
 			e.syslogFraming, e.syslogBudget = syslogDatagram, a.budget.MaxCollectionElements
 			e.syslogMaxBytes = a.config.MaxMessageBytes
@@ -498,13 +514,31 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 				a.dhcp6Observation(e)
 			}
 		}
-		e.semanticFields = cloneSession(fields)
-		if p.name == "dns" || p.name == "mdns" || p.name == "llmnr" {
-			// DNS association context is distinct from the canonical message
-			// fields; both query projections need their own private snapshot.
-			e.semanticSession = cloneSession(e.Session)
+		if a.view && dns {
+			e.semanticFields = fields
+		} else {
+			e.semanticFields = cloneSession(fields)
 		}
-		if p.name != "rtps" && p.name != "rtps-control" && p.name != "rtps-wire" || err == nil {
+		if !a.view && dns {
+			// Session["DNS"] and Fields point to the same decoded tree. The
+			// private projections may share one immutable snapshot. Decode
+			// still clones both before returning them to a consumer.
+			if e.Session != nil {
+				e.semanticSession = make(map[string]any, len(e.Session))
+				for key, value := range e.Session {
+					if key == "DNS" {
+						e.semanticSession[key] = e.semanticFields
+					} else {
+						e.semanticSession[key] = cloneSessionValue(value)
+					}
+				}
+			}
+		}
+		// A successful deferred event only needs the private projection.
+		// Avoid boxing a map just to discard it at the end of this block.
+		deferFields := err == nil && a.config.Deferred
+		refusedRTPS := err != nil && (p.name == "rtps" || p.name == "rtps-control" || p.name == "rtps-wire")
+		if !deferFields && !refusedRTPS {
 			projection := e.semanticFields
 			if e.ownsNativeFields() {
 				// fields is already the caller-owned Session projection. Keep

@@ -156,9 +156,20 @@ func (f *frame) run(root *frame) any {
 		switch ins.op {
 		case opConst:
 			s = append(s, p.constants[a])
-		case opLoad:
+		case opLoad, opTest:
 			if slots[a] == unbound {
 				slots[a] = f.resolve(a)
+			}
+			if ins.op == opTest {
+				pred := p.predicates[b]
+				if root.remaining >= pred.skip {
+					if matched, ok := pred.match(slots[a]); ok {
+						root.remaining -= pred.skip
+						pc += pred.skip
+						s = append(s, matched)
+						continue
+					}
+				}
 			}
 			s = append(s, slots[a])
 		case opStore:
@@ -245,6 +256,14 @@ func (f *frame) run(root *frame) any {
 			result = nil
 		case opClosure:
 			s = append(s, &closure{f, p.constants[a].(*Program)})
+		case opReduce:
+			if p.reductions[b].run(s[top], p.loops[a], slots, root) {
+				s = s[:top]
+				result = nil
+				pc = int(p.code[pc].a)
+				continue
+			}
+			fallthrough
 		case opIter:
 			f.iters[a].reset(s[top])
 			s = s[:top]

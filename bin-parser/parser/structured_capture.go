@@ -24,6 +24,8 @@ var captureStructuredRules = sync.OnceValue(func() map[string]bool {
 		"tls":       "be13dbbbb55ff16bd7127c680e4f7cae22a7e826465390051b5a22e55c982bd2",
 		"tls_hello": "f9809596ebeddc2ef3d1c8272aee12fbf202918bc73d46ade66b3df5f92be9d9",
 		"dns":       "9e1938283598174a4e90ee852cf54ff09606a919af539831ab1b13e3ca7b8d95",
+		"cldap":     "71e0a1e2d1af4e4115d17c52f9894f8346a4b91cdddf849b85ea5da010eb09d5",
+		"dcerpc":    "13e787632ed6658d6ec6df685f1db4634f6530949feceb3ff672494a62220abc",
 	} {
 		wire, err := rules.RuleFS.ReadFile("application-layer/" + name + ".yaml")
 		if err == nil {

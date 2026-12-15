@@ -10,6 +10,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
+	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 )
 
 func TestSTPReplayAdmitsLengthFormVLANWithoutGenericLLCDecode(t *testing.T) {
@@ -59,6 +60,49 @@ func stpNativeFrame(w []byte, pvst, vlan bool) []byte {
 		frame = append(frame, 0xee)
 	} // padding is not a BPDU trailer
 	return frame
+}
+
+func TestProtocolViewSTP(t *testing.T) {
+	cfg := NewDefaultConfig()
+	var seen int
+	var kept []map[string]any
+	var expected []map[string]any
+	require.NoError(t, WithOnProtocolView(func(v ProtocolView) {
+		seen++
+		require.Equal(t, "stp", v.Protocol())
+		require.Nil(t, v.e.Fields)
+		fields, err := v.Fields()
+		if v.Status() != "deferred" {
+			require.False(t, v.e.viewFixedSTP)
+			require.Error(t, err)
+			return
+		}
+		require.True(t, v.e.viewFixedSTP)
+		require.NoError(t, err)
+		kept = append(kept, fields)
+	})(cfg))
+	require.NoError(t, cfg.prepareBinParser())
+	defer cfg.binParser.closeUDPSessions()
+	for _, wire := range [][]byte{stpNativeWire(), {0, 0, 1, 128}, stpNativeWire()[:35], stpNativeWire()} {
+		frame := stpNativeFrame(wire, false, false)
+		packet := gopacket.NewPacket(frame, CaptureLinkDecoder(layers.LinkTypeEthernet), gopacket.NoCopy)
+		packet.Metadata().CaptureInfo = gopacket.CaptureInfo{Length: len(frame), CaptureLength: len(frame)}
+		if seen == 3 {
+			packet.Metadata().Length++
+		}
+		if seen < 2 {
+			m, err := stream_parser.DecodeSTPWire(wire, false, 1)
+			require.NoError(t, err)
+			expected = append(expected, m)
+		}
+		require.True(t, cfg.binParser.observeSTP(packet, captureEvidence{}))
+		clear(frame)
+	}
+	require.Equal(t, 4, seen)
+	require.Equal(t, expected, kept)
+	ranges := kept[0]["Wire Field Ranges"].(map[string]any)
+	ranges["Root Priority"].([]any)[0] = uint64(100)
+	require.NotEqual(t, uint64(100), ranges["Root Priority and Extension"].([]any)[0])
 }
 
 func TestSTPNativeCarrierFieldsAndNoAdvertisementInheritance(t *testing.T) {

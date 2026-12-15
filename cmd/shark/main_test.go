@@ -43,6 +43,17 @@ func TestCommands(t *testing.T) {
 	require.Empty(t, empty)
 	_, err = run("events", "-r", path, "--match", "(")
 	require.Error(t, err)
+	for _, mode := range []struct{ flag, status string }{{"", "deferred"}, {"--eager", "decoded"}} {
+		args := []string{"scan", "-r", path}
+		if mode.flag != "" {
+			args = append(args, mode.flag)
+		}
+		report, err := run(args...)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"packets":1,"captured_bytes":71,"input_bytes":29,"events":1,"protocols":{"dns":{"`+mode.status+`":1}}}`, report)
+	}
+	_, err = run("scan", "extra")
+	require.Error(t, err)
 	frames, err := run("-r", path, "--json")
 	require.NoError(t, err)
 	require.Contains(t, frames, "example.com")
