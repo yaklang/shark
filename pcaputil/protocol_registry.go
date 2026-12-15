@@ -500,9 +500,19 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 		}
 		e.semanticFields = cloneSession(fields)
 		if p.name == "dns" || p.name == "mdns" || p.name == "llmnr" {
-			// DNS association context is distinct from the canonical message
-			// fields; both query projections need their own private snapshot.
-			e.semanticSession = cloneSession(e.Session)
+			// Session["DNS"] and Fields point to the same decoded tree. The
+			// private projections may share one immutable snapshot. Decode
+			// still clones both before returning them to a consumer.
+			if e.Session != nil {
+				e.semanticSession = make(map[string]any, len(e.Session))
+				for key, value := range e.Session {
+					if key == "DNS" {
+						e.semanticSession[key] = e.semanticFields
+					} else {
+						e.semanticSession[key] = cloneSessionValue(value)
+					}
+				}
+			}
 		}
 		if p.name != "rtps" && p.name != "rtps-control" && p.name != "rtps-wire" || err == nil {
 			projection := e.semanticFields

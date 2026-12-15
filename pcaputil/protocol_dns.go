@@ -5,10 +5,10 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -497,7 +497,9 @@ func (s *dnsObservationCorrelation) newOwnerAllowed(flow uint64) bool {
 }
 
 func dnsOwner(e *ProtocolEvent, proto string, flow uint64, src, server string) string {
-	return fmt.Sprintf("%v/%s/%s/%d/%s/%s", e.Domain, proto, e.Transport, flow, src, server)
+	// Preserve the owner key and its exact byte cost in the evidence budget.
+	d := e.Domain
+	return "{" + strconv.FormatUint(uint64(d.Section), 10) + " " + strconv.Itoa(d.Interface) + " " + d.Encapsulation + "}/" + proto + "/" + e.Transport + "/" + strconv.FormatUint(flow, 10) + "/" + src + "/" + server
 }
 func dnsRefusalKey(owner, identity string) string { return "refused/" + owner + "/" + identity }
 func (a *binParser) retireDNS(p *dnsObservation) {
@@ -512,19 +514,51 @@ func (a *binParser) retireDNS(p *dnsObservation) {
 	p.id = 0
 }
 
+func dnsIdentity(info map[string]any) string {
+	id, idOK := info["ID"].(uint16)
+	opcode, opcodeOK := info["Opcode"].(uint16)
+	if !idOK || !opcodeOK {
+		return fmt.Sprint(info["ID"], "/", info["Opcode"])
+	}
+	var buf [11]byte
+	key := strconv.AppendUint(buf[:0], uint64(id), 10)
+	key = append(key, '/')
+	return string(strconv.AppendUint(key, uint64(opcode), 10))
+}
+
 func dnsQuestionKey(info map[string]any) string {
+	return dnsQuestionSuffix(dnsIdentity(info), info)
+}
+
+func dnsQuestionSuffix(identity string, info map[string]any) string {
+	const digits = "0123456789abcdef"
 	var b strings.Builder
-	fmt.Fprint(&b, info["ID"], "/", info["Opcode"])
-	for _, q := range info["Questions"].([]map[string]any) {
-		// Canonicalize only ASCII case; label lengths and all other octets remain
-		// part of the identity. Display escaping must not define association.
-		wire := bytes.Clone(q["Name Wire"].([]byte))
-		for i, c := range wire {
+	questions := info["Questions"].([]map[string]any)
+	if len(questions) == 0 {
+		return identity
+	}
+	b.Grow(len(identity) + 2*len(questions[0]["Name Wire"].([]byte)) + 13)
+	b.WriteString(identity)
+	for _, q := range questions {
+		b.WriteByte('/')
+		// Fold only ASCII, preserving binary labels and their length octets.
+		// Write hex directly without a temporary wire copy or encoded string.
+		for _, c := range q["Name Wire"].([]byte) {
 			if c >= 'A' && c <= 'Z' {
-				wire[i] = c + ('a' - 'A')
+				c += 'a' - 'A'
+			}
+			b.WriteByte(digits[c>>4])
+			b.WriteByte(digits[c&15])
+		}
+		for _, name := range [...]string{"Type", "Class"} {
+			b.WriteByte('/')
+			if n, ok := q[name].(uint16); ok {
+				var buf [5]byte
+				b.Write(strconv.AppendUint(buf[:0], uint64(n), 10))
+			} else {
+				fmt.Fprint(&b, q[name])
 			}
 		}
-		fmt.Fprintf(&b, "/%s/%v/%v", hex.EncodeToString(wire), q["Type"], q["Class"])
 	}
 	return b.String()
 }
@@ -578,29 +612,28 @@ func (a *binParser) dnsEventDecoded(e *ProtocolEvent, info map[string]any, wire 
 	ownerFor := func(server string) string {
 		return dnsOwner(e, e.Protocol, flow, src, server)
 	}
-	keyFor := func(server string) string { return ownerFor(server) + "/" + dnsQuestionKey(info) }
-	key := keyFor(dst)
+	identity := dnsIdentity(info)
+	suffix := dnsQuestionSuffix(identity, info)
+	owner := ownerFor(dst)
+	key := owner + "/" + suffix
 	multicast := false
 	if e.Protocol == "llmnr" && e.Transport == "udp" {
 		host, port, _ := net.SplitHostPort(dst)
 		multicast = port == "5355" && (host == "224.0.0.252" || host == "ff02::1:3")
 		if multicast {
-			key = keyFor("multicast")
+			owner = ownerFor("multicast")
+			key = owner + "/" + suffix
 		}
 		if info["Response"] == true {
 			_, responderPort, _ := net.SplitHostPort(e.Source)
 			if _, ok := s.pending[key]; !ok && responderPort == "5355" {
-				key = keyFor("multicast")
+				owner = ownerFor("multicast")
+				key = owner + "/" + suffix
 				multicast = true
 			}
 		}
 	}
-	owner := ownerFor(dst)
-	if multicast {
-		owner = ownerFor("multicast")
-	}
 	clock := s.expireOwner(owner, e.Timestamp, a.retireDNS)
-	identity := fmt.Sprint(info["ID"], "/", info["Opcode"])
 	if _, refused := s.pending[dnsRefusalKey(owner, identity)]; refused {
 		e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
 		if info["Response"] == true {

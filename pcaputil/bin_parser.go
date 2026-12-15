@@ -1204,9 +1204,26 @@ func (a *binParser) newFlow(t *TrafficFlow) *binFlow {
 	return &binFlow{domain: t.key.domain, a: a, transportFlow: t, captureTCP: true, tcpClientKnown: !t.IsHalfOpen, id: a.flows.Add(1), endpoints: [2]string{t.ClientConn.LocalAddr().String(), t.ServerConn.LocalAddr().String()}, ports: [2]uint16{uint16(t.ClientConn.LocalPort()), uint16(t.ServerConn.LocalPort())}}
 }
 
+// ownMessage transfers a complete private reassembly buffer to the event.
+// A borrowed capture, a prefix with a coalesced tail or a small slice of a
+// large allocation must be copied. Account the buffer exactly once.
+func (f *binFlow) ownMessage(d *binDirection, raw []byte) []byte {
+	if len(raw) > 0 && len(raw) == len(d.buffer) && &raw[0] == &d.buffer[0] && cap(d.buffer)-len(raw) <= len(raw)/2 {
+		f.a.buffered.Add(-int64(cap(d.buffer)))
+		d.buffer = nil
+		return raw[:len(raw):len(raw)]
+	}
+	return append([]byte(nil), raw...)
+}
+
 func (f *binFlow) event(dir int, raw []byte, status, detail string) *BinParserEvent {
 	d := &f.directions[dir]
-	e := &BinParserEvent{FlowID: f.id, Timestamp: d.ts, Transport: "tcp", Source: f.endpoints[dir], Destination: f.endpoints[1-dir], Direction: dir, Offset: d.offset, Length: len(raw), Protocol: f.protocol, Status: status, Summary: detail, Raw: append([]byte(nil), raw...)}
+	e := &BinParserEvent{FlowID: f.id, Timestamp: d.ts, Transport: "tcp", Source: f.endpoints[dir], Destination: f.endpoints[1-dir], Direction: dir, Offset: d.offset, Length: len(raw), Protocol: f.protocol, Status: status, Summary: detail}
+	if status == "deferred" {
+		e.Raw = f.ownMessage(d, raw)
+	} else {
+		e.Raw = append([]byte(nil), raw...)
+	}
 	if (f.protocol == "smb" || f.protocol == "smb2") && status == "incomplete" {
 		// A trailing or unselected close observation has no complete-message
 		// field tree. Preserve its existing refusal before mutable public
@@ -1381,6 +1398,10 @@ func (f *binFlow) release(d *binDirection) {
 func (f *binFlow) retain(d *binDirection, data []byte) bool {
 	if len(data) > f.a.config.MaxMessageBytes {
 		return false
+	}
+	if len(data) == len(d.buffer) && len(data) != 0 && &data[0] == &d.buffer[0] {
+		// Another segment extended the unfinished message in place.
+		return true
 	}
 	if cap(d.buffer) < len(data) {
 		capacity := max(len(data), min(2*cap(d.buffer), f.a.config.MaxMessageBytes))
@@ -2035,7 +2056,14 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				// decoding and history; retrying a different grammar loses fields
 				// or rejects valid argumentless/multiline messages.
 				e.semanticFields = protocolFields(result)
-				if e.Protocol == "ssh" || e.nativeIMAPObservation || e.nativeSIPObservation || (e.Protocol == "iec104" || e.Protocol == "dnp3") || e.Protocol == "goose" || e.Protocol == "mqtt" || e.nativeOPCUAObservation || e.Protocol == "websocket" && e.Session["OCPP"] != nil || e.Protocol == "rtp" && e.Transport != "udp" {
+				if e.Protocol == "mqtt" && a.config.Deferred && e.Structured == nil && e.plan != nil && f.binding == nil {
+					// The validated plan already owns each field and its raw
+					// bytes. Deferred MQTT publishes only Session, which may
+					// reference metadata, never the private field tree.
+					meta, ok := result["metadata"]
+					e.semanticMetadata = cloneSessionValue(meta)
+					e.ownedRuleEnvelope, e.hasRuleMetadata = true, ok
+				} else if e.Protocol == "ssh" || e.nativeIMAPObservation || e.nativeSIPObservation || (e.Protocol == "iec104" || e.Protocol == "dnp3") || e.Protocol == "goose" || e.Protocol == "mqtt" || e.nativeOPCUAObservation || e.Protocol == "websocket" && e.Session["OCPP"] != nil || e.Protocol == "rtp" && e.Transport != "udp" {
 					e.retainRuleEnvelope(result)
 				}
 				if e.nativeRADIUSObservation || e.nativeDNSStreamObservation || e.nativeATGObservation || e.nativeHARTIPObservation || e.nativeENIPObservation || e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields" || e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "snmp" || e.Protocol == "slmp" || e.Protocol == "dlms-wrapper" || e.Protocol == "dlms" || e.Protocol == "c37118" {
@@ -2186,7 +2214,8 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		// A peer SETTINGS already captured before a complete client preface
 		// must be applied before subsequent coalesced request header blocks.
 		// Never replay the peer after only a partial greeting/preface.
-		if detected && !f.wcfTLSReplaying || wcfUpgradeReady || stateful && (strings.HasSuffix(fmt.Sprint(e.Session["Protocol Transition"]), "->tls") || e.Entry == "MySQLGreetingFields" || e.Entry == "HTTP2InitialClientStream" || e.Entry == "PostgreSQLStartupFields" || e.Entry == "PostgreSQLSSLRequestFields" || (e.Protocol == "socks5" || e.Protocol == "socks4") && f.protocol == "") {
+		transition, _ := e.Session["Protocol Transition"].(string)
+		if detected && !f.wcfTLSReplaying || wcfUpgradeReady || stateful && (strings.HasSuffix(transition, "->tls") || e.Entry == "MySQLGreetingFields" || e.Entry == "HTTP2InitialClientStream" || e.Entry == "PostgreSQLStartupFields" || e.Entry == "PostgreSQLSSLRequestFields" || (e.Protocol == "socks5" || e.Protocol == "socks4") && f.protocol == "") {
 			detected = false
 			other := &f.directions[1-dir]
 			if len(other.buffer) > 0 && !other.stopped {

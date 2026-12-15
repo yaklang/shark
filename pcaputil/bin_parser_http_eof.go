@@ -31,7 +31,7 @@ func (f *binFlow) finishHTTPCloseDelimited(dir int, boundary *tlsHTTPBoundary) b
 	e.ipp = h.ipp
 	f.httpEvidence(dir, e)
 	f.a.messages.Add(1)
-	f.a.messageBytes.Add(uint64(len(d.buffer)))
+	f.a.messageBytes.Add(uint64(e.Length))
 	if !f.a.config.Deferred || h.doh || h.ipp {
 		result, err := e.Decode()
 		if err == nil && (h.doh || h.ipp) {
@@ -61,7 +61,7 @@ func (f *binFlow) finishHTTPCloseDelimited(dir int, boundary *tlsHTTPBoundary) b
 	case "deferred":
 		f.a.deferred.Add(1)
 	case "limited":
-		f.a.limited.Add(uint64(len(d.buffer)))
+		f.a.limited.Add(uint64(e.Length))
 	case "context-required":
 		f.a.contextRequired.Add(1)
 	default:

@@ -40,7 +40,18 @@ func (r *mqttFieldsReader) take(name, typ string, size int) []byte {
 }
 
 func (r *mqttFieldsReader) number(name string, size int) uint64 {
-	b := r.take(name, fmt.Sprintf("uint%d", size*8), size)
+	var typ string
+	switch size {
+	case 1:
+		typ = "uint8"
+	case 2:
+		typ = "uint16"
+	case 4:
+		typ = "uint32"
+	default:
+		typ = fmt.Sprintf("uint%d", size*8)
+	}
+	b := r.take(name, typ, size)
 	var n uint64
 	for _, v := range b {
 		n = n<<8 | uint64(v)
@@ -293,6 +304,28 @@ func mqtt5PropSet(ids ...byte) map[byte]bool {
 }
 
 func decodeMQTTFields(wire []byte, level int) ([]tlsCertificateField, map[string]any, error) {
+	return decodeMQTTFieldsInto(wire, level, nil)
+}
+
+// Reuse the exact same validator for tree and direct decoders. Most PUBLISH
+// packets fit in a small local descriptor array. No descriptor escapes into
+// an event or a subsequent call.
+func projectMQTT(wire []byte, level int) (any, map[string]any, error) {
+	if len(wire) == 0 || len(wire) > tlsCertificateMaxBytes {
+		return nil, nil, fmt.Errorf("structured decode: explicit 1..1048576 byte boundary required")
+	}
+	var scratch [12]tlsCertificateField
+	fields, metadata, err := decodeMQTTFieldsInto(wire, level, scratch[:0])
+	if err != nil {
+		return nil, nil, err
+	}
+	// MQTT's raw payload is typically one large value. Clone its exact span
+	// instead of reserving a multiple of the whole packet in the byte arena.
+	value, err := projectStructuredFields(wire, fields, false, "big")
+	return value, metadata, err
+}
+
+func decodeMQTTFieldsInto(wire []byte, level int, scratch []tlsCertificateField) ([]tlsCertificateField, map[string]any, error) {
 	if len(wire) < 2 || len(wire) > mqttFieldsMaxBytes || level != 3 && level != 4 && level != 5 {
 		return nil, nil, fmt.Errorf("mqtt-fields: explicit level 3/4/5 and 2..1048576 bytes required")
 	}
@@ -321,11 +354,12 @@ func decodeMQTTFields(wire []byte, level int) ([]tlsCertificateField, map[string
 			return nil, nil, fmt.Errorf("mqtt-fields: invalid fixed flags for profile")
 		}
 	}
-	r := &mqttFieldsReader{wire: wire, level: level}
+	r := &mqttFieldsReader{wire: wire, level: level, fields: scratch}
 	r.number("Fixed Header", 1)
 	remaining, digits := 0, 0
+	lengthNames := [...]string{"Remaining Length Byte 0", "Remaining Length Byte 1", "Remaining Length Byte 2", "Remaining Length Byte 3"}
 	for ; digits < 4; digits++ {
-		b := byte(r.number(fmt.Sprintf("Remaining Length Byte %d", digits), 1))
+		b := byte(r.number(lengthNames[digits], 1))
 		if r.err != nil {
 			return nil, nil, r.err
 		}

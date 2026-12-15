@@ -577,11 +577,14 @@ func (a *binParser) datagram(packet gopacket.Packet, udp *layers.UDP) {
 
 // The caller has already excluded IP fragments and validated the network layer.
 func (a *binParser) datagramFields(network gopacket.NetworkLayer, udp *layers.UDP, ci gopacket.CaptureInfo, truncated bool) {
+	a.datagramWithEvidence(network, udp, ci, truncated, evidenceFrom(ci))
+}
+
+func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *layers.UDP, ci gopacket.CaptureInfo, truncated bool, evidence captureEvidence) {
 	wire := udp.Payload
 	a.input.Add(uint64(len(wire)))
 	src, dst := network.NetworkFlow().Endpoints()
 	e := &BinParserEvent{Timestamp: ci.Timestamp, Transport: "udp", Source: net.JoinHostPort(src.String(), strconv.Itoa(int(udp.SrcPort))), Destination: net.JoinHostPort(dst.String(), strconv.Itoa(int(udp.DstPort))), Length: len(wire), Status: "unrecognized", Summary: "unrecognized UDP datagram"}
-	evidence := evidenceFrom(ci)
 	e.Domain = evidence.Ref.Domain
 	e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
 	e.SourceBytes.ParentPDUs = append([]uint64(nil), evidence.parents...)

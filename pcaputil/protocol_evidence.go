@@ -191,11 +191,17 @@ func (e *ProtocolEvent) finalizeEvidence() {
 	e.normalizeKerberosContext()
 	e.SourceBytes.CompletedIn = nil
 	if (e.Status == "decoded" || e.Status == "deferred") && len(e.Raw) > 0 {
+		// Completion is the highest capture number, not necessarily the
+		// last contributor in TCP order. Publish a separate copy only once.
+		var last PacketReference
 		for _, ref := range e.SourceBytes.PacketRefs {
-			if ref.Number != 0 && (e.SourceBytes.CompletedIn == nil || ref.Number > e.SourceBytes.CompletedIn.Number) {
-				owned := ref
-				e.SourceBytes.CompletedIn = &owned
+			if ref.Number > last.Number {
+				last = ref
 			}
+		}
+		if last.Number != 0 {
+			owned := last
+			e.SourceBytes.CompletedIn = &owned
 		}
 	}
 	if e.Profile == "" {
@@ -305,6 +311,11 @@ func (f *binFlow) eventEvidence(dir int, e *ProtocolEvent) {
 				}
 			}
 			if s.ref.Number != 0 && (len(e.SourceBytes.PacketRefs) == 0 || e.SourceBytes.PacketRefs[len(e.SourceBytes.PacketRefs)-1] != s.ref) {
+				if e.SourceBytes.PacketRefs == nil && len(d.contributions) > 1 {
+					// Several prior segments can end in this message. Avoid
+					// growing a slice for every power of two.
+					e.SourceBytes.PacketRefs = make([]PacketReference, 0, min(64, len(d.contributions)))
+				}
 				e.SourceBytes.PacketRefs = append(e.SourceBytes.PacketRefs, s.ref)
 			}
 		}

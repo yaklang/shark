@@ -237,3 +237,27 @@ func TestMQTTFieldsInvalidAndResourceBounds(t *testing.T) {
 	_, _, err = decodeMQTTFields([]byte{0xf0, 0}, 5)
 	require.Error(t, err)
 }
+
+func TestMQTTDirectProjectionParity(t *testing.T) {
+	for _, level := range []int{3, 4, 5} {
+		for _, size := range []int{0, 1, 127, 16384, 65536} {
+			payload := bytes.Repeat([]byte("x"), size)
+			body := mqttTestVector([]byte("sensor/reading"))
+			if level == 5 {
+				body = append(body, 0) // No properties
+			}
+			raw := mqttTestPacket(0x30, body, payload)
+			fields, meta, err := decodeMQTTFields(raw, level)
+			require.NoError(t, err)
+			want, err := projectStructuredFields(raw, fields, false, "big")
+			require.NoError(t, err)
+			got, info, err := projectMQTT(raw, level)
+			require.NoError(t, err)
+			_, _, err = projectMQTT(raw[:len(raw)-1], level)
+			require.Error(t, err)
+			clear(raw)
+			require.Equal(t, want, got)
+			require.Equal(t, meta, info)
+		}
+	}
+}
