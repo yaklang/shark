@@ -70,3 +70,28 @@ func BenchmarkProgram(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkPayloadSum keeps the full accumulator, including values larger
+// than the small-integer cache, over one Ethernet-sized TCP segment.
+func BenchmarkPayloadSum(b *testing.B) {
+	data := make([]byte, 1460)
+	want := 0
+	for i := range data {
+		data[i] = byte(i)
+		want += int(data[i])
+	}
+	env := map[string]any{"data": data}
+	p, err := ruleexpr.Compile("sum=0; for octet in data {sum += octet}; return sum")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		got, err := p.Run(env)
+		if err != nil || got != want {
+			b.Fatal(got, err)
+		}
+	}
+}
