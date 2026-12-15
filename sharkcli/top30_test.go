@@ -19,8 +19,8 @@ import (
 	"github.com/yaklang/shark/internal/trafficfixture"
 )
 
-const top30Sessions = "../../pcaputil/testdata/protocol-sessions/"
-const top30Corpus = "../../bin-parser/testdata/protocol-corpus/captures/"
+const top30Sessions = "../pcaputil/testdata/protocol-sessions/"
+const top30Corpus = "../bin-parser/testdata/protocol-corpus/captures/"
 
 // Family coverage is not a claim that every version or encrypted profile is
 // supported. Each case names its actual carrier fixture and asserted output.
@@ -38,7 +38,7 @@ func top30Cases() []top30Case {
 		{"03 TLS 1.2 1.3", tls, "", []string{"TLSv1.2", "TLSv1.3"}, nil},
 		{"04 DNS", top30Corpus + "ndpi/ndpi-dns.pcap", "", []string{"DNS"}, nil},
 		{"05 UDP", top30Corpus + "ndpi/ndpi-dns.pcap", "", nil, []string{"UDP"}},
-		{"06 Ethernet VLAN", "../../bin-parser/testdata/protocol-recognition-regressions/goose-opcua/goose-vlan.pcap", "", nil, []string{"Ethernet", "Dot1Q"}},
+		{"06 Ethernet VLAN", "../bin-parser/testdata/protocol-recognition-regressions/goose-opcua/goose-vlan.pcap", "", nil, []string{"Ethernet", "Dot1Q"}},
 		{"07 HTTP1", top30Sessions + "first-batch-m1/http-ws-native.pcap", "", []string{"HTTP/1.1"}, nil},
 		{"08 QUIC HTTP3", top30Sessions + "m2b-quic-native.pcap", top30Sessions + "m2b-quic.keys", []string{"QUIC", "HTTP/3"}, []string{"UDP"}},
 		{"09 HTTP2 gRPC", tls, tlsKey, []string{"HTTP/2", "gRPC"}, nil},

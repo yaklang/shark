@@ -14,7 +14,7 @@ import (
 )
 
 func TestFirstBatchT05(t *testing.T) {
-	base := "../../pcaputil/testdata/protocol-sessions/first-batch-m1"
+	base := "../pcaputil/testdata/protocol-sessions/first-batch-m1"
 	key, err := trafficfixture.ReadFile(filepath.Join(base, "tls-h2-bidi.keys"))
 	require.NoError(t, err)
 	keys, err := pcaputil.ParseTLSKeyLog(string(key))
@@ -85,7 +85,7 @@ func TestFirstBatchT05(t *testing.T) {
 
 func TestFirstBatchM2SharkNative(t *testing.T) {
 	t.Run("retained-diagnostics", TestRetainedMalformedDetailsVisible)
-	base := "../../pcaputil/testdata/protocol-sessions"
+	base := "../pcaputil/testdata/protocol-sessions"
 	key, err := trafficfixture.ReadFile(filepath.Join(base, "m2b-quic.keys"))
 	require.NoError(t, err)
 	keys, err := pcaputil.ParseTLSKeyLog(string(key))

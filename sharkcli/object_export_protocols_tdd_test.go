@@ -225,7 +225,7 @@ func TestAnalysisCLIObjectExportGRPCMessages(t *testing.T) {
 }
 
 func TestAnalysisCLIObjectExportFTPFiles(t *testing.T) {
-	input, err := trafficfixture.Materialize("../../bin-parser/testdata/winlab5013/captures/ctf-01-ftp.pcapng", t.TempDir())
+	input, err := trafficfixture.Materialize("../bin-parser/testdata/winlab5013/captures/ctf-01-ftp.pcapng", t.TempDir())
 	require.NoError(t, err)
 	jsonFile := filepath.Join(t.TempDir(), "analysis.jsonl")
 	directory := filepath.Join(t.TempDir(), "objects")

@@ -15,7 +15,11 @@ Use Go 1.22.12 or later with CGO enabled and a C compiler. Live capture requires
 permission to read the device. Offline analysis works without device access.
 
 ```sh
-go install github.com/yaklang/shark/cmd/shark@latest
+# Install the CLI
+go install github.com/yaklang/shark/cmd/shark@v0.1.0
+
+# Add the SDK to your Go module
+go get github.com/yaklang/shark@v0.1.0
 
 # From a source checkout
 go build -o shark ./cmd/shark
@@ -49,6 +53,12 @@ shark -i en0 --protocol dns,tls
 Use `--json` or `--json-file` for frame exports. Repeated `events --match`
 patterns are alternatives over the raw message bytes. `matches` holds zero-based
 pattern indices. Treat exports as sensitive because they can contain raw traffic.
+
+To embed the capture command in an existing `urfave/cli` v1 application,
+import [`github.com/yaklang/shark/sharkcli`](sharkcli) and register
+`*sharkcli.Command` and `*sharkcli.WorkerCommand` together.
+The standalone [`cmd/shark`](cmd/shark) also includes `rules`, `decode`,
+`scan` and `events`.
 
 ## Choose the input boundary
 
@@ -361,11 +371,11 @@ go test . -run '^Test(Scan|EnterpriseViews)$' -cpu 1 -benchmem -benchtime=600ms 
 
 ### Protocol statistics
 
-The [in-process CLI benchmark](internal/sharkcli/statistics_benchmark_test.go)
+The [in-process CLI benchmark](sharkcli/statistics_benchmark_test.go)
 opens the five host identification PCAPs, attributes protocols to frames,
 reassembles messages, and writes JSON `--stats proto` reports. It checks
 the reports on every iteration and excludes process startup. The
-[differential test](internal/sharkcli/statistics_fast_test.go) compares
+[differential test](sharkcli/statistics_fast_test.go) compares
 conversation, endpoint, interval and protocol counts with the display path.
 
 | Revision | Packets/s | Frame Mbit/s | Time/batch | Allocated MB/batch | Allocations/batch |
@@ -380,7 +390,7 @@ Allocated MB measures cumulative heap allocations. For aggregate event
 counts without frame attribution, use `shark scan`.
 
 ```sh
-go test ./internal/sharkcli -run '^TestStatisticsEnterpriseParity$' -cpu 1 \
+go test ./sharkcli -run '^TestStatisticsEnterpriseParity$' -cpu 1 \
   -bench '^BenchmarkEnterpriseStatistics$' -benchmem -benchtime=600ms -count=5
 ```
 
@@ -547,7 +557,7 @@ The [corpus index](bin-parser/testdata/corpus-batches/index.json) records
 11,987 distinct hashes. The counts include negative tests.
 Tests verify pinned bytes and expectations, including partial and
 rejected inputs. Additional fixtures include 41 SMB binary layouts, the
-Suricata rule sample and the [CLI audit archive](internal/sharkcli/testdata/live-audit.zip).
+Suricata rule sample and the [CLI audit archive](sharkcli/testdata/live-audit.zip).
 CI checks that archive's digest and all 802 members without executing the scripts.
 
 ```sh
