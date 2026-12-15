@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The pull request merge commit and both parents.
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -52,15 +55,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
+          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|PayloadSum|Traffic|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
+          go test -run '^$' -bench '^BenchmarkPcapBinParserCorpus$/^workers=1$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./pcaputil | tee -a "$RUNNER_TEMP/bench.txt"
           {
             echo '### Single-thread benchmarks'
-            echo 'Throughput counts unique application bytes. See the README for workload definitions.'
+            echo 'MB/s counts unique payload bytes. frame-Mbit/s counts captured Ethernet bytes. ReassemblyOnly skips protocol decoding.'
             echo
             echo '```text'
             grep -E '^(goos:|goarch:|cpu:|Benchmark)' "$RUNNER_TEMP/bench.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare the pull request base on the same runner
+        if: github.event_name == 'pull_request'
+        # A future benchmark may need an API that the base does not have.
+        # Only the current revision is required to build and validate results.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/shark-base"
+          mkdir -p "$base"
+          git archive "$BASE_SHA" | tar -x -C "$base"
+          cp --parents ruleexpr/benchmark_test.go shark_test.go pcaputil/bandwidth_test.go "$base"
+          cd "$base"
+          go test -p 1 -run '^$' -bench '^Benchmark(Program|PayloadSum|Traffic|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr . ./pcaputil > "$RUNNER_TEMP/bench-base.txt"
+          echo "Base samples for $BASE_SHA are in the shark-benchmarks artifact." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save raw benchmark samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: shark-benchmarks
+          path: ${{ runner.temp }}/bench*.txt
+          if-no-files-found: error
+          retention-days: 30
 
   capture:
     name: Capture and sessions ${{ matrix.shard }}

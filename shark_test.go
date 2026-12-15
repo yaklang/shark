@@ -151,4 +151,10 @@ func BenchmarkDNSReplay(b *testing.B) {
 			b.Fatal(err, events, stats.Decoded)
 		}
 	}
+	b.StopTimer()
+	perSec := float64(b.N) / b.Elapsed().Seconds()
+	// The generator uses classic pcap with 24-byte file and 16-byte record headers.
+	frameBytes := len(data) - 24 - 16*n
+	b.ReportMetric(float64(frameBytes)*8*perSec/1e6, "frame-Mbit/s")
+	b.ReportMetric(n*perSec, "packets/s")
 }
