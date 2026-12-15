@@ -63,7 +63,7 @@ func TestStreamBeginningEvidenceAcceptsCompleteTLSCiphertext(t *testing.T) {
 }
 
 func TestStreamBeginningEvidenceAcceptsCapturedTLSClientHello(t *testing.T) {
-	capture, err := trafficfixture.ReadFile("../../pcaputil/testdata/protocol-sessions/first-batch-m1/tls-h2-bidi.pcap")
+	capture, err := trafficfixture.ReadFile("../pcaputil/testdata/protocol-sessions/first-batch-m1/tls-h2-bidi.pcap")
 	require.NoError(t, err)
 	var hello *pcaputil.ProtocolEvent
 	err = pcaputil.ReplayPcap(bytes.NewReader(capture), pcaputil.WithOnProtocolMessage(func(e *pcaputil.ProtocolEvent) {

@@ -18,7 +18,7 @@ import (
 
 func tlsPresentationPackets(t *testing.T, key bool) []*capturedPacket {
 	t.Helper()
-	base := "../../pcaputil/testdata/protocol-sessions/first-batch-m1"
+	base := "../pcaputil/testdata/protocol-sessions/first-batch-m1"
 	path, err := trafficfixture.Materialize(filepath.Join(base, "tls-h2-bidi.pcap"), t.TempDir())
 	require.NoError(t, err)
 	cfg := captureConfig{input: path, snaplen: 65535}
