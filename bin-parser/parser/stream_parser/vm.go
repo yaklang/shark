@@ -12,7 +12,6 @@ import (
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/internal/ruleexpr"
 	"github.com/yaklang/shark/internal/utils"
 )
 
@@ -388,467 +387,557 @@ type operatorInvocation struct {
 	modes    []string
 }
 
-func (invocation *operatorInvocation) library() map[string]interface{} {
-	var this *YakNode
-	if invocation.node != nil {
-		this = ConvertToYakNode(invocation.node, invocation.operator)
-	}
-	return map[string]interface{}{
-		"decodeUTF16LE": func(data any) string {
+// Lookup binds only names actually reached by the bytecode. Native operators
+// never construct this library, and a skipped branch creates no closures.
+func (invocation *operatorInvocation) Lookup(name string) (any, bool) {
+	switch name {
+	case "ext":
+		return invocation.node.Extensions()
+	case "decodeUTF16LE":
+		return func(data any) string {
 			return decodeUTF16LEValue(data, false)
-		},
-		"decodeUTF16LEZ": func(data any) string {
+		}, true
+	case "decodeUTF16LEZ":
+		return func(data any) string {
 			return decodeUTF16LEValue(data, true)
-		},
-		"parseMemcachedFields": func(profile string) error {
+		}, true
+	case "parseMemcachedFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("memcached-fields: structured generation is unsupported")
 			}
 			return parseMemcachedFields(invocation.node, invocation.operator, profile)
-		},
-		"parseCassandraFields": func(profile string) error {
+		}, true
+	case "parseCassandraFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cassandra-fields: structured generation is unsupported")
 			}
 			return parseCassandraFields(invocation.node, invocation.operator, profile)
-		},
-		"parseTNSFields": func(profile string) error {
+		}, true
+	case "parseTNSFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tns-fields: structured generation is unsupported")
 			}
 			return parseTNSFields(invocation.node, invocation.operator, profile)
-		},
-		"parseTDSFields": func(profile string) error {
+		}, true
+	case "parseTDSFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tds-fields: structured generation is unsupported")
 			}
 			return parseTDSFields(invocation.node, invocation.operator, profile)
-		},
-		"parseSMB3TransformFields": func() error {
+		}, true
+	case "parseSMB3TransformFields":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smb3-transform: structured generation is unsupported")
 			}
 			return parseSMB3TransformFields(invocation.node, invocation.operator)
-		},
-		"parseSMB2QueryInfoBody": func(response bool, status uint32) error {
+		}, true
+	case "parseSMB2QueryInfoBody":
+		return func(response bool, status uint32) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smb2-query-info: structured generation is unsupported")
 			}
 			return parseSMB2QueryInfoBody(invocation.node, invocation.operator, response, status)
-		},
-		"parseSMB2QueryInfoOutput": func(infoType, infoClass uint8) error {
+		}, true
+	case "parseSMB2QueryInfoOutput":
+		return func(infoType, infoClass uint8) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smb2-query-output: structured generation is unsupported")
 			}
 			return parseSMB2QueryInfoOutput(invocation.node, invocation.operator, infoType, infoClass)
-		},
-		"parseSMB2ErrorBody": func() error {
+		}, true
+	case "parseSMB2ErrorBody":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smb2-error: structured generation is unsupported")
 			}
 			return parseSMB2ErrorBody(invocation.node, invocation.operator)
-		},
-		"parseLDAPFields": func(profile string) error {
+		}, true
+	case "parseLDAPFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("ldap-fields: structured generation is unsupported")
 			}
 			return parseLDAPFields(invocation.node, invocation.operator, profile)
-		},
-		"parsePostgreSQLFields": func(profile string) error {
+		}, true
+	case "parsePostgreSQLFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("postgresql-fields: structured generation is unsupported")
 			}
 			return parsePostgreSQLFields(invocation.node, invocation.operator, profile)
-		},
-		"parseMySQLFields": func(profile string) error {
+		}, true
+	case "parseMySQLFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("mysql-fields: structured generation is unsupported")
 			}
 			return parseMySQLFields(invocation.node, invocation.operator, profile)
-		},
-		"parseIMAPSASL": func(profile string) error {
+		}, true
+	case "parseIMAPSASL":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("imap-sasl: structured generation is unsupported")
 			}
 			return parseIMAPSASL(invocation.node, invocation.operator, profile)
-		},
-		"parseIMAPFields": func(profile string) error {
+		}, true
+	case "parseIMAPFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("imap-fields: structured generation is unsupported")
 			}
 			return parseIMAPFields(invocation.node, invocation.operator, profile)
-		},
-		"parsePOP3Fields": func(profile string) error {
+		}, true
+	case "parsePOP3Fields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("pop3-fields: structured generation is not supported")
 			}
 			return parsePOP3Fields(invocation.node, invocation.operator, profile)
-		},
-		"parseSMTPFields": func(data bool) error {
+		}, true
+	case "parseSMTPFields":
+		return func(data bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smtp-fields: structured generation is not supported")
 			}
 			return parseSMTPFields(invocation.node, invocation.operator, data)
-		},
-		"parseCIFSTreeConnectAndX": func(response bool) error {
+		}, true
+	case "parseCIFSTreeConnectAndX":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-tree-connect-andx: generation is unsupported")
 			}
 			return parseCIFSTreeConnectAndX(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSDelete": func(response bool) error {
+		}, true
+	case "parseCIFSDelete":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-delete: generation is unsupported")
 			}
 			return parseCIFSDelete(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSNTCreateAndX": func(response bool) error {
+		}, true
+	case "parseCIFSNTCreateAndX":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-nt-create-andx: generation is unsupported")
 			}
 			return parseCIFSNTCreateAndX(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSWriteAndX": func(response bool) error {
+		}, true
+	case "parseCIFSWriteAndX":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-write-andx: generation is unsupported")
 			}
 			return parseCIFSWriteAndX(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSSetInformation2": func(response bool) error {
+		}, true
+	case "parseCIFSSetInformation2":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-set-information2: generation is unsupported")
 			}
 			return parseCIFSSetInformation2(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSQueryInformation2": func(response bool) error {
+		}, true
+	case "parseCIFSQueryInformation2":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-query-information2: generation is unsupported")
 			}
 			return parseCIFSQueryInformation2(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSTransaction2": func(response bool) error {
+		}, true
+	case "parseCIFSTransaction2":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-transaction2: generation is unsupported")
 			}
 			return parseCIFSTransaction2(invocation.node, invocation.operator, response)
-		},
-		"parseCIFSTransaction2Secondary": func() error {
+		}, true
+	case "parseCIFSTransaction2Secondary":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-transaction2-secondary: generation is unsupported")
 			}
 			return parseCIFSTransaction2Secondary(invocation.node, invocation.operator)
-		},
-		"parseCIFSSessionSetup": func(response bool) error {
+		}, true
+	case "parseCIFSSessionSetup":
+		return func(response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("cifs-session-setup: generation is unsupported")
 			}
 			return parseCIFSSessionSetup(invocation.node, invocation.operator, response)
-		},
-		"parseKafkaFields": func(profile string) error {
+		}, true
+	case "parseKafkaFields":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("kafka-fields: structured generation is not supported")
 			}
 			return parseKafkaFields(invocation.node, invocation.operator, profile)
-		},
-		"parseMongoDBFields": func() error {
+		}, true
+	case "parseMongoDBFields":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("mongodb-fields: structured generation is not supported")
 			}
 			return parseMongoDBFields(invocation.node, invocation.operator)
-		},
-		"parseMQTTFields": func(level int) error {
+		}, true
+	case "parseMQTTFields":
+		return func(level int) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("mqtt-fields: structured generation is not supported")
 			}
 			return parseMQTTFields(invocation.node, invocation.operator, level)
-		},
-		"parseKerberosFields": func(tcp bool) error {
+		}, true
+	case "parseKerberosFields":
+		return func(tcp bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("kerberos-fields: structured generation is not supported")
 			}
 			return parseKerberosFields(invocation.node, invocation.operator, tcp)
-		},
-		"parseHTTP2Fields": func(mode string) error {
+		}, true
+	case "parseHTTP2Fields":
+		return func(mode string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("http2-fields: structured generation is not supported")
 			}
 			return parseHTTP2Fields(invocation.node, invocation.operator, mode)
-		},
-		"validateSSHIdentification": validateSSHIdentification,
-		"parseSSHPlaintextPacket": func(profile string) error {
+		}, true
+	case "validateSSHIdentification":
+		return validateSSHIdentification, true
+	case "parseSSHPlaintextPacket":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("ssh-plaintext: structured generation is not supported")
 			}
 			return parseSSHPlaintextPacket(invocation.node, invocation.operator, profile)
-		},
-		"parseX509CertificateDERPublicKey": func() error {
+		}, true
+	case "parseX509CertificateDERPublicKey":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("x509-public-key: structured generation is not supported")
 			}
 			return parseCertificateFieldTree(invocation.node, invocation.operator, decodeX509CertificateDERPublicKey, "x509-public-key")
-		},
-		"parseX509CertificateDERExtensions": func() error {
+		}, true
+	case "parseX509CertificateDERExtensions":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("x509-extensions: structured generation is not supported")
 			}
 			return parseCertificateFieldTree(invocation.node, invocation.operator, decodeX509CertificateDERExtensions, "x509-extensions")
-		},
-		"parseX509CertificateDER": func() error {
+		}, true
+	case "parseX509CertificateDER":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("x509-der: structured generation is not supported")
 			}
 			return parseCertificateFieldTree(invocation.node, invocation.operator, decodeX509CertificateDER, "x509-der")
-		},
-		"parseTLSChangeCipherSpecRecord": func() error {
+		}, true
+	case "parseTLSChangeCipherSpecRecord":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-ccs: structured generation is not supported")
 			}
 			return parseTLSChangeCipherSpecRecord(invocation.node, invocation.operator)
-		},
-		"parseTLS12CertificateAuth": func(messageType uint8) error {
+		}, true
+	case "parseTLS12CertificateAuth":
+		return func(messageType uint8) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-certificate-auth: structured generation is not supported")
 			}
 			return parseTLS12CertificateAuth(invocation.node, invocation.operator, messageType)
-		},
-		"parseTLS12KeyExchange": func(profile string) error {
+		}, true
+	case "parseTLS12KeyExchange":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls12-key-exchange: structured generation is not supported")
 			}
 			return parseTLS12KeyExchange(invocation.node, invocation.operator, profile)
-		},
-		"parseTLS12ControlHandshake": func(messageType uint8) error {
+		}, true
+	case "parseTLS12ControlHandshake":
+		return func(messageType uint8) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-control-handshake: structured generation is not supported")
 			}
 			return parseTLS12ControlHandshake(invocation.node, invocation.operator, messageType)
-		},
-		"parseTLSEndOfEarlyData": func() error {
+		}, true
+	case "parseTLSEndOfEarlyData":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-end-of-early-data: structured generation is not supported")
 			}
 			return parseTLSEndOfEarlyData(invocation.node, invocation.operator)
-		},
-		"parseTLSCertificateHandshake": func() error {
+		}, true
+	case "parseTLSCertificateHandshake":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-certificate: structured generation is not supported")
 			}
 			return parseTLSCertificateHandshake(invocation.node, invocation.operator)
-		},
-		"parseTLSServerHello": func(record bool) error {
+		}, true
+	case "parseTLSServerHello":
+		return func(record bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("tls-server-hello: structured generation is not supported")
 			}
 			return parseTLSServerHello(invocation.node, record, invocation.operator)
-		},
-		"parseZlibJSONRecord": func() error {
+		}, true
+	case "parseZlibJSONRecord":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("zlib-json: structured generation is not supported")
 			}
 			return parseZlibJSONRecord(invocation.node, invocation.operator)
-		},
-		"parseKCP": func(singleSegment bool) error {
+		}, true
+	case "parseKCP":
+		return func(singleSegment bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("kcp: structured generation is not supported")
 			}
 			return parseKCP(invocation.node, invocation.operator, singleSegment)
-		},
-		"parseSMTPReply": func() error {
+		}, true
+	case "parseSMTPReply":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smtp-reply: structured generation is not supported")
 			}
 			return parseSMTPReply(invocation.node, invocation.operator)
-		},
-		"parseGQUIC35": func(fromServer bool, clientHello bool) error {
+		}, true
+	case "parseGQUIC35":
+		return func(fromServer bool, clientHello bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("gquic35: structured generation is not supported")
 			}
 			return parseGQUIC35(invocation.node, invocation.operator, fromServer, clientHello)
-		},
-		"parseBrowserMailslotDatagram": func(strict bool) error {
+		}, true
+	case "parseBrowserMailslotDatagram":
+		return func(strict bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("browser-mailslot: structured generation is not supported")
 			}
 			return parseBrowserMailslotDatagram(invocation.node, strict, invocation.operator)
-		},
-		"parseHTTP3Stream": func(mode string) error {
+		}, true
+	case "parseHTTP3Stream":
+		return func(mode string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("http3: structured generation is not supported")
 			}
 			return parseHTTP3Stream(invocation.node, mode, invocation.operator)
-		},
-		"parseT38SDPAdvertisement": func(h248 bool) error {
+		}, true
+	case "parseT38SDPAdvertisement":
+		return func(h248 bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("t38-sdp: structured generation is not supported")
 			}
 			return parseT38SDPAdvertisement(invocation.node, invocation.operator, h248)
-		},
-		"parseDoQStream": func(mode string, response bool) error {
+		}, true
+	case "parseDoQStream":
+		return func(mode string, response bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("doq: structured generation is not supported")
 			}
 			return parseDoQStream(invocation.node, mode, response, invocation.operator)
-		},
-		"parseEtcdVersionRecord": func() error {
+		}, true
+	case "parseEtcdVersionRecord":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("etcd: structured generation is not supported")
 			}
 			return parseEtcdVersionRecord(invocation.node, invocation.operator)
-		},
-		"parseS3SignatureV4Request": func() error {
+		}, true
+	case "parseS3SignatureV4Request":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("s3: structured generation is not supported")
 			}
 			return parseS3SignatureV4Request(invocation.node, invocation.operator)
-		},
-		"parseKubernetesAPIRequest": func() error {
+		}, true
+	case "parseKubernetesAPIRequest":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("kubernetes: structured generation is not supported")
 			}
 			return parseKubernetesAPIRequest(invocation.node, invocation.operator)
-		},
-		"parseWinRMRecord": func() error {
+		}, true
+	case "parseWinRMRecord":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("winrm: structured generation is not supported")
 			}
 			return parseWinRMRecord(invocation.node, invocation.operator)
-		},
-		"parseGSSAPIToken": func() error {
+		}, true
+	case "parseGSSAPIToken":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("gssapi: structured generation is not supported")
 			}
 			return parseGSSAPIToken(invocation.node, invocation.operator)
-		},
-		"parseSSDPMessage": func() error {
+		}, true
+	case "parseSSDPMessage":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("ssdp: structured generation is not supported")
 			}
 			return parseSSDPMessage(invocation.node, invocation.operator)
-		},
-		"parseRDPUDPEnvelope": func(profile string) error {
+		}, true
+	case "parseRDPUDPEnvelope":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("rdpudp: structured generation is not supported")
 			}
 			return parseRDPUDPEnvelope(invocation.node, invocation.operator, profile)
-		},
-		"parseObservedSession": func(profile string) error {
+		}, true
+	case "parseObservedSession":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("observed session: generation unavailable")
 			}
 			return parseObservedSession(invocation.node, invocation.operator, profile)
-		},
-		"parseNetworkControl": func(profile string) error {
+		}, true
+	case "parseNetworkControl":
+		return func(profile string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("network-control: generation unavailable")
 			}
 			return parseNetworkControl(invocation.node, invocation.operator, profile)
-		},
-		"inspectGSSAPIBase64":             inspectGSSAPIBase64,
-		"inspectACMEJWS":                  inspectACMEJWS,
-		"decodeRedfishServiceRootTarget":  decodeRedfishServiceRootTarget,
-		"decodeDockerContainerListTarget": decodeDockerContainerListTarget,
-		"parseSMB3Negotiate": func() error {
+		}, true
+	case "inspectGSSAPIBase64":
+		return inspectGSSAPIBase64, true
+	case "inspectACMEJWS":
+		return inspectACMEJWS, true
+	case "decodeRedfishServiceRootTarget":
+		return decodeRedfishServiceRootTarget, true
+	case "decodeDockerContainerListTarget":
+		return decodeDockerContainerListTarget, true
+	case "parseSMB3Negotiate":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("smb3: structured generation is not supported")
 			}
 			return parseSMB3Negotiate(invocation.node, invocation.operator)
-		},
-		"parseRMIRecord": func(mode string) error {
+		}, true
+	case "parseRMIRecord":
+		return func(mode string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("rmi: structured generation is not supported")
 			}
 			return parseRMIRecord(invocation.node, invocation.operator, mode)
-		},
-		"parseXTPMessage": func() error {
+		}, true
+	case "parseXTPMessage":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("xtp: structured generation is not supported")
 			}
 			return parseXTPMessage(invocation.node, invocation.operator)
-		},
-		"parseH225Message": func(mode string) error {
+		}, true
+	case "parseH225Message":
+		return func(mode string) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("h225: structured generation is not supported")
 			}
 			return parseH225Message(invocation.node, invocation.operator, mode)
-		},
-		"parseMegacoMessage": func() error {
+		}, true
+	case "parseMegacoMessage":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("megaco: structured generation is not supported")
 			}
 			return parseMegacoMessage(invocation.node, invocation.operator)
-		},
-		"parseZigbeeFrame": func(hasFCS bool) error {
+		}, true
+	case "parseZigbeeFrame":
+		return func(hasFCS bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("zigbee: structured generation is not supported")
 			}
 			return parseZigbeeFrame(invocation.node, invocation.operator, hasFCS)
-		},
-		"parseLATMessage": func() error {
+		}, true
+	case "parseLATMessage":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("lat: structured generation is not supported")
 			}
 			return parseLATMessage(invocation.node, invocation.operator)
-		},
-		"parseGIOPMessage": func(exact bool) error {
+		}, true
+	case "parseGIOPMessage":
+		return func(exact bool) error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("giop: structured generation is not supported")
 			}
 			return parseGIOPMessage(invocation.node, invocation.operator, exact)
-		},
-		"parseSteamDiscovery": func() error {
+		}, true
+	case "parseSteamDiscovery":
+		return func() error {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode {
 				return fmt.Errorf("steam discovery: structured generation is not supported")
 			}
 			return parseSteamDiscovery(invocation.node, invocation.operator)
-		},
-		"tryParseWSMP": func() (bool, error) {
+		}, true
+	case "tryParseWSMP":
+		return func() (bool, error) {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode || invocation.node.Ctx.GetBool("wsmpLegacy") {
 				return false, nil
 			}
 			return parseWSMP(invocation.node, invocation.operator)
-		},
-		"tryParseNATTPayloads": func() (bool, error) {
+		}, true
+	case "tryParseNATTPayloads":
+		return func() (bool, error) {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode || invocation.node.Ctx.GetBool("nattPayloadsLegacy") {
 				return false, nil
 			}
 			return parseNATTPayloads(invocation.node, invocation.operator)
-		},
-		"tryParseNHRPClients": func() (bool, error) {
+		}, true
+	case "tryParseNHRPClients":
+		return func() (bool, error) {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode || invocation.node.Ctx.GetBool("nhrpClientsLegacy") {
 				return false, nil
 			}
 			return parseNHRPClients(invocation.node, invocation.operator)
-		},
-		"tryParseDICOMUserInformation": func() (bool, error) {
+		}, true
+	case "tryParseDICOMUserInformation":
+		return func() (bool, error) {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode || invocation.node.Ctx.GetBool("dicomUserLegacy") {
 				return false, nil
 			}
 			return parseDICOMUserInformation(invocation.node, invocation.operator)
-		},
-		"tryParseDICOMPDVList": func() (bool, error) {
+		}, true
+	case "tryParseDICOMPDVList":
+		return func() (bool, error) {
 			if len(invocation.modes) == 0 || invocation.modes[0] != ParserMode || invocation.node.Ctx.GetBool("dicomPDVLegacy") {
 				return false, nil
 			}
 			return parseDICOMPDVList(invocation.node, invocation.operator)
-		},
-		"this":                      this,
-		"decodeJSONText":            decodeJSONText,
-		"decodeXMLRPCText":          decodeXMLRPCText,
-		"decodeWSDiscoveryText":     decodeWSDiscoveryText,
-		"decodeXMPPText":            decodeXMPPText,
-		"decodeHTTPServiceURL":      decodeHTTPServiceURL,
-		"decodeC37118Frame":         decodeC37118Frame,
-		"validateDCCPDataChecksums": validateDCCPDataChecksums,
-		"fcoeCRC32IEEE":             crc32.ChecksumIEEE,
-		"decodePrometheusText":      decodePrometheusText,
-		"decodeEtherSBusDatagram":   decodeEtherSBusDatagram,
-		"decodeIPCompPayload":       decodeIPCompPayload,
-		"unmaskWebSocket":           unmaskWebSocketPayload,
-		"validateWebSocketValue":    validateWebSocketValue,
-		"len": func(i interface{}) int {
-			return reflect.ValueOf(i).Len()
-		},
-		"getNodeResult": func(key string) any {
+		}, true
+	case "this":
+		return convertOperatorNode(invocation.node, invocation.operator), true
+	case "decodeJSONText":
+		return decodeJSONText, true
+	case "decodeXMLRPCText":
+		return decodeXMLRPCText, true
+	case "decodeWSDiscoveryText":
+		return decodeWSDiscoveryText, true
+	case "decodeXMPPText":
+		return decodeXMPPText, true
+	case "decodeHTTPServiceURL":
+		return decodeHTTPServiceURL, true
+	case "decodeC37118Frame":
+		return decodeC37118Frame, true
+	case "validateDCCPDataChecksums":
+		return validateDCCPDataChecksums, true
+	case "fcoeCRC32IEEE":
+		return crc32.ChecksumIEEE, true
+	case "decodePrometheusText":
+		return decodePrometheusText, true
+	case "decodeEtherSBusDatagram":
+		return decodeEtherSBusDatagram, true
+	case "decodeIPCompPayload":
+		return decodeIPCompPayload, true
+	case "unmaskWebSocket":
+		return unmaskWebSocketPayload, true
+	case "validateWebSocketValue":
+		return validateWebSocketValue, true
+	case "getNodeResult":
+		return func(key string) any {
 			targetNode := getNodeByPath(invocation.node, key)
 			if targetNode == nil {
 				panic("node not found")
@@ -858,58 +947,71 @@ func (invocation *operatorInvocation) library() map[string]interface{} {
 				panic(err)
 			}
 			return res
-		},
-		"setCfg": func(key string, value any) {
+		}, true
+	case "setCfg":
+		return func(key string, value any) {
 			targetNode, key := getNodeAttrByPath(invocation.node, key)
 			if targetNode == nil {
 				panic("node not found")
 			}
 			targetNode.Cfg.SetItem(key, value)
-		},
-		"getCfg": func(key string) any {
+		}, true
+	case "getCfg":
+		return func(key string) any {
 			targetNode, key := getNodeAttrByPath(invocation.node, key)
 			if targetNode == nil {
 				panic("node not found")
 			}
 			return targetNode.Cfg.GetItem(key)
-		},
-		"deleteCfg": func(key string) {
+		}, true
+	case "deleteCfg":
+		return func(key string) {
 			targetNode, key := getNodeAttrByPath(invocation.node, key)
 			if targetNode == nil {
 				panic("node not found")
 			}
 			targetNode.Cfg.DeleteItem(key)
-		},
-		"setCtx": func(key string, value any) {
+		}, true
+	case "setCtx":
+		return func(key string, value any) {
 			invocation.node.Ctx.SetItem(key, value)
-		},
-		"getCtx": func(key string) any {
+		}, true
+	case "getCtx":
+		return func(key string) any {
 			return invocation.node.Ctx.GetItem(key)
-		},
-		"hasCtx": func(key string) bool {
+		}, true
+	case "hasCtx":
+		return func(key string) bool {
 			return invocation.node.Ctx.Has(key)
-		},
-		"deleteCtx": func(key string) {
+		}, true
+	case "deleteCtx":
+		return func(key string) {
 			invocation.node.Ctx.DeleteItem(key)
-		},
-		"getRootNode": func(key string) any { // 需要处理mapData
+		}, true
+	case "getRootNode":
+		return func(key string) any { // 需要处理mapData
 			rootMap := invocation.node.Ctx.GetItem(CfgRootMap).(map[string]*base.Node)
 			if v, ok := rootMap[key]; ok {
-				return ConvertToYakNode(v, invocation.operator)
+				return convertOperatorNode(v, invocation.operator)
 			}
 			panic("not found root node " + key)
-		},
-		"getNode": func(key string) any {
+		}, true
+	case "getNode":
+		return func(key string) any {
 			n := getNodeByPath(invocation.node, key)
-			return ConvertToYakNode(n, invocation.operator)
-		},
-		"getCurrentPosition": func() int {
+			return convertOperatorNode(n, invocation.operator)
+		}, true
+	case "getCurrentPosition":
+		return func() int {
 			buf := invocation.node.Ctx.GetItem("buffer").(*bytes.Buffer)
 			return len(buf.Bytes())
-		},
-		"dump":  spew.Dump,
-		"debug": log.Debugf,
+		}, true
+	case "dump":
+		return spew.Dump, true
+	case "debug":
+		return log.Debugf, true
 	}
+	return nil, false
 }
 
 func ExecOperator(node *base.Node, code string, operator func(node *base.Node) (func(bool), error), modes ...string) error {
@@ -924,7 +1026,11 @@ func ExecOperator(node *base.Node, code string, operator func(node *base.Node) (
 
 func execFreshOperator(node *base.Node, code string, operator func(node *base.Node) (func(bool), error), modes []string) error {
 	invocation := &operatorInvocation{node: node, operator: operator, modes: modes}
-	_, err := ruleexpr.Eval(code, invocation.library())
+	p, err := node.Expression(code)
+	if err != nil {
+		return err
+	}
+	_, err = p.RunWithResolver(invocation)
 	return err
 }
 func getMulti(node *base.Node, uints ...string) uint64 {
@@ -974,7 +1080,7 @@ func ExecParser(node *base.Node) (res any, err error) {
 			return reflect.ValueOf(i).Len()
 		},
 	}
-	return ruleexpr.Eval(code, engineLib)
+	return runExpression(node, code, engineLib)
 }
 func decodeUTF16LEValue(raw any, stripNUL bool) string {
 	var b []byte
@@ -1059,7 +1165,7 @@ func ExecOut(node *base.Node) (res *base.NodeValue, err error) {
 		"newValue":       newValueAny,
 		"node":           node,
 	}
-	returnV, err := ruleexpr.Eval(code, engineLib)
+	returnV, err := runExpression(node, code, engineLib)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,5 +1195,16 @@ func ExecInput(node *base.Node) (res any, err error) {
 		"dump": spew.Dump,
 		"data": res,
 	}
-	return ruleexpr.Eval(code, engineLib)
+	return runExpression(node, code, engineLib)
+}
+
+func runExpression(node *base.Node, code string, env map[string]any) (any, error) {
+	p, err := node.Expression(code)
+	if err != nil {
+		return nil, err
+	}
+	if ext, ok := node.Extensions(); ok {
+		env["ext"] = ext
+	}
+	return p.Run(env)
 }

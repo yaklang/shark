@@ -48,6 +48,20 @@ jobs:
           go list ./... > "$RUNNER_TEMP/packages"
           grep -Fxv github.com/yaklang/shark/pcaputil "$RUNNER_TEMP/packages" | xargs go test -timeout 30m -count=1
 
+      - name: Measure single-thread throughput and check decoded counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -p 1 -run '^$' -bench '^Benchmark(Eval|Program|Compile|OperatorBindings|CustomRule|DNSStructured|DNSReplay|MQTTReplay)$' -cpu 1 -benchtime=500ms -count=3 -benchmem ./ruleexpr ./bin-parser/parser/stream_parser . ./pcaputil | tee "$RUNNER_TEMP/bench.txt"
+          {
+            echo '### Single-thread benchmarks'
+            echo 'Throughput counts unique application bytes. See the README for workload definitions.'
+            echo
+            echo '```text'
+            grep -E '^(goos:|goarch:|cpu:|Benchmark)' "$RUNNER_TEMP/bench.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   capture:
     name: Capture and sessions ${{ matrix.shard }}
     strategy:
@@ -82,4 +96,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|EvalConcurrent|BundledPrograms)$' . ./match ./internal/ruleexpr ./bin-parser/parser/stream_parser ./pcaputil
+      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/stream_parser ./pcaputil

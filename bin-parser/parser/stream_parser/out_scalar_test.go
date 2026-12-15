@@ -2,13 +2,14 @@ package stream_parser
 
 import (
 	"fmt"
-	"github.com/yaklang/shark/internal/ruleexpr"
-	"gopkg.in/yaml.v3"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/yaklang/shark/ruleexpr"
+	"gopkg.in/yaml.v3"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yaklang/shark/bin-parser/parser/base"

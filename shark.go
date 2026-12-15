@@ -90,3 +90,9 @@ func Analyze(ctx context.Context, r io.Reader, visit func(*Event) error, options
 	err := pcaputil.ReplayPcap(r, opts...)
 	return stats, errors.Join(visitErr, ctx.Err(), err)
 }
+
+// Rule is a reusable, compiled YAML protocol definition.
+type Rule = base.Rule
+
+// CompileRule prepares a trusted custom rule independently of the embedded catalog.
+func CompileRule(source []byte) (*Rule, error) { return base.CompileRule(source) }
