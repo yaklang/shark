@@ -1,0 +1,13 @@
+/shark
+/shark.exe
+/bin/
+*.test
+*.out
+*.pcap
+*.pcapng
+*.cap
+*.keylog
+__pycache__/
+.DS_Store
+.idea/
+.vscode/
