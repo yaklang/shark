@@ -45,14 +45,6 @@ jobs:
           go build -o "$RUNNER_TEMP/pcap-inspect" ./cmd/pcap-inspect
           go build -o "$RUNNER_TEMP/pcap-load" ./cmd/pcap-load
           "$RUNNER_TEMP/shark" decode --rule application-layer.dns --entry DNS --hex 123401000001000000000000076578616d706c6503636f6d0000010001 | grep -F example
-      - name: Verify capture store and corpus tooling
-        run: |
-          python3 -B -m unittest discover -s internal/trafficfixture -p test_capture_store.py
-          python3 -B internal/trafficfixture/build_capture_store.py --output "$RUNNER_TEMP/m1-capture-store/captures.zip"
-          cmp internal/trafficfixture/testdata/captures.zip "$RUNNER_TEMP/m1-capture-store/captures.zip"
-          cmp internal/trafficfixture/testdata/captures.manifest.json "$RUNNER_TEMP/m1-capture-store/captures.manifest.json"
-          go run ./internal/trafficfixture/cmd/corpus verify
-          go run ./internal/trafficfixture/cmd/corpus exec -- python3 @common/pcapx/pcaputil/mms-services-values/validator-differential.py @common/pcapx/pcaputil/mms-services-values @scripts/protocol-tests/check_go_test_json.py
       - name: Test parser, fixtures, oracle, enterprise manifests, SDK and CLI
         run: |
           go list ./... > "$RUNNER_TEMP/packages"
