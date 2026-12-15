@@ -135,7 +135,7 @@ numbers, so raw out-of-order segments belong in the packet analyzer.
 - The default is one reassembly worker. Optional workers partition flows and
   preserve per-flow order. Rule evaluation itself is synchronous.
 - `pcaputil.WithTCPReassemblyOptions` sets transport limits. Defaults include
-  8 MiB / 8,192 pending segments per flow, 64 MiB / 65,536 pending segments
+  8 MiB / 8,192 pending segments per direction, 64 MiB / 65,536 pending segments
   globally and 65,536 flows. The live idle timeout defaults to 30 seconds.
   Offline replay normally retires flows at EOF, on control packets or at a limit.
 - A resource limit can close a flow. Strict offline replay can fail on missing
@@ -153,11 +153,25 @@ nested calls and clears reusable frames after a run. Programs that can capture
 their environment use private frames. No goroutine is started for an expression.
 
 ```go
-p, err := ruleexpr.Compile("return len(data) >= 4 && data[0] == 0x12")
-if err != nil {
-    return err
+func countMatches(payloads [][]byte) (int, error) {
+    p, err := ruleexpr.Compile("return len(data) >= 4 && data[0] == 0x12")
+    if err != nil {
+        return 0, err
+    }
+    env := make(map[string]any, 1)
+    count := 0
+    for _, payload := range payloads {
+        env["data"] = payload
+        matched, err := p.Run(env)
+        if err != nil {
+            return count, err
+        }
+        if matched == true {
+            count++
+        }
+    }
+    return count, nil
 }
-matched, err := p.Run(map[string]any{"data": payload})
 ```
 
 Import `github.com/yaklang/shark/ruleexpr`. Use `Compile` and retain the
@@ -300,6 +314,24 @@ The [expression](ruleexpr/benchmark_test.go), [operator](bin-parser/parser/strea
 are part of the repository. CI publishes three samples in the Actions summary
 and fails on incorrect results. Timings on shared runners can vary.
 
+### Mixed captures and incomplete traffic
+
+The [mixed replay test](pcaputil/bin_parser_corpus_test.go) uses eight captures
+covering HTTP, HTTP CONNECT, TLS, MQTT, DNS and Cassandra. Across five runs
+with one worker, Shark decoded **109 complete messages** containing 80,492 of
+83,487 delivered bytes (96.41%). Two files have known TCP sequence anomalies.
+The benchmark accepts only the expected capture errors and requires the same
+decoded byte count on every iteration. This ratio measures byte coverage of
+those eight files. It does not estimate accuracy across the full corpus.
+
+Median replay time was 5.89 ms per batch (5.13–7.03 ms). Median input
+throughput was 113.4 Mbit/s, with 13.67 MB/s of decoded message bytes.
+
+```sh
+go test ./pcaputil -cpu 1 -count=5 -benchtime=500ms -benchmem \
+  -run '^TestBinParserCorpusReplay$' -bench '^BenchmarkPcapBinParserCorpus$/^workers=1$'
+```
+
 ## Migration and tests
 
 | Yaklang import suffix | Shark import path |
@@ -318,7 +350,8 @@ Java object serialization remain outside Shark.
 
 The [corpus index](bin-parser/testdata/corpus-batches/index.json) records
 289 batches and 24,850 members, including 11,997 PCAP/PCAPNG entries with
-11,987 distinct hashes. The counts include negative tests. Tests verify pinned bytes and expectations, including partial and
+11,987 distinct hashes. The counts include negative tests.
+Tests verify pinned bytes and expectations, including partial and
 rejected inputs. Additional fixtures include 41 SMB binary layouts, the
 Suricata rule sample and the [CLI audit archive](internal/sharkcli/testdata/live-audit.zip).
 CI checks that archive's digest and all 802 members without executing the scripts.
