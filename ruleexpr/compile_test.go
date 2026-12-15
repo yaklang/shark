@@ -9,7 +9,7 @@ import (
 
 	"github.com/yaklang/shark/bin-parser/rules"
 	yaml "github.com/yaklang/shark/internal/orderedyaml"
-	"github.com/yaklang/shark/internal/ruleexpr"
+	"github.com/yaklang/shark/ruleexpr"
 )
 
 func TestBundledPrograms(t *testing.T) {
@@ -35,7 +35,7 @@ func TestBundledPrograms(t *testing.T) {
 					case "operator", "input", "out":
 						if src, ok := it.Value.(string); ok {
 							count++
-							if err := ruleexpr.Compile(src); err != nil {
+							if _, err := ruleexpr.Compile(src); err != nil {
 								t.Errorf("%s %s: %v %.90q", path, it.Key, err, src)
 							}
 						}

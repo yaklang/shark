@@ -2,10 +2,7 @@ package ruleexpr
 
 import (
 	"fmt"
-	"go/ast"
-	"go/token"
 	"reflect"
-	"strconv"
 	"strings"
 )
 
@@ -115,66 +112,91 @@ func contains(container, needle any) bool {
 	}
 	return false
 }
-func binary(op token.Token, a, b any) any {
+
+// Reuse boxed small integers for length/offset arithmetic and byte sums.
+// Larger values remain ordinary Go ints with the same overflow semantics.
+var small = func() [1024]any {
+	var values [1024]any
+	for i := range values {
+		values[i] = i
+	}
+	return values
+}()
+
+func boxed(x int) any {
+	if uint(x) < uint(len(small)) {
+		return small[x]
+	}
+	return x
+}
+
+func binary(op opcode, a, b any) any {
 	switch op {
-	case token.EQL:
+	case opIn, opNotIn:
+		return contains(b, a) != (op == opNotIn)
+	case opEq:
 		return Equal(a, b)
-	case token.NEQ:
+	case opNe:
 		return !Equal(a, b)
 	}
 	if x, ok := a.(string); ok {
 		y := asString(b)
 		switch op {
-		case token.ADD:
+		case opAdd:
 			return x + y
-		case token.LSS:
+		case opLt:
 			return x < y
-		case token.LEQ:
+		case opLe:
 			return x <= y
-		case token.GTR:
+		case opGt:
 			return x > y
-		case token.GEQ:
+		case opGe:
 			return x >= y
 		}
 	}
 	x, y := number(a), number(b)
 	switch op {
-	case token.LSS:
+	case opLt:
 		return x < y
-	case token.LEQ:
+	case opLe:
 		return x <= y
-	case token.GTR:
+	case opGt:
 		return x > y
-	case token.GEQ:
+	case opGe:
 		return x >= y
-	case token.ADD:
-		return x + y
-	case token.SUB:
-		return x - y
-	case token.MUL:
+	case opAdd:
+		return boxed(x + y)
+	case opSub:
+		return boxed(x - y)
+	case opMul:
 		return x * y
-	case token.QUO:
+	case opDiv:
 		return x / y
-	case token.REM:
+	case opRem:
 		return x % y
-	case token.SHL:
+	case opShl:
 		return x << y
-	case token.SHR:
+	case opShr:
 		return x >> y
-	case token.AND:
+	case opBitAnd:
 		return x & y
-	case token.OR:
+	case opBitOr:
 		return x | y
-	case token.XOR:
+	case opXor:
 		return x ^ y
-	case token.AND_NOT:
+	case opClear:
 		return x &^ y
 	}
-	panic("unsupported operator " + op.String())
+	panic("unsupported operator")
 }
 func member(obj any, key string) any {
 	if obj == nil {
 		panic("nil receiver for " + key)
+	}
+	if obj, ok := obj.(MemberResolver); ok {
+		if v, found := obj.RuleMember(key); found {
+			return v
+		}
 	}
 	if m, ok := obj.(map[string]any); ok {
 		return m[key]
@@ -233,104 +255,80 @@ func convert(v any, t reflect.Type) reflect.Value {
 	}
 	panic(fmt.Sprintf("cannot use %T as %s", v, t))
 }
-func (c *closure) invoke(args []any) any {
-	if c.env.limits.depth >= 64 {
-		panic("rule call depth exceeded")
-	}
-	// Recursive calls share a lexical parent, so count dynamic calls separately.
-	c.env.limits.depth++
-	defer func() { c.env.limits.depth-- }()
-	child := &scope{program: c.env.program, parent: c.env, vars: make(map[string]any), limits: c.env.limits}
-	i := 0
-	for _, field := range c.fn.Type.Params.List {
-		for _, name := range field.Names {
-			child.vars[name.Name] = args[i]
-			i++
+
+// Function is a direct host call. Its arguments are borrowed until return.
+// A non-nil error stops evaluation and is available through errors.Is/As.
+type Function func(args []any) (any, error)
+
+func call(fn any, args []any) any {
+	switch f := fn.(type) {
+	case Function:
+		result, err := f(args)
+		if err != nil {
+			panic(err)
 		}
+		return result
+	case *closure:
+		return f.invoke(args)
 	}
-	return child.block(c.fn.Body.List).value
-}
-func (s *scope) call(n *ast.CallExpr) any {
-	if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "make" {
-		return reflect.MakeMap(literalType(n.Args[0])).Interface()
-	}
-	args := make([]any, 0, len(n.Args))
-	for _, a := range n.Args {
-		args = append(args, s.expr(a))
-	}
-	if n.Ellipsis.IsValid() {
-		last := reflect.ValueOf(args[len(args)-1])
-		args = args[:len(args)-1]
-		for i := 0; i < last.Len(); i++ {
-			args = append(args, last.Index(i).Interface())
-		}
-	}
-	switch x := n.Fun.(type) {
-	case *ast.Ident:
-		switch x.Name {
-		case "newValue":
-			if len(args) == 2 && numeric(args[1]) {
-				args[1] = number(args[1])
-			}
-		case "panic":
-			panic(fmt.Errorf("rule rejected: %v", args[0]))
-		case "assert":
-			if !truth(args[0]) {
-				panic(fmt.Errorf("rule rejected: %v", args[1]))
-			}
+	switch len(args) {
+	case 0:
+		switch f := fn.(type) {
+		case func():
+			f()
 			return nil
-		case "choose":
-			if truth(args[0]) {
-				return args[1]
-			}
-			return args[2]
-		case "len":
-			if args[0] == nil {
-				return 0
-			}
-			return reflect.ValueOf(args[0]).Len()
-		case "int":
-			switch args[0].(type) {
-			case string, []byte:
-				value, err := strconv.Atoi(asString(args[0]))
-				if err != nil {
-					panic(err)
-				}
-				return value
-			}
-			return number(args[0])
-		case "byte":
-			return byte(number(args[0]))
-		case "uint64":
-			return uint64(number(args[0]))
-		case "string":
-			return asString(args[0])
+		case func() any:
+			return f()
+		case func() uint64:
+			return f()
+		case func() int:
+			return f()
+		case func() bool:
+			return f()
+		case func() string:
+			return f()
+		case func() error:
+			return f()
+		case func(...string) uint64:
+			return f()
 		}
-	case *ast.ArrayType:
-		return convert(args[0], literalType(x)).Interface()
-	case *ast.SelectorExpr:
-		// Match the metadata representation shared by the native tree builders.
-		if x.Sel.Name == "AddInfo" && len(args) == 2 && numeric(args[1]) {
-			args[1] = number(args[1])
+	case 1:
+		if f, ok := fn.(func(any) string); ok {
+			return f(args[0])
 		}
-		if x.Sel.Name == "Append" {
-			rv := reflect.ValueOf(s.expr(x.X))
-			for _, a := range args {
-				rv = reflect.Append(rv, convert(a, rv.Type().Elem()))
+		if f, ok := fn.(func(uint64, ...string)); ok && numeric(args[0]) {
+			f(uint64(number(args[0])))
+			return nil
+		}
+		if arg, ok := args[0].(string); ok {
+			switch f := fn.(type) {
+			case func(string) any:
+				return f(arg)
+			case func(string) bool:
+				return f(arg)
+			case func(string) error:
+				return f(arg)
+			case func(string):
+				f(arg)
+				return nil
 			}
-			s.set(x.X, rv.Interface())
-			return rv.Interface()
 		}
-	}
-	fn := s.expr(n.Fun)
-	if c, ok := fn.(*closure); ok {
-		return c.invoke(args)
+	case 2:
+		if f, ok := fn.(func(string, any)); ok {
+			if key, ok := args[0].(string); ok {
+				f(key, args[1])
+				return nil
+			}
+		}
 	}
 	rv := reflect.ValueOf(fn)
 	if rv.Kind() != reflect.Func {
 		panic(fmt.Sprintf("expected callable, got %T", fn))
 	}
 	t := rv.Type()
+	if !t.IsVariadic() && len(args) != t.NumIn() || t.IsVariadic() && len(args) < t.NumIn()-1 {
+		panic(fmt.Sprintf("wrong argument count for %s: got %d", t, len(args)))
+	}
 	in := make([]reflect.Value, len(args))
 	for i, a := range args {
 		var typ reflect.Type

@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
-	"github.com/yaklang/shark/internal/ruleexpr"
+	"github.com/yaklang/shark/ruleexpr"
 )
 
 // Inspect only the default scalar projection during admission. Failed reads,

@@ -2,6 +2,7 @@ package stream_parser
 
 import (
 	"fmt"
+
 	"github.com/davecgh/go-spew/spew"
 	"github.com/yaklang/shark/bin-parser/parser/base"
 	"github.com/yaklang/shark/internal/utils"
@@ -9,7 +10,7 @@ import (
 
 // operatorNode binds a node once. Prepared operators resolve Go methods on
 // demand, instead of allocating every YakNode function field on every visit.
-// General/custom Yak operators retain the public YakNode representation.
+// ConvertToYakNode remains available to callers of the legacy Go API.
 type operatorNode struct {
 	origin               *base.Node
 	operator             func(*base.Node) (func(bool), error)
@@ -382,4 +383,51 @@ func (yakNode *operatorNode) GetRemainingSpace() uint64 {
 func (yakNode *operatorNode) Length(uints ...string) uint64 {
 	n := getMulti(yakNode.origin, uints...)
 	return CalcNodeConsumedLength(yakNode.origin) / uint64(n)
+}
+
+// RuleMember avoids reflect.MethodByName for the most common node operations.
+func (n *operatorNode) RuleMember(key string) (any, bool) {
+	switch key {
+	case "Name":
+		return n.Name, true
+	case "Process":
+		return n.Process, true
+	case "Result":
+		return n.Result, true
+	case "ProcessSubNode":
+		return n.ProcessSubNode, true
+	case "GetSubNode":
+		return n.GetSubNode, true
+	case "GetParent":
+		return n.GetParent, true
+	case "GetMaxLength":
+		return n.GetMaxLength, true
+	case "HasMaxLength":
+		return n.HasMaxLength, true
+	case "SetMaxLength":
+		return n.SetMaxLength, true
+	case "GetRemainingSpace":
+		return n.GetRemainingSpace, true
+	case "Length":
+		return n.Length, true
+	case "NewSubNode":
+		return n.NewSubNode, true
+	case "NewElement":
+		return n.NewElement, true
+	case "TryProcessSubNode":
+		return n.TryProcessSubNode, true
+	case "TryProcessByType":
+		return n.TryProcessByType, true
+	case "ProcessByType":
+		return n.ProcessByType, true
+	case "GetCfg":
+		return n.GetCfg, true
+	case "SetCfg":
+		return n.SetCfg, true
+	case "AddInfo":
+		return n.AddInfo, true
+	case "GetInfo":
+		return n.GetInfo, true
+	}
+	return nil, false
 }

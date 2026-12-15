@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/yaklang/shark/internal/ruleexpr"
+	"github.com/yaklang/shark/ruleexpr"
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
 	"github.com/yaklang/shark/internal/utils"

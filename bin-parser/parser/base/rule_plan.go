@@ -4,8 +4,8 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/yaklang/shark/internal/utils"
 	yaml "github.com/yaklang/shark/internal/orderedyaml"
+	"github.com/yaklang/shark/internal/utils"
 )
 
 // Plans describe construction, not mutable Nodes or a running VM. Map offsets
@@ -166,12 +166,16 @@ func instantiateRuleDocument(path string, document yaml.MapSlice) (*Node, error)
 	if cached.err != nil {
 		return nil, cached.err
 	}
+	return cached.plan.newRoot(document), nil
+}
+
+func (p *rulePlan) newRoot(document yaml.MapSlice) *Node {
 	defaults := NewEmptyConfig()
 	defaults.SetItems(ConfigItem{"endian", "big"}, ConfigItem{"parser", "default"})
 	ctx := &NodeContext{BaseKV{&configStore{}}}
 	ctx.SetItem(ctxParserRuntimeMap, newParserRuntimeMap())
-	root := cached.plan.instantiate(defaults, cloneRuleDocumentValue(document), ctx, NewNodeBatch(cached.plan.nodes))
+	root := p.instantiate(defaults, cloneRuleDocumentValue(document), ctx, NewNodeBatch(p.nodes))
 	ctx.SetItem("root", root)
 	root.Cfg.SetItem("isRoot", true)
-	return root, nil
+	return root
 }
