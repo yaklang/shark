@@ -20,6 +20,9 @@ import (
 // RF payloads remain opaque. Downlink fields are a separate observation profile;
 // LoRaWAN PHY/MAC and radio transmission are not inferred.
 func validSemtechDatagram(w []byte) bool {
+	if len(w) < 4 || w[0] != 2 {
+		return false
+	}
 	_, err := decodeSemtechDatagram(w, DefaultParserBudget().MaxCollectionElements)
 	return err == nil
 }

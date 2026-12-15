@@ -49,6 +49,7 @@ func (a *binParser) recordDNSRefusal(e *ProtocolEvent, proto string, w []byte) {
 		cost := int64(len(key) + len(owner) + 256)
 		if len(s.pending)+len(a.lan.pending) < a.budget.MaxCollectionElements && a.reserveEvidence(cost) {
 			s.set(key, dnsObservation{owner: owner, identity: identity, clock: e.Timestamp, touched: e.Timestamp, cost: cost, ambiguous: true})
+			s.byOwner[owner].hasRefusal = true
 		} else {
 			s.untracked = true
 		}

@@ -56,9 +56,37 @@ func (r *replayCounts) capture(s pcaputil.TCPReassemblyStats) {
 
 type replayFunc func([]byte, *replayCounts) (shark.Stats, error)
 
+// A second mix exercises four other enterprise captures with no observed
+// CLDAP. Keep it separate to show how much the workload affects a speedup.
+func otherCaptures(t testing.TB) [][]byte {
+	t.Helper()
+	var files [][]byte
+	for _, name := range []string{
+		"dns-tunnel-c2/capture.pcap",
+		"http-dga-c2/capture.pcapng",
+		"https-keylog-dridex/capture.pcap",
+		"lateral-movement-psexec/capture.pcapng",
+	} {
+		raw, err := trafficfixture.ReadFile("testdata/enterprise-traffic-analysis/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, raw)
+	}
+	return files
+}
+
+var otherWant = replayCounts{
+	packets: 2058, captured: 847760, input: 743497,
+	events: 1419, accepted: 1418, acceptedBytes: 774855, dns: 219,
+}
+
 func benchmarkEnterprise(b *testing.B, run replayFunc) {
+	benchmarkCaptures(b, enterpriseCaptures(b), enterpriseWant, run)
+}
+
+func benchmarkCaptures(b *testing.B, files [][]byte, want replayCounts, run replayFunc) {
 	b.StopTimer()
-	files := enterpriseCaptures(b)
 	batch := func() {
 		var counts replayCounts
 		for _, raw := range files {
@@ -68,12 +96,12 @@ func benchmarkEnterprise(b *testing.B, run replayFunc) {
 			}
 			counts.input += s.InputBytes
 		}
-		if counts != enterpriseWant {
-			b.Fatalf("unexpected traffic totals: %+v, want %+v", counts, enterpriseWant)
+		if counts != want {
+			b.Fatalf("unexpected traffic totals: %+v, want %+v", counts, want)
 		}
 	}
 	batch() // check every workload before timing and warm immutable plans
-	b.SetBytes(int64(enterpriseWant.captured))
+	b.SetBytes(int64(want.captured))
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.StartTimer()
@@ -82,22 +110,28 @@ func benchmarkEnterprise(b *testing.B, run replayFunc) {
 	}
 	b.StopTimer()
 	perSecond := float64(b.N) / b.Elapsed().Seconds()
-	b.ReportMetric(float64(enterpriseWant.packets)*perSecond, "packets/s")
-	b.ReportMetric(float64(enterpriseWant.captured)*8*perSecond/1e6, "frame-Mbit/s")
-	b.ReportMetric(float64(enterpriseWant.input)*8*perSecond/1e6, "input-Mbit/s")
-	b.ReportMetric(float64(enterpriseWant.events)*perSecond, "events/s")
+	b.ReportMetric(float64(want.packets)*perSecond, "packets/s")
+	b.ReportMetric(float64(want.captured)*8*perSecond/1e6, "frame-Mbit/s")
+	b.ReportMetric(float64(want.input)*8*perSecond/1e6, "input-Mbit/s")
+	b.ReportMetric(float64(want.events)*perSecond, "events/s")
 }
 
 func BenchmarkEnterpriseReplay(b *testing.B) {
-	benchmarkEnterprise(b, func(raw []byte, r *replayCounts) (shark.Stats, error) {
-		return shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
-			r.observe(e.Protocol, e.Status, e.Length)
-			if e.Status == "decoded" && e.Fields == nil {
-				return fmt.Errorf("missing %s fields", e.Protocol)
-			}
-			return nil
-		}, pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(r.capture))
-	})
+	benchmarkEnterprise(b, eagerReplay)
+}
+
+func BenchmarkOtherReplay(b *testing.B) {
+	benchmarkCaptures(b, otherCaptures(b), otherWant, eagerReplay)
+}
+
+func eagerReplay(raw []byte, r *replayCounts) (shark.Stats, error) {
+	return shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
+		r.observe(e.Protocol, e.Status, e.Length)
+		if e.Status == "decoded" && e.Fields == nil {
+			return fmt.Errorf("missing %s fields", e.Protocol)
+		}
+		return nil
+	}, pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(r.capture))
 }
 
 // Compare with the existing deferred API on exactly the same input. Retained

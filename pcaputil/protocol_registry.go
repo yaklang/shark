@@ -366,16 +366,20 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 			return a.decodeRTSPMediaDatagram(e, w, media)
 		}
 	}
-	if rtpIsRTCP(w) {
-		// An RTP marker plus payload type 72-76 has the same second octet as
-		// RTCP types 200-204. Prefer a valid RTCP packet only when captured SDP
-		// signals this endpoint as RTCP; otherwise try a valid RTP packet on
-		// the separately signaled RTP endpoint, even when RTCP length parsing
-		// fails because those bytes are actually an RTP sequence number.
-		if _, _, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, true); err == nil {
-			match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, 0, true, e.Timestamp)
-			if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
-				return a.decodeRTPDatagram(e, w, false, true, match)
+	// A non-v2 datagram cannot pass either inspector. Explicit RTP and
+	// captured RTSP associations above still receive the full diagnostics.
+	if len(w) != 0 && w[0]>>6 == 2 {
+		if rtpIsRTCP(w) {
+			// An RTP marker plus payload type 72-76 has the same second octet as
+			// RTCP types 200-204. Prefer a valid RTCP packet only when captured SDP
+			// signals this endpoint as RTCP; otherwise try a valid RTP packet on
+			// the separately signaled RTP endpoint, even when RTCP length parsing
+			// fails because those bytes are actually an RTP sequence number.
+			if _, _, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, true); err == nil {
+				match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, 0, true, e.Timestamp)
+				if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
+					return a.decodeRTPDatagram(e, w, false, true, match)
+				}
 			}
 		}
 		if _, pt, err := inspectRTPDatagramAs(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements, false); err == nil {
@@ -383,11 +387,6 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 			if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
 				return a.decodeRTPDatagram(e, w, false, false, match)
 			}
-		}
-	} else if _, pt, err := inspectRTPDatagram(w, a.config.MaxMessageBytes, a.budget.MaxCollectionElements); err == nil {
-		match := a.matchSDPMedia(e.Domain, e.Source, e.Destination, pt, false, e.Timestamp)
-		if match.status == "matched" || match.status == "observed-offer" || match.status == "ambiguous-sdp-match" {
-			return a.decodeRTPDatagram(e, w, false, false, match)
 		}
 	}
 	if (explicit == "" || explicit == "ntp") && a.decodeNTPDatagram(e, w, src, dst, explicit == "ntp") {

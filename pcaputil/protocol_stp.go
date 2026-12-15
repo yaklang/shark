@@ -78,13 +78,25 @@ func (a *binParser) observeSTP(p gopacket.Packet, evidence captureEvidence) bool
 			err = protocolError(ErrResourceExceeded, "STP BPDU exceeds parser byte budget")
 			w = nil
 		}
+		// A borrowed view exposes no standalone Session or summary. Preserve
+		// carrier and budget checks, but build the tree only if Fields is read.
+		if err == nil && a.view && a.config.Deferred && !pvst && a.budget.MaxCollectionElements > 0 && stream_parser.IsFixedSTPWire(w) {
+			e.viewFixedSTP = true
+			a.finishProtocolDatagram(e, w, nil, nil)
+			a.emit(e)
+			return true
+		}
 		var fields map[string]any
 		if err == nil {
 			fields, err = stream_parser.DecodeSTPWire(w, pvst, a.budget.MaxCollectionElements)
 			err = observedWireError(err)
 		}
 		if fields != nil {
-			e.Session, e.semanticFields, e.semanticSession = fields, cloneSession(fields), cloneSession(fields)
+			// Both private projections describe the same immutable observation.
+			// Decode still returns independent public fields and session maps.
+			e.Session = fields
+			e.semanticFields = cloneSession(fields)
+			e.semanticSession = e.semanticFields
 		}
 		a.finishProtocolDatagram(e, w, nil, err)
 		if wireLength > 0 && len(e.Raw) == 0 && e.Status == "limited" {

@@ -303,107 +303,85 @@ concurrent reuse of a compiled definition.
 
 ### Real mixed traffic on one worker
 
-On an Apple M1 Ultra, the Go SDK processed **112,439 packets/s at 525 Mbit/s**
-with owned, eagerly decoded events. Reading only event metadata reached
-**144,756 packets/s at 676 Mbit/s**. The rates count captured frame bytes.
-This is offline replay with one Go execution thread and one reassembly worker.
-Live capture, sustained packet loss, NIC overhead, logging and downstream
-storage need separate measurements.
+On an Apple M1 Ultra, eager SDK analysis processed **145,730 packets/s**
+(**680 Mbit/s**) on the five host identification captures. Metadata-only
+Scan reached **211,017 packets/s** (**985 Mbit/s**) on that mix.
+The second mix below shows how the protocol distribution changes the cost.
 
-The [benchmark](mixed_benchmark_test.go) reads all five original host and user
-identification PCAPs from the pinned enterprise traffic archive. The batch
-contains 14,286 frames and 8,333,442 captured bytes, including 6,680 frames
-of 128 bytes or less. File 3 accounts for 86% of packets. Each file starts
-with fresh flow state. Timing includes PCAP reading from memory, transport
-reassembly, parsing, callbacks and close. Archive extraction and the initial
-warm-up are excluded.
+| Capture set | SDK workload | Packets/s | Frame Mbit/s | Current parser input Mbit/s | Allocated B/packet | Allocations/packet |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Host identification | Analyze, owned fields | 108,572 → **145,730** | 507 → **680** | 563 | 8,070 → 6,830 | 69.6 → 48.7 |
+| Host identification | Scan, request all fields | 116,295 → **162,324** | 543 → **758** | 628 | 7,602 → 6,361 | 69.0 → 48.1 |
+| Host identification | Scan, request DNS fields | 133,230 → **200,127** | 622 → **934** | 774 | 6,011 → 4,770 | 56.6 → 35.6 |
+| Host identification | Scan, metadata only | 138,165 → **211,017** | 645 → **985** | 816 | 5,741 → 4,500 | 54.4 → 33.5 |
+| Four other captures | Analyze, owned fields | 53,725 → **72,385** | 177 → **238** | 209 | 19,539 → 14,809 | 182.0 → 126.3 |
+| Four other captures | Scan, metadata only | 74,138 → **206,934** | 244 → **682** | 598 | 14,467 → 5,318 | 135.7 → 43.2 |
 
-| SDK workload | Packets/s | Frame Mbit/s | Parser input Mbit/s | Allocated B/packet | Allocations/packet |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Analyze, eager at `1dcf35f` | 109,795 | 512 | 424 | 8,247 | 73.9 |
-| Analyze, eager | 112,439 | 525 | 435 | 8,070 | 69.6 |
-| Scan, request every accepted field tree | 119,437 | 557 | 462 | 7,601 | 69.0 |
-| Scan, request only DNS fields | 140,910 | 658 | 545 | 6,010 | 56.6 |
-| Scan, metadata only at `1dcf35f` | 139,915 | 653 | 541 | 6,005 | 59.2 |
-| Scan, metadata only | 144,756 | 676 | 560 | 5,740 | 54.4 |
+Each pair compares `80943ab` with this implementation. Values are medians
+of five alternating samples per revision, with the same benchmark harness
+and a 600 ms target on macOS arm64, Go 1.22.12, CGO enabled, `GOMAXPROCS=1`
+and one reassembly worker. Frame throughput counts captured bytes. Parser
+input counts bytes delivered to protocol parsing. [Replay](mixed_benchmark_test.go)
+reads PCAP or PCAPNG from memory and includes reassembly, framing, event
+callbacks and close. Each original file starts with fresh flow state. Fixture
+extraction and warm-up happen before timing.
 
-Medians of five alternating runs per revision on macOS arm64 with Go 1.22.12,
-CGO enabled and a 600 ms benchmark target. The eager ranges overlap
-(106.5–111.1 kpps before, 110.0–116.3 kpps after), so treat the small median
-throughput gain cautiously. The mixed replay allocated 69.6 objects per
-captured packet for owned events and 54.4 for metadata-only views.
+- **Host identification** covers 14,286 frames and 8,333,442 captured bytes.
+  6,680 frames are at most 128 bytes. File 3 supplies 86% of the frames.
+  The 7,392 events include 4,222 accepted TLS records, 878 DNS messages and
+  34 CLDAP observations. Just 17 CLDAP search requests previously accounted
+  for substantial rule execution and allocation costs.
+- **Four other captures** cover 2,058 frames and 847,760 captured bytes
+  across four separate enterprise traces. The 1,419 events include 483 STP
+  advertisements, 302 ARP events, 219 DNS messages and no CLDAP. Scan checks
+  fixed-layout BPDUs before delivery and creates their fields on demand.
+  This workload particularly benefits consumers that only read metadata.
 
 Every iteration checks packet, byte, event and accepted message totals.
-Of 7,392 events, 6,050 were accepted, including 4,222 TLS records, 878 DNS
-messages, 223 SMB2 messages and 123 HTTP messages. The other 1,342 include
-819 QUIC events requiring context and 415 incomplete IP events. Accepted
-TLS records can contain opaque ciphertext. One frame may contain several
-messages or contribute to part of one. Event counts cannot establish packet
-coverage or decryption success. [The parity test](scan_test.go) checks
-ordered events, diagnostics, statistics and retained fields against deferred
-`Analyze`.
+The first set has 6,050 accepted messages and the second has 1,418.
+Accepted TLS records may contain opaque ciphertext. A frame can contribute
+to several messages or only part of one. [Parity tests](scan_test.go) check
+ordered events, refusals and retained fields against deferred Analyze.
+Live NIC delivery, packet loss, logging and downstream storage require
+separate measurement. Use your own packet sizes and protocol mix when
+sizing a deployment.
 
-The separate synthetic small-packet test repeats a 29-byte DNS query in
-71-byte frames. Eager replay was essentially flat at 179,732 vs 178,668
-packets/s. Metadata-only Scan went from 405,818 to 425,626 packets/s
-(242 Mbit/s). Allocations fell from 28.1 to 26.1 per packet and allocated
-bytes from 1,579 to 1,244 per packet for that mode. Repeated
-queries on a single flow exercise less state than the mixed captures.
+### Small packets
+
+The synthetic test repeats a 29-byte DNS query in 71-byte frames on one
+flow. Scan went from 408,237 to **668,205 packets/s** (380 Mbit/s).
+Allocated bytes per packet fell from 1,244 to 556 and allocations from
+26.1 to 8.1. Eager analysis went from 174,153 to 208,718 packets/s.
+This exercises less connection state than either mixed workload.
 
 ```sh
 go test . -run '^Test(Scan|EnterpriseViews)$' -cpu 1 -benchmem -benchtime=600ms -count=5 \
-  -bench '^Benchmark(EnterpriseReplay|EnterpriseDeferred|EnterpriseScan|DNSReplay|DNSScan)$'
+  -bench '^Benchmark(EnterpriseReplay|EnterpriseDeferred|EnterpriseScan|OtherReplay|OtherScan|DNSReplay|DNSScan)$'
 ```
 
-### Protocol statistics and TShark comparison
+### Protocol statistics
 
 The [in-process CLI benchmark](internal/sharkcli/statistics_benchmark_test.go)
-opens the five files, attributes protocols to frames, reassembles messages,
-and generates a JSON `--stats proto` report for each. It checks totals and
-the full report on each replay. The [differential test](internal/sharkcli/statistics_fast_test.go)
-also checks conversation, endpoint and interval counts against the display
-path. With the same CPU and sampling settings as the SDK benchmark:
+opens the five host identification PCAPs, attributes protocols to frames,
+reassembles messages, and writes JSON `--stats proto` reports. It checks
+the reports on every iteration and excludes process startup. The
+[differential test](internal/sharkcli/statistics_fast_test.go) compares
+conversation, endpoint, interval and protocol counts with the display path.
 
-| Statistics | Packets/s | Frame Mbit/s | Time/batch | Allocated MB/batch | Allocations/batch |
+| Revision | Packets/s | Frame Mbit/s | Time/batch | Allocated MB/batch | Allocations/batch |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `1dcf35f` | 29,800 | 139 | 479 ms | 445.6 | 4,066,386 |
-| Unfiltered counts | 52,555 | 245 | 272 ms | 258.9 | 2,234,396 |
+| `80943ab` | 50,729 | 237 | 282 ms | 258.9 | 2,234,392 |
+| Current | 57,436 | 268 | 249 ms | 241.2 | 1,935,250 |
 
-Unfiltered counts reuse the physical packet decode and keep stream window
-sizes and protocol identity without retaining preview payloads or an
-interactive history. Display filters and object exports still use full
-field snapshots. Allocated MB measures cumulative heap allocations. Peak
-resident memory and live packet loss require separate measurements.
+Unfiltered counts reuse the physical packet decode and preserve stream
+window sizes and protocol identity without retaining preview payloads.
+Display filters and object exports still use full field snapshots.
+Allocated MB measures cumulative heap allocations. For aggregate event
+counts without frame attribution, use `shark scan`.
 
 ```sh
 go test ./internal/sharkcli -run '^TestStatisticsEnterpriseParity$' -cpu 1 \
   -bench '^BenchmarkEnterpriseStatistics$' -benchmem -benchtime=600ms -count=5
-```
-
-The separate wall-clock comparison below starts a process for each file,
-including startup, opening the file and writing a text report. The five-file
-column is the median of five batch totals. Other columns are independent
-medians. A one-frame prefix of file 3 illustrates startup cost. No startup
-time was subtracted.
-
-| Command | Five PCAPs | File 3 (12,329 frames) | One frame |
-| --- | ---: | ---: | ---: |
-| Shark `--stats proto --plain` at `1dcf35f` | 740 ms | 567 ms | 24 ms |
-| Shark `--stats proto --plain` | 464 ms | 319 ms | 26 ms |
-| TShark 4.2.5 `-n -q -z io,phs` | 754 ms | 206 ms | 131 ms |
-
-All commands reported identical total frame and byte counts. Shark's five
-protocol reports matched the previous revision byte for byte. TShark
-reports a protocol hierarchy. Shark includes frame and message counts by
-protocol and status. On file 3, Shark took 1.55 times as long as TShark.
-Startup cost matters more on the smaller files. These results cover
-different reports and cannot establish equivalent dissection coverage or
-sustained throughput. For aggregate event counts without frame attribution,
-use `shark scan`.
-
-```sh
-GOMAXPROCS=1 ./shark -r "$file" --stats proto --plain
-tshark -n -q -z io,phs -r "$file"
 ```
 
 ### Earlier synthetic workloads on Linux

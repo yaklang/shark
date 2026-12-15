@@ -21,6 +21,16 @@ type controlReader struct {
 }
 
 func (r *controlReader) take(name string, n int) []byte {
+	b := r.span(name, n)
+	if r.err == nil {
+		r.info[name] = bytes.Clone(b)
+	}
+	return b
+}
+
+// span records a wire range without publishing a byte field. Numeric fields
+// consume the borrowed bytes immediately and only publish their integer.
+func (r *controlReader) span(name string, n int) []byte {
 	if r.err != nil {
 		return nil
 	}
@@ -32,11 +42,10 @@ func (r *controlReader) take(name string, n int) []byte {
 	r.at += n
 	b := r.w[a:r.at]
 	r.fields = append(r.fields, tlsCertificateField{Name: name, Type: "raw", Start: a, End: r.at})
-	r.info[name] = bytes.Clone(b)
 	return b
 }
 func (r *controlReader) num(name string, n int, little bool) uint64 {
-	b := r.take(name, n)
+	b := r.span(name, n)
 	if r.err != nil {
 		return 0
 	}
@@ -51,7 +60,18 @@ func (r *controlReader) num(name string, n int, little bool) uint64 {
 		}
 	}
 	f := &r.fields[len(r.fields)-1]
-	f.Type = fmt.Sprintf("uint%d", 8*n)
+	switch n {
+	case 1:
+		f.Type = "uint8"
+	case 2:
+		f.Type = "uint16"
+	case 4:
+		f.Type = "uint32"
+	case 8:
+		f.Type = "uint64"
+	default:
+		f.Type = fmt.Sprintf("uint%d", 8*n)
+	}
 	if little {
 		f.Endian = "little"
 	}

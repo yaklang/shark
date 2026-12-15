@@ -26,6 +26,7 @@ type ProtocolEvent struct {
 	smb1SetupBodyRefusal               bool
 	smb1FileBodyRefusal                bool
 	nativeSessionMessage               bool
+	viewFixedSTP                       bool // validated fixed-layout LLC payload, projected on demand
 	nativePPPoEHeader                  *pppoeHeaderObservation
 	nativeWCF                          *wcfObservation
 	nativeWCFTLS                       *wcfTLSCarrierObservation

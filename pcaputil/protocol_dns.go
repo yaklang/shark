@@ -302,6 +302,7 @@ type dnsObservation struct {
 	responders         map[string]struct{}
 }
 type dnsOwnerIndex struct {
+	hasRefusal       bool
 	clock            time.Time
 	total            int
 	activeOrder      *list.List
@@ -424,9 +425,11 @@ func (s *dnsObservationCorrelation) expireOwner(owner string, clock time.Time, r
 		if clock.Sub(p.touched) <= 30*time.Second {
 			break
 		}
-		retire(&p)
-		s.pending[k] = p
-		s.deactivate(owner, k, p.identity)
+		// Only an expired observation needs to escape through the callback.
+		expired := p
+		retire(&expired)
+		s.pending[k] = expired
+		s.deactivate(owner, k, expired.identity)
 	}
 	return clock
 }
@@ -508,6 +511,17 @@ func dnsOwner(e *ProtocolEvent, proto string, flow uint64, src, server string) s
 	return "{" + strconv.FormatUint(uint64(d.Section), 10) + " " + strconv.Itoa(d.Interface) + " " + d.Encapsulation + "}/" + proto + "/" + e.Transport + "/" + strconv.FormatUint(flow, 10) + "/" + src + "/" + server
 }
 func dnsRefusalKey(owner, identity string) string { return "refused/" + owner + "/" + identity }
+
+// Most owners never hit a resource refusal. Keep the charged history as
+// the authority, but avoid formatting a second key for every valid message.
+func (s *dnsObservationCorrelation) refused(owner, identity string) bool {
+	if bucket := s.byOwner[owner]; bucket == nil || !bucket.hasRefusal {
+		return false
+	}
+	_, found := s.pending[dnsRefusalKey(owner, identity)]
+	return found
+}
+
 func (a *binParser) retireDNS(p *dnsObservation) {
 	for peer := range p.responders {
 		cost := int64(len(peer) + 32)
@@ -693,7 +707,7 @@ func (a *binParser) associateDNS(e *ProtocolEvent, info map[string]any, identity
 		}
 	}
 	clock := s.expireOwner(owner, e.Timestamp, a.retireDNS)
-	if _, refused := s.pending[dnsRefusalKey(owner, identity)]; refused {
+	if s.refused(owner, identity) {
 		if e.Session != nil {
 			e.Session["Association"], e.Session["Association Status"] = "ambiguous-context", "ambiguous"
 			if info["Response"] == true {

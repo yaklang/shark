@@ -17,6 +17,9 @@ import (
 // both ordered fragments are fully contained in this datagram. No association
 // between datagrams is inferred.
 func validNMEADatagram(w []byte) bool {
+	if len(w) == 0 || w[0] != '$' && w[0] != '!' {
+		return false
+	}
 	_, err := decodeNMEADatagram(w, DefaultParserBudget().MaxCollectionElements)
 	return err == nil
 }

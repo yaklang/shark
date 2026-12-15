@@ -175,6 +175,9 @@ func (captureLLCDecoder) Decode(data []byte, b gopacket.PacketBuilder) error {
 	// native admission checks both SAPs, UI control and the complete BPDU.
 	if data[0]&0xfe == 0x42 {
 		if data[0] == 0x42 && data[1] == 0x42 && data[2] == 3 {
+			if stream_parser.IsFixedSTPWire(l.Payload) {
+				return b.NextDecoder(layers.LayerTypeSTP)
+			}
 			if _, err := stream_parser.DecodeSTPWire(l.Payload, false, 4096); err == nil {
 				return b.NextDecoder(layers.LayerTypeSTP)
 			}

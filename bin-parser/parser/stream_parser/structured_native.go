@@ -34,6 +34,8 @@ func structuredNativeDecoder(source string) StructuredDecoder {
 			f = decodeTDSFields
 		case "parseLDAPFields":
 			f = decodeLDAPFields
+		case "parseNetworkControl":
+			f = decodeNetworkControl
 		case "parseMySQLFields":
 			f, endian = decodeMySQLFields, "little"
 		case "parsePostgreSQLFields":

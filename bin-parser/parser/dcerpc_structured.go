@@ -4,10 +4,9 @@ import (
 	"encoding/binary"
 )
 
-// captureDCERPCStructured decodes the connection-oriented DCE/RPC envelope
-// when an authentication verifier is present. The generic YAML rule remains
-// the authority for unauthenticated PDUs; here we only need to preserve the
-// exact PDU/auth boundary and expose header fields before an opaque stub.
+// captureDCERPCStructured decodes the connection-oriented DCE/RPC envelope.
+// Only complete ordinary calls and the existing verifier profiles are eligible.
+// Other PDUs retain the YAML rule's diagnostics and short-fragment handling.
 func captureDCERPCStructured(w []byte) (map[string]any, bool) {
 	if len(w) < 16 || w[0] != 5 || w[1] != 0 {
 		return nil, false
@@ -20,7 +19,13 @@ func captureDCERPCStructured(w []byte) (map[string]any, bool) {
 	}
 	fragLen := int(binary.LittleEndian.Uint16(w[8:10]))
 	authLen := int(binary.LittleEndian.Uint16(w[10:12]))
-	if fragLen != len(w) || fragLen < 16 || authLen <= 0 || len(w) < 16+8+authLen {
+	if fragLen != len(w) {
+		return nil, false
+	}
+	if authLen == 0 {
+		return captureDCERPCCall(w)
+	}
+	if len(w) < 16+8+authLen {
 		return nil, false
 	}
 
@@ -125,6 +130,35 @@ func captureDCERPCStructured(w []byte) (map[string]any, bool) {
 	pdu["Auth Verifier"] = authVerifier
 	fields["PDU"] = pdu
 	return fields, true
+}
+
+// The ordinary grammar uses the declared integer widths. A zero-length
+// stub has no field. Keep the two owned byte slices independent of the input.
+func captureDCERPCCall(w []byte) (map[string]any, bool) {
+	if len(w) < 24 || w[2] != 0 && w[2] != 2 || w[3] != 3 || !captureStructuredRules()["dcerpc"] {
+		return nil, false
+	}
+	le := binary.LittleEndian
+	body := map[string]any{
+		"Alloc Hint": le.Uint32(w[16:]),
+		"Context ID": le.Uint16(w[20:]),
+	}
+	name := "Request"
+	if w[2] == 0 {
+		body["OpNum"] = le.Uint16(w[22:])
+	} else {
+		name = "Response"
+		body["Cancel Count"], body["Reserved"] = w[22], w[23]
+	}
+	if len(w) > 24 {
+		body["Stub"] = append([]byte(nil), w[24:]...)
+	}
+	return map[string]any{
+		"RPC Vers": w[0], "RPC Vers Minor": w[1], "PType": w[2], "PFC Flags": w[3],
+		"Packed Drep": append([]byte(nil), w[4:8]...), "Frag Length": uint16(len(w)),
+		"Auth Length": uint16(0), "Call ID": le.Uint32(w[12:]),
+		"PDU": map[string]any{name: body},
+	}, true
 }
 
 func captureDCERPCBind(body []byte) (map[string]any, bool) {

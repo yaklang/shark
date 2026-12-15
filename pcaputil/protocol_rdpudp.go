@@ -3,7 +3,6 @@ package pcaputil
 import (
 	"bytes"
 	"crypto/sha256"
-	"fmt"
 	"sort"
 	"time"
 
@@ -103,15 +102,18 @@ func rdpUDPKey(e *ProtocolEvent) binUDPKey {
 	}
 	return binUDPKey{"rdpudp/" + x, y, e.Domain}
 }
-func rdpUDPSYN(w []byte) (*stream_parser.RDPUDPWire, error) {
+
+// A missed SYN probe is not a diagnostic. An established connection
+// must still see non-SYN datagrams, including malformed ones.
+func rdpUDPSYN(w []byte) *stream_parser.RDPUDPWire {
 	if len(w) < 16 || w[7]&1 == 0 {
-		return nil, fmt.Errorf("rdpudp: no SYN evidence")
+		return nil
 	}
 	p, err := stream_parser.DecodeRDPUDPWire(w, 1)
 	if err != nil || !p.SYN {
-		return nil, fmt.Errorf("rdpudp: incomplete SYN profile")
+		return nil
 	}
-	return p, nil
+	return p
 }
 func rdpUDPParent(a *binParser, base *ProtocolEvent, p *stream_parser.RDPUDPWire, err error) *ProtocolEvent {
 	e := *base
@@ -167,13 +169,16 @@ func (a *binParser) decodeRDPUDPDatagram(base *ProtocolEvent, w []byte) (out []*
 	}()
 	a.carrierMu.Lock()
 	defer a.carrierMu.Unlock()
+	syn := rdpUDPSYN(w)
+	if syn == nil && a.rdpUDP == nil {
+		return nil, false
+	}
 	key := rdpUDPKey(base)
 	var c *rdpUDPConnection
 	if a.rdpUDP != nil {
 		c = a.rdpUDP.entries[key]
 	}
-	syn, synErr := rdpUDPSYN(w)
-	if c == nil && synErr != nil {
+	if c == nil && syn == nil {
 		return nil, false
 	}
 	if a.rdpUDP == nil {
@@ -200,7 +205,7 @@ func (a *binParser) decodeRDPUDPDatagram(base *ProtocolEvent, w []byte) (out []*
 	if base.Timestamp.After(c.last) {
 		c.last = base.Timestamp
 	}
-	if synErr == nil {
+	if syn != nil {
 		e := rdpUDPParent(a, base, syn, nil)
 		e.Session["Connection State"] = "handshake-pending"
 		digest := sha256.Sum256(w)

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 )
 
 // ProtocolView is a synchronous, callback-scoped view of a message or
@@ -60,6 +62,12 @@ func (v ProtocolView) Fields() (map[string]any, error) {
 	var fields map[string]any
 	var err error
 	switch {
+	case e.viewFixedSTP:
+		// These validated layouts have no variable-length collections.
+		// Clone to keep derived range entries independent as in GetFields.
+		var decoded map[string]any
+		decoded, err = stream_parser.DecodeSTPWire(e.Raw, false, 1)
+		fields = cloneSession(decoded)
 	case e.viewTLS != nil:
 		fields = cloneSession(e.Session)
 		e.viewTLS.projectHeader(fields, e.Raw)

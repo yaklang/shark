@@ -430,6 +430,9 @@ func (a *binParser) matchSDPMedia(domain CaptureDomain, source, destination stri
 	a.mediaMu.Lock()
 	defer a.mediaMu.Unlock()
 	a.pruneMediaAssociationsLocked(now)
+	if len(a.mediaIndex) == 0 {
+		return sipMediaMatch{}
+	}
 	candidates := map[*sipMediaAssociation]struct{}{}
 	for _, endpoint := range []string{normalizeMediaEndpoint(source), normalizeMediaEndpoint(destination)} {
 		if endpoint == "" {

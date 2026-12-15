@@ -55,7 +55,7 @@ func TestScan(t *testing.T) {
 // The view may skip presentation work, never a refusal, state transition or
 // message. Compare every retained projection after recycling the input bytes.
 func TestEnterpriseViews(t *testing.T) {
-	for i, raw := range enterpriseCaptures(t) {
+	for i, raw := range append(enterpriseCaptures(t), otherCaptures(t)...) {
 		var events []*shark.Event
 		want, err := shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
 			events = append(events, e)
@@ -120,6 +120,15 @@ func BenchmarkEnterpriseScan(b *testing.B) {
 			})
 		})
 	}
+}
+
+func BenchmarkOtherScan(b *testing.B) {
+	benchmarkCaptures(b, otherCaptures(b), otherWant, func(raw []byte, r *replayCounts) (shark.Stats, error) {
+		return shark.Scan(context.Background(), bytes.NewReader(raw), func(v shark.View) error {
+			r.observe(v.Protocol(), v.Status(), v.Length())
+			return nil
+		}, pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(r.capture))
+	})
 }
 
 func BenchmarkDNSScan(b *testing.B) {
