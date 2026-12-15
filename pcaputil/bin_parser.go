@@ -1060,6 +1060,7 @@ type binDirection struct {
 	headerScan             int
 	http                   *binHTTPState
 	buffer                 []byte
+	transferredCapacity    int // charged until release, even after ownership moves to Raw
 	offset                 uint64
 	ts                     time.Time
 	stopped                bool
@@ -1209,7 +1210,9 @@ func (a *binParser) newFlow(t *TrafficFlow) *binFlow {
 // large allocation must be copied. Account the buffer exactly once.
 func (f *binFlow) ownMessage(d *binDirection, raw []byte) []byte {
 	if len(raw) > 0 && len(raw) == len(d.buffer) && &raw[0] == &d.buffer[0] && cap(d.buffer)-len(raw) <= len(raw)/2 {
-		f.a.buffered.Add(-int64(cap(d.buffer)))
+		// Session admission runs after framing. Keep the same byte charge
+		// until release so a full buffer cannot bypass the session budget.
+		d.transferredCapacity += cap(d.buffer)
 		d.buffer = nil
 		return raw[:len(raw):len(raw)]
 	}
@@ -1386,7 +1389,8 @@ func (f *binFlow) event(dir int, raw []byte, status, detail string) *BinParserEv
 func (f *binFlow) release(d *binDirection) {
 	f.releaseHTTPAwait(d.http)
 	d.tlsGapHTTPPending = false
-	f.a.buffered.Add(-int64(cap(d.buffer)) - int64(len(d.contributions))*80)
+	f.a.buffered.Add(-int64(cap(d.buffer)+d.transferredCapacity) - int64(len(d.contributions))*80)
+	d.transferredCapacity = 0
 	d.contributions = nil
 	d.probeArrivals = nil
 	d.buffer = nil

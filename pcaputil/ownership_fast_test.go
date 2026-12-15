@@ -37,12 +37,16 @@ func TestMessageBufferOwnership(t *testing.T) {
 			if tc.transfer {
 				require.Nil(t, d.buffer)
 				require.Equal(t, len(message), cap(message))
-				require.Zero(t, f.a.buffered.Load())
+				require.Equal(t, tc.capacity, d.transferredCapacity)
 			} else {
 				raw[0] = 'z'
 				require.Equal(t, byte('a'), message[0])
-				require.Equal(t, int64(tc.capacity), f.a.buffered.Load())
 			}
+			require.Equal(t, int64(tc.capacity), f.a.buffered.Load())
+			f.a.config.MaxBufferedBytes = tc.capacity
+			require.ErrorIs(t, f.reserveSession(1), errBinContext)
+			f.release(d)
+			require.Zero(t, d.transferredCapacity)
 			f.release(d)
 			require.Zero(t, f.a.buffered.Load())
 		})
