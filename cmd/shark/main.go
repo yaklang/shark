@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/urfave/cli"
+	"github.com/yaklang/urfavecli"
 
 	"github.com/yaklang/shark/sharkcli"
 )

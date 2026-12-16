@@ -19,7 +19,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
 	"github.com/yaklang/pcap"
-	cli "github.com/urfave/cli"
+	cli "github.com/yaklang/urfavecli"
 
 	"github.com/yaklang/shark/internal/trafficfixture"
 )
