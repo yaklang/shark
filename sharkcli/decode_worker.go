@@ -18,7 +18,7 @@ import (
 	"github.com/yaklang/shark/bin-parser/parser/base"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/pcaputil"
-	cli "github.com/urfave/cli"
+	cli "github.com/yaklang/urfavecli"
 )
 
 const decoderEnvironment = "YAK_SHARK_WORKER"

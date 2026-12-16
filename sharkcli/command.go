@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	cli "github.com/urfave/cli"
+	cli "github.com/yaklang/urfavecli"
 	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/pcaputil"

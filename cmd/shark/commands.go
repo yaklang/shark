@@ -11,7 +11,7 @@ import (
 	"os/signal"
 	"strings"
 
-	"github.com/urfave/cli"
+	"github.com/yaklang/urfavecli"
 
 	"github.com/yaklang/shark"
 	"github.com/yaklang/shark/match"
