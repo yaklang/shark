@@ -261,6 +261,7 @@ func TestCoreContractLDAP(t *testing.T) {
 	events := contractEvents(t, contractRedline, "ldap")
 	search := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "SearchRequest" })
 	require.Equal(t, uint64(2), contractAt[uint64](t, search.Session, "Message ID"))
+	require.Equal(t, "(objectclass=*)", contractAt[string](t, search.Session, "Filter String"))
 	request := contractAt[map[string]any](t, search.Fields, "LDAPMessage", "SearchRequest")
 	require.Equal(t, "", contractAt[string](t, request, "Base Object Encoding", "Base Object"))
 	require.Equal(t, uint32(0), contractAt[uint32](t, request, "Scope Encoding", "Scope"))
@@ -276,6 +277,11 @@ func TestCoreContractLDAP(t *testing.T) {
 	require.Equal(t, uint32(3), contractAt[uint32](t, bind.Fields, "LDAPMessage", "BindRequest", "Version Encoding", "Version"))
 	bound := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "BindResponse" })
 	require.Equal(t, uint64(0), contractAt[uint64](t, bound.Session, "Result Code"))
+
+	// CLDAP domain controller locator: Filter is the decoded tree.
+	ping := contractFind(t, contractEvents(t, contractRedline, "cldap"), func(e *shark.Event) bool { return contractHas(e.Session, "Filter String") })
+	require.True(t, strings.HasPrefix(contractAt[string](t, ping.Session, "Filter String"), "(&(DnsDomain=coolweathercoat.com"))
+	require.IsType(t, map[string]any{}, ping.Session["Filter"])
 }
 
 func TestCoreContractSSH(t *testing.T) {
@@ -315,6 +321,7 @@ func TestCoreContractMySQL(t *testing.T) {
 	})
 	require.Equal(t, uint16(1064), contractAt[uint16](t, failure.Fields, "Classic Packet", "Error Code"))
 	require.Equal(t, "42000", contractAt[string](t, failure.Fields, "Classic Packet", "SQL State"))
+	require.Equal(t, []byte("syntax error"), contractAt[[]byte](t, failure.Fields, "Classic Packet", "Error Message"))
 }
 
 func TestCoreContractPostgreSQL(t *testing.T) {
