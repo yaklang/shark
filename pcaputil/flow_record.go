@@ -277,7 +277,7 @@ func (f *datagramFlow) record(reason TrafficFlowCloseReason) *FlowRecord {
 	src, dst := netip.AddrFrom16(client).Unmap(), netip.AddrFrom16(server).Unmap()
 	proto := layers.IPProtocol(k.proto)
 	return &FlowRecord{
-		CommunityID:         communityID(proto, src, dst, cport, sport),
+		CommunityID:         CommunityID(proto, src, dst, cport, sport),
 		Transport:           transportName(proto),
 		SrcIP:               src.String(),
 		DstIP:               dst.String(),
@@ -300,7 +300,7 @@ func (t *TrafficFlow) tcpRecord(reason TrafficFlowCloseReason) *FlowRecord {
 	dst, _ := netip.AddrFromSlice(s.local.IP)
 	src, dst = src.Unmap(), dst.Unmap()
 	rec := &FlowRecord{
-		CommunityID: communityID(layers.IPProtocolTCP, src, dst, uint16(c.local.Port), uint16(s.local.Port)),
+		CommunityID: CommunityID(layers.IPProtocolTCP, src, dst, uint16(c.local.Port), uint16(s.local.Port)),
 		Transport:   "tcp",
 		SrcIP:       src.String(),
 		DstIP:       dst.String(),
@@ -491,12 +491,13 @@ func portEquivalents(proto layers.IPProtocol, sport, dport uint16) (uint16, uint
 // does not matter. For ICMP and ICMPv6 pass the type as sport and the code as
 // dport.
 func CommunityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) string {
-	return communityID(proto, src, dst, sport, dport)
+	sum := CommunityIDHash(proto, src, dst, sport, dport)
+	return "1:" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// communityID computes Community ID v1 with seed 0. For ICMP the ports are
-// type and code, mapped as in portEquivalents.
-func communityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) string {
+// CommunityIDHash returns the raw SHA-1 digest behind CommunityID, for callers
+// that index flows without the base64 text form.
+func CommunityIDHash(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) [sha1.Size]byte {
 	sport, dport, oneWay := portEquivalents(proto, sport, dport)
 	if !oneWay {
 		if c := src.Compare(dst); c > 0 || c == 0 && sport > dport {
@@ -505,14 +506,22 @@ func communityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint
 	}
 	var buf [40]byte
 	b := append(buf[:0], 0, 0)
-	b = append(b, src.AsSlice()...)
-	b = append(b, dst.AsSlice()...)
+	b = appendAddr(b, src)
+	b = appendAddr(b, dst)
 	b = append(b, uint8(proto), 0)
 	switch proto {
 	case layers.IPProtocolTCP, layers.IPProtocolUDP, layers.IPProtocolSCTP, layers.IPProtocolICMPv4, layers.IPProtocolICMPv6:
 		b = binary.BigEndian.AppendUint16(b, sport)
 		b = binary.BigEndian.AppendUint16(b, dport)
 	}
-	sum := sha1.Sum(b)
-	return "1:" + base64.StdEncoding.EncodeToString(sum[:])
+	return sha1.Sum(b)
+}
+
+func appendAddr(b []byte, a netip.Addr) []byte {
+	if a.Is4() {
+		v := a.As4()
+		return append(b, v[:]...)
+	}
+	v := a.As16()
+	return append(b, v[:]...)
 }
