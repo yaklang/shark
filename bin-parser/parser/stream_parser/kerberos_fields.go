@@ -37,6 +37,7 @@ func kerberosFieldsBoundaryError(err error) error {
 // are computed. Integer metadata retains signed values without treating short
 // two's-complement DER encodings as a padded native machine integer.
 type kerberosFieldsDecoder struct {
+	summaryOnly                            bool
 	r                                      *x509DERReader
 	values, padata                         []map[string]any
 	ciphers, cipherBytes, tickets, unknown int
@@ -97,6 +98,9 @@ func (d *kerberosFieldsDecoder) sequence(n *x509DERElement, name string, extensi
 }
 
 func (d *kerberosFieldsDecoder) value(n *x509DERElement, kind string, v any) {
+	if d.summaryOnly {
+		return
+	}
 	d.values = append(d.values, map[string]any{"Field": n.name, "Kind": kind, "Value": v, "Relative Byte Range": [2]int{n.content, n.end}})
 }
 
@@ -567,6 +571,9 @@ func (d *kerberosFieldsDecoder) paList(n *x509DERElement, message byte) error {
 		if err != nil {
 			return err
 		}
+		if d.summaryOnly {
+			return nil
+		}
 		d.padata = append(d.padata, map[string]any{"Type": typ, "Payload Layout Decoded": decoded, "Relative Byte Range": [2]int{f[2].content, f[2].end}})
 		return nil
 	})
@@ -705,6 +712,10 @@ func (d *kerberosFieldsDecoder) message(n *x509DERElement) error {
 }
 
 func decodeKerberosFields(wire []byte, tcp bool) ([]tlsCertificateField, map[string]any, error) {
+	return parseKerberosMessage(wire, tcp, false)
+}
+
+func parseKerberosMessage(wire []byte, tcp, summaryOnly bool) ([]tlsCertificateField, map[string]any, error) {
 	if len(wire) < 2 || len(wire) > kerberosFieldsMaxBytes {
 		return nil, nil, fmt.Errorf("kerberos-fields: input outside 2..1048576 bytes")
 	}
@@ -717,7 +728,7 @@ func decodeKerberosFields(wire []byte, tcp bool) ([]tlsCertificateField, map[str
 		fields = append(fields, tlsCertificateLeaf("Record Length", "uint32", 0, 4))
 		at = 4
 	}
-	d := &kerberosFieldsDecoder{r: &x509DERReader{wire: wire}, semantic: map[string]any{}}
+	d := &kerberosFieldsDecoder{summaryOnly: summaryOnly, r: &x509DERReader{wire: wire}, semantic: map[string]any{}}
 	root, err := d.r.element(at, len(wire), 0)
 	if err != nil {
 		return nil, nil, kerberosFieldsBoundaryError(err)
@@ -728,10 +739,13 @@ func decodeKerberosFields(wire []byte, tcp bool) ([]tlsCertificateField, map[str
 	if err = d.message(root); err != nil {
 		return nil, nil, kerberosFieldsBoundaryError(err)
 	}
-	fields = append(fields, d.r.field(root))
 	d.semantic["Ticket Count"] = d.tickets
 	d.semantic["Encrypted Part Count"] = d.ciphers
 	d.semantic["Cipher Byte Count"] = d.cipherBytes
+	if summaryOnly {
+		return nil, d.semantic, nil
+	}
+	fields = append(fields, d.r.field(root))
 	info := map[string]any{"Profile": "Kerberos DER message fields", "Message Type": int64(root.tag & 31), "TCP Record Wrapped": tcp, "Decoded Fields": d.values, "PA-DATA Details": d.padata, "Ticket Count": d.tickets, "Encrypted Part Count": d.ciphers, "Cipher Byte Count": d.cipherBytes, "Unparsed Extension Count": d.unknown, "DER Element Count": d.r.nodes, "Semantic Summary": d.semantic, "Decryption Performed": false, "Checksums Verified": false, "Peer Identity Validated": false, "Message Exchange Validated": false, "TCP Reassembly Performed": false, "Structured Generation Supported": false}
 	return fields, info, nil
 }
@@ -740,15 +754,8 @@ func decodeKerberosFields(wire []byte, tcp bool) ([]tlsCertificateField, map[str
 // facts needed by the capture row summary without publishing the full field
 // tree. Ciphertext, checksums and unknown PA-DATA remain outside this result.
 func DecodeKerberosSummaryFacts(wire []byte, tcp bool) (map[string]any, error) {
-	_, info, err := decodeKerberosFields(wire, tcp)
-	if err != nil {
-		return nil, err
-	}
-	facts, _ := info["Semantic Summary"].(map[string]any)
-	if facts == nil {
-		return nil, fmt.Errorf("kerberos-fields: semantic summary unavailable")
-	}
-	return facts, nil
+	_, facts, err := parseKerberosMessage(wire, tcp, true)
+	return facts, err
 }
 
 func parseKerberosFields(node *base.Node, process func(*base.Node) (func(bool), error), tcp bool) error {
