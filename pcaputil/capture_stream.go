@@ -162,6 +162,19 @@ func NewPacketAnalyzer(options ...CaptureOption) (*PacketAnalyzer, error) {
 	p.startWorkers()
 	return &PacketAnalyzer{conf: c, pool: p, cancel: cancel, decoder: offlineDecoder{conf: c}}, nil
 }
+
+// ActiveFlows returns the number of open flows: TCP flows in the reassembly
+// table that have not closed, plus the non-TCP flows awaiting their flow
+// record (tracked only with WithOnFlowRecord). It may be called from any
+// goroutine, concurrently with Feed, and does not block.
+func (a *PacketAnalyzer) ActiveFlows() int {
+	n := a.pool.openFlows.Load()
+	if r := a.conf.flowRecords; r != nil {
+		n += r.active.Load()
+	}
+	return int(n)
+}
+
 func (a *PacketAnalyzer) Feed(raw []byte, ci gopacket.CaptureInfo, link layers.LinkType) error {
 	return a.feed(raw, ci, link, nil)
 }

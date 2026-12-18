@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,6 +72,8 @@ type TrafficPool struct {
 	onFlowFrameDataFrameArrived     []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	onFlowFrameDataFrameReassembled []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	currentStreamIndex              uint64
+	openFlows                       atomic.Int64      // see liveFlows
+	lingering                       []lingeringRecord // FIN records awaiting the final ACK, by deadline
 	parallel                        *tcpWorkers
 	owner                           *TrafficPool
 	counters                        *reassemblyCounters
@@ -123,6 +126,7 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 				if !pool.closed {
 					pool.flowCache.expire()
 					pool.retireFlows()
+					pool.flushRecords(time.Now().UnixNano())
 				}
 				pool.mu.Unlock()
 				if r := pool.liveRecords.Load(); r != nil {
@@ -144,6 +148,7 @@ func (p *TrafficPool) Close() {
 		p.mu.Lock()
 		defer func() { p.mu.Unlock(); p.flowCache.Close() }()
 		p.closed = true
+		p.flushRecords(math.MaxInt64)
 		p.retireFlows()
 		p.flowCache.ForEach(func(_ string, f *TrafficFlow) {
 			p.finishFlow(f, TrafficFlowCloseReason_CTX_CANCEL)
@@ -237,6 +242,11 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		p.invalidSegment("TCP SYN combined with FIN or RST")
 		return
 	}
+	var now int64
+	if !ts.IsZero() {
+		now = ts.UnixNano()
+	}
+	defer p.flushRecords(now)
 	defer p.retireFlows()
 	flow, ok := p.flowCache.GetAt(key, ts)
 	var opening *tcpOpening
@@ -305,6 +315,9 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			// retransmissions still belong to the retained closed generation,
 			// but must never feed its application parser again.
 			p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
+			if flags == tcpACKFlag {
+				flow.finishRecord() // the ACK of the last FIN
+			}
 			return
 		}
 		if flow.openingMatches(conn, tcp) {
@@ -330,6 +343,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			return
 		}
 		flow.IsIpv4, flow.IsIpv6 = !ipv6, ipv6
+		flow.vlan = evidence.vlan
 		flow.IsHalfOpen = !tcp.SYN || tcp.ACK
 		if opening != nil {
 			flow.IsHalfOpen = false
