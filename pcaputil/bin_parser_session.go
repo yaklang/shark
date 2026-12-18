@@ -2270,17 +2270,22 @@ func cloneSessionValue(v any) any {
 		// and only rehash keys whose values need a private deep copy.
 		out := maps.Clone(x)
 		for k, v := range x {
-			switch v.(type) {
+			switch value := v.(type) {
 			case nil, string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 				continue
-			default:
-				out[k] = cloneSessionValue(v)
+			case map[string]any:
+				if k == "Wire Field Ranges" && len(value) > 1 {
+					out[k] = cloneFieldRanges(value)
+					continue
+				}
 			}
+			out[k] = cloneSessionValue(v)
 		}
 		return out
 	case []map[string]any:
-		if x == nil {
-			return []map[string]any(nil)
+		if cap(x) == 0 {
+			// Empty sections cannot expose backing storage, even on append.
+			return v
 		}
 		out := make([]map[string]any, len(x))
 		for i, v := range x {
@@ -2326,6 +2331,25 @@ func cloneSessionValue(v any) any {
 	default:
 		return v
 	}
+}
+
+// Wire spans are normally pairs of uint64 offsets. Give each pair its own
+// fixed-capacity slice in one allocation, including aliases of the same span.
+func cloneFieldRanges(ranges map[string]any) map[string]any {
+	out := make(map[string]any, len(ranges))
+	pairs := make([][2]any, len(ranges))
+	i := 0
+	for key, value := range ranges {
+		span, ok := value.([]any)
+		if !ok || len(span) != 2 {
+			out[key] = cloneSessionValue(value)
+			continue
+		}
+		pairs[i] = [2]any{cloneSessionValue(span[0]), cloneSessionValue(span[1])}
+		out[key] = pairs[i][:]
+		i++
+	}
+	return out
 }
 
 func cloneScalarValues[T any](values []T) []T {

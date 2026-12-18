@@ -51,6 +51,9 @@ func dnsDisplayName(wire []byte) string {
 	return out.String()
 }
 
+// Empty sections have no writable backing array, even when appended to.
+var emptyDNSSection any = []map[string]any{}
+
 // DecodeDNSMessage is the shared semantic DNS codec. Compression targets refer
 // to the entire message, but the encoded RDATA cursor cannot leave its RR.
 // DNSSEC records remain raw evidence; this API does not validate signatures.
@@ -80,6 +83,10 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 	}
 	for section, key := range []string{"Questions", "Answers", "Authority", "Additional"} {
 		count := int(binary.BigEndian.Uint16(w[4+2*section:]))
+		if count == 0 {
+			out[key] = emptyDNSSection
+			continue
+		}
 		total += count
 		if total > limit {
 			return nil, protocolError(ErrResourceExceeded, "DNS record budget")

@@ -3,6 +3,7 @@ package pcaputil
 import (
 	"errors"
 	"fmt"
+	"maps"
 )
 
 // ProtocolProfile describes the native ingress implemented by this registry.
@@ -519,20 +520,11 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 		} else {
 			e.semanticFields = cloneSession(fields)
 		}
-		if !a.view && dns {
-			// Session["DNS"] and Fields point to the same decoded tree. The
-			// private projections may share one immutable snapshot. Decode
-			// still clones both before returning them to a consumer.
-			if e.Session != nil {
-				e.semanticSession = make(map[string]any, len(e.Session))
-				for key, value := range e.Session {
-					if key == "DNS" {
-						e.semanticSession[key] = e.semanticFields
-					} else {
-						e.semanticSession[key] = cloneSessionValue(value)
-					}
-				}
-			}
+		if !a.view && dns && e.Session != nil {
+			// All association values are scalars. Share the immutable DNS
+			// tree with the private session, never with the public maps.
+			e.semanticSession = maps.Clone(e.Session)
+			e.semanticSession["DNS"] = e.semanticFields
 		}
 		// A successful deferred event only needs the private projection.
 		// Avoid boxing a map just to discard it at the end of this block.
