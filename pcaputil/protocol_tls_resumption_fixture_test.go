@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,7 +14,9 @@ import (
 
 // This oracle reads only immutable fixture bytes/expected facts. It does not
 // call the production hello, PSK, metadata or handshake parsers, and never reads
-// an actual ProtocolEvent to manufacture an expected value.
+// an actual ProtocolEvent to manufacture an expected value. The one exception
+// is the JA3/JA4 projection added after these vectors were frozen; its values
+// are checked against Wireshark by the root package core protocol contract.
 type tlsFrozenHello struct {
 	sid      []byte
 	version  uint16
@@ -154,6 +157,7 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 	for _, step := range c.Steps {
 		isTarget := step.Wire == target.Wire && step.At == target.At && step.Direction == target.Direction && step.Offset == target.Offset
 		var metadata []map[string]any
+		fingerprints := map[string]any{}
 		if step.Error == "" && step.Wire != "" {
 			wire := wrapperWire(t, step.Wire)
 			if len(wire) >= 5 && wire[0] == 22 && step.Fields["Content Visibility"] == "cleartext" {
@@ -170,6 +174,7 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 					require.Equal(t, int(b[0]), tlsFrozenInt(t, oldRows[i]["Type"]))
 					add := map[string]any{}
 					if b[0] == 1 || b[0] == 2 {
+						projectTLSFingerprints(fingerprints, b[0], b[4:size], 't')
 						h := tlsFrozenHelloMetadata(t, b[4:size], b[0] == 1)
 						add = h.metadata
 						if b[0] == 1 {
@@ -198,6 +203,7 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 			if len(metadata) > 0 {
 				tlsFrozenApplyMetadata(t, tlsFrozenRows(t, want["Handshake Messages"]), metadata)
 			}
+			maps.Copy(want, fingerprints)
 			if context != nil {
 				require.NotContains(t, want, "Session Establishment")
 				want["Session Establishment"] = context

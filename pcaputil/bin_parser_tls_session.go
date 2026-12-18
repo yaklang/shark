@@ -470,6 +470,9 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 			}
 			*t = trial
 			messages = append(messages, m)
+			if b[0] == 1 || b[0] == 2 {
+				projectTLSFingerprints(info, b[0], b[4:n], 't')
+			}
 			t.handshake[dir] = b[n:]
 			// Any remainder was contributed by this record; earlier records
 			// ended inside the message just consumed.
