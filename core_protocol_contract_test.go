@@ -1,0 +1,416 @@
+package shark_test
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yaklang/shark"
+	"github.com/yaklang/shark/internal/trafficfixture"
+	"github.com/yaklang/shark/pcaputil"
+)
+
+// Field contract for the protocols a full-traffic product logs. Downstream
+// schemas map these exact paths, so each test pins the path, the Go type and
+// the value observed in a real capture. Rename a path only together with
+// every consumer. TLS fingerprints are Wireshark 4.6.11 values.
+
+const (
+	contractRedline = "testdata/enterprise-traffic-analysis/redline-infostealer-2023-07/capture.pcap"
+	contractHosts   = "testdata/enterprise-traffic-analysis/host-user-identification/Wireshark-tutorial-identifying-hosts-and-users-1-of-5.pcap"
+	contractPsexec  = "testdata/enterprise-traffic-analysis/lateral-movement-psexec/capture.pcapng"
+	contractSession = "pcaputil/testdata/protocol-sessions/"
+	contractNDPI    = "bin-parser/testdata/protocol-corpus/captures/ndpi/"
+)
+
+func contractEvents(t *testing.T, fixture, protocol string, options ...shark.CaptureOption) []*shark.Event {
+	t.Helper()
+	raw, err := trafficfixture.ReadFile(fixture)
+	require.NoError(t, err)
+	var events []*shark.Event
+	_, err = shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
+		if e.Protocol == protocol {
+			events = append(events, e)
+		}
+		return nil
+	}, options...)
+	require.NoError(t, err)
+	require.NotEmpty(t, events, "%s has no %s events", fixture, protocol)
+	return events
+}
+
+func contractFind(t *testing.T, events []*shark.Event, match func(*shark.Event) bool) *shark.Event {
+	t.Helper()
+	for _, e := range events {
+		if e.Status == "decoded" && match(e) {
+			return e
+		}
+	}
+	require.FailNow(t, "no decoded event matches")
+	return nil
+}
+
+// contractAt returns the value at path and requires its exact Go type.
+func contractAt[T any](t *testing.T, root any, path ...string) T {
+	t.Helper()
+	v := root
+	for i, key := range path {
+		m, ok := v.(map[string]any)
+		require.True(t, ok, "%s: %T is not a map", strings.Join(path[:i], "."), v)
+		v, ok = m[key]
+		require.True(t, ok, "missing %s", strings.Join(path[:i+1], "."))
+	}
+	out, ok := v.(T)
+	require.True(t, ok, "%s: got %T", strings.Join(path, "."), v)
+	return out
+}
+
+func contractHas(root any, path ...string) bool {
+	v := root
+	for _, key := range path {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		if v, ok = m[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCoreContractHTTP(t *testing.T) {
+	events := contractEvents(t, contractRedline, "http")
+	req := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Fields, "Message", "HTTP Request") })
+	line := contractAt[map[string]any](t, req.Fields, "Message", "HTTP Request", "FirstLine")
+	require.Equal(t, "GET", contractAt[string](t, line, "Method"))
+	require.Equal(t, "/?status=start&av=Windows%20Defender", contractAt[string](t, line, "Path"))
+	require.Equal(t, "HTTP/1.1", contractAt[string](t, line, "Version"))
+	headers := contractAt[[]any](t, req.Fields, "Message", "HTTP Request", "Headers")
+	require.Contains(t, headers, "Host: 623start.site")
+	require.Contains(t, headers, "User-Agent: Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.3031")
+
+	resp := contractFind(t, events, func(e *shark.Event) bool {
+		return e.FlowID == req.FlowID && contractHas(e.Fields, "Message", "HTTP Response")
+	})
+	line = contractAt[map[string]any](t, resp.Fields, "Message", "HTTP Response", "FirstLine")
+	require.Equal(t, "200", contractAt[string](t, line, "Status"))
+	require.Equal(t, "OK", contractAt[string](t, line, "Message"))
+	require.Equal(t, "HTTP/1.1", contractAt[string](t, line, "Version"))
+	require.Contains(t, contractAt[[]any](t, resp.Fields, "Message", "HTTP Response", "Headers"), "Content-Type: text/html; charset=UTF-8")
+}
+
+func TestCoreContractTLS(t *testing.T) {
+	hello := func(events []*shark.Event, sni string) *shark.Event {
+		return contractFind(t, events, func(e *shark.Event) bool { return e.Fields["SNI"] == sni && contractHas(e.Fields, "JA4") })
+	}
+	events := contractEvents(t, contractRedline, "tls")
+	client := hello(events, "api.msn.com")
+	require.Equal(t, "37f463bf4616ecd445d4a1937da06e19", contractAt[string](t, client.Fields, "JA3"))
+	require.True(t, strings.HasPrefix(contractAt[string](t, client.Fields, "JA3 String"), "771,49196-49195-"))
+	require.Equal(t, "t12d190700_d83cc789557e_2dae41c691ec", contractAt[string](t, client.Fields, "JA4"))
+	require.Equal(t, uint16(0x303), contractAt[uint16](t, client.Fields, "Record Version"))
+	require.Equal(t, uint8(22), contractAt[uint8](t, client.Fields, "Record Type"))
+	messages := contractAt[[]map[string]any](t, client.Fields, "Handshake Messages")
+	require.Equal(t, uint8(1), contractAt[uint8](t, messages[0], "Type"))
+
+	server := contractFind(t, events, func(e *shark.Event) bool { return e.FlowID == client.FlowID && contractHas(e.Fields, "JA3S") })
+	require.Equal(t, "1ae6020839f37465cc81f5f37480fd1e", contractAt[string](t, server.Fields, "JA3S"))
+	require.Equal(t, uint16(0x303), contractAt[uint16](t, server.Fields, "Negotiated Version"))
+	require.Equal(t, uint16(0xc030), contractAt[uint16](t, server.Fields, "Cipher Suite"))
+	require.Equal(t, "api.msn.com", contractAt[string](t, server.Fields, "SNI"))
+
+	// Safari offering TLS 1.3 with GREASE values.
+	client = hello(contractEvents(t, contractHosts, "tls"), "apps.mzstatic.com")
+	require.Equal(t, "773906b0efdefa24a7f2b8eb6985bf37", client.Fields["JA3"])
+	require.Equal(t, "t13d2014h2_a09f3c656075_14788d8d241b", client.Fields["JA4"])
+}
+
+func TestCoreContractTLSScanView(t *testing.T) {
+	raw, err := trafficfixture.ReadFile(contractRedline)
+	require.NoError(t, err)
+	var ja4 []string
+	_, err = shark.Scan(context.Background(), bytes.NewReader(raw), func(v shark.View) error {
+		if v.Protocol() != "tls" {
+			return nil
+		}
+		fields, err := v.Fields()
+		if err != nil {
+			return err
+		}
+		if s, ok := fields["JA4"].(string); ok {
+			ja4 = append(ja4, s)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Contains(t, ja4, "t12d190700_d83cc789557e_2dae41c691ec")
+}
+
+func TestCoreContractQUICJA4(t *testing.T) {
+	keys, err := trafficfixture.ReadFile(contractSession + "m2b-quic.keys")
+	require.NoError(t, err)
+	secrets, err := pcaputil.ParseTLSKeyLog(string(keys))
+	require.NoError(t, err)
+	events := contractEvents(t, contractSession+"m2b-quic-native.pcap", "quic", pcaputil.WithTLSSecrets(secrets))
+	// Decrypted QUIC handshakes are projected into Session, not Fields.
+	client := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "JA4") })
+	require.Equal(t, "q13d0107h3_0f2cb44170f4_1cecd519fee8", contractAt[string](t, client.Session, "JA4"))
+	require.Equal(t, "fba031624cba821977f6958075edb4fa", contractAt[string](t, client.Session, "JA3"))
+	server := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "JA3S") })
+	require.Equal(t, "f4febc55ea12b31ae17cfb7e614afda8", contractAt[string](t, server.Session, "JA3S"))
+}
+
+func TestCoreContractDNS(t *testing.T) {
+	events := contractEvents(t, contractRedline, "dns")
+	query := contractFind(t, events, func(e *shark.Event) bool { return e.Fields["Response"] == false })
+	require.Equal(t, uint16(4794), contractAt[uint16](t, query.Fields, "ID"))
+	questions := contractAt[[]map[string]any](t, query.Fields, "Questions")
+	require.Equal(t, "_ldap._tcp.dc._msdcs.coolweathercoat.com", contractAt[string](t, questions[0], "Name"))
+	require.Equal(t, uint16(33), contractAt[uint16](t, questions[0], "Type"))
+
+	answer := contractFind(t, events, func(e *shark.Event) bool { return e.Fields["ID"] == uint16(20817) && e.Fields["Response"] == true })
+	require.Equal(t, uint16(0), contractAt[uint16](t, answer.Fields, "RCODE"))
+	answers := contractAt[[]map[string]any](t, answer.Fields, "Answers")
+	require.Equal(t, "win-s3wt6lgqfvx.coolweathercoat.com", contractAt[string](t, answers[0], "Name"))
+	require.Equal(t, uint16(1), contractAt[uint16](t, answers[0], "Type"))
+	require.Equal(t, "10.7.10.9", contractAt[string](t, answers[0], "Address"))
+}
+
+func TestCoreContractSMB2(t *testing.T) {
+	events := contractEvents(t, contractPsexec, "smb2")
+	packet := func(name string, response bool) *shark.Event {
+		return contractFind(t, events, func(e *shark.Event) bool {
+			return e.Fields["Packet Name"] == name && e.Fields["Response"] == response
+		})
+	}
+	tree := packet("TREE_CONNECT", false)
+	require.Equal(t, uint16(3), contractAt[uint16](t, tree.Fields, "Command"))
+	require.Equal(t, `\\172.16.66.36\ADMIN$`, contractAt[string](t, tree.Fields, "Path"))
+	require.Equal(t, uint64(1103910278266965), contractAt[uint64](t, tree.Fields, "Session ID"))
+	require.Equal(t, uint64(3), contractAt[uint64](t, tree.Fields, "Message ID"))
+	require.Equal(t, "share.connect", contractAt[string](t, tree.Fields, "Operation"))
+
+	treeResp := packet("TREE_CONNECT", true)
+	require.Equal(t, "STATUS_SUCCESS", contractAt[string](t, treeResp.Fields, "Status Name"))
+	require.Equal(t, uint32(0), contractAt[uint32](t, treeResp.Fields, "Status"))
+	require.Equal(t, uint32(1), contractAt[uint32](t, treeResp.Fields, "Tree ID"))
+
+	create := packet("CREATE", false)
+	require.Equal(t, "PSEXESVC.exe", contractAt[string](t, create.Fields, "File Name"))
+	require.Equal(t, uint32(1), contractAt[uint32](t, create.Fields, "Tree ID"))
+	require.Equal(t, "overwrite-if", contractAt[string](t, create.Fields, "Create Disposition Name"))
+	require.Contains(t, contractAt[[]string](t, create.Fields, "Access Intent"), "write-data")
+
+	negotiate := packet("NEGOTIATE", true)
+	require.Equal(t, uint16(0x311), contractAt[uint16](t, negotiate.Fields, "Dialect"))
+	require.Equal(t, "3.1.1", contractAt[string](t, negotiate.Fields, "Version Name"))
+	require.Equal(t, uint16(0x311), contractAt[uint16](t, tree.Fields, "Connection Dialect"))
+}
+
+func TestCoreContractNTLM(t *testing.T) {
+	events := contractEvents(t, contractPsexec, "smb2")
+	auth := contractFind(t, events, func(e *shark.Event) bool {
+		return contractHas(e.Fields, "Authentication", "Mechanism", "User Name")
+	})
+	mechanism := contractAt[map[string]any](t, auth.Fields, "Authentication", "Mechanism")
+	require.Equal(t, "NTLMSSP", contractAt[string](t, mechanism, "Protocol"))
+	require.Equal(t, "AUTHENTICATE", contractAt[string](t, mechanism, "Message Name"))
+	require.Equal(t, uint32(3), contractAt[uint32](t, mechanism, "Message Type"))
+	require.Equal(t, "backdoor", contractAt[string](t, mechanism, "User Name"))
+	require.Equal(t, "3B", contractAt[string](t, mechanism, "Domain"))
+	require.Equal(t, "02694W-WIN10", contractAt[string](t, mechanism, "Workstation"))
+
+	challenge := contractFind(t, events, func(e *shark.Event) bool {
+		return contractHas(e.Fields, "Authentication", "Mechanism", "Server Challenge")
+	})
+	require.Equal(t, "CHALLENGE", contractAt[string](t, challenge.Fields, "Authentication", "Mechanism", "Message Name"))
+	require.Len(t, contractAt[string](t, challenge.Fields, "Authentication", "Mechanism", "Server Challenge"), 16)
+}
+
+func TestCoreContractKerberos(t *testing.T) {
+	events := contractEvents(t, contractRedline, "kerberos")
+	summary := func(e *shark.Event) map[string]any {
+		m, _ := e.Metadata.(map[string]any)
+		s, _ := m["Semantic Summary"].(map[string]any)
+		return s
+	}
+	asreq := summary(contractFind(t, events, func(e *shark.Event) bool { return summary(e)["Message Name"] == "AS-REQ" }))
+	require.Equal(t, int64(10), contractAt[int64](t, asreq, "Message Type"))
+	require.Equal(t, "coolweathercoat.com", contractAt[string](t, asreq, "Realm"))
+	require.Equal(t, "desktop-9pea63h$", contractAt[string](t, asreq, "Client Principal"))
+	require.Equal(t, "krbtgt/coolweathercoat.com", contractAt[string](t, asreq, "Server Principal"))
+	require.Equal(t, []int64{18, 17, 23, 24, -135, 3}, contractAt[[]int64](t, asreq, "Requested Encryption Types"))
+
+	krbErr := summary(contractFind(t, events, func(e *shark.Event) bool { return summary(e)["Message Name"] == "KRB-ERROR" }))
+	require.Equal(t, int64(25), contractAt[int64](t, krbErr, "Error Code"))
+	require.Equal(t, "coolweathercoat.com", contractAt[string](t, krbErr, "Realm"))
+
+	tgsrep := summary(contractFind(t, events, func(e *shark.Event) bool { return summary(e)["Message Name"] == "TGS-REP" }))
+	require.Equal(t, "COOLWEATHERCOAT.COM", contractAt[string](t, tgsrep, "Client Realm"))
+	require.NotEmpty(t, contractAt[string](t, tgsrep, "Ticket Server"))
+
+	for _, e := range events {
+		require.Equal(t, "decoded", e.Status, "%s: %s", e.Summary, e.Error)
+	}
+}
+
+func TestCoreContractLDAP(t *testing.T) {
+	events := contractEvents(t, contractRedline, "ldap")
+	search := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "SearchRequest" })
+	require.Equal(t, uint64(2), contractAt[uint64](t, search.Session, "Message ID"))
+	request := contractAt[map[string]any](t, search.Fields, "LDAPMessage", "SearchRequest")
+	require.Equal(t, "", contractAt[string](t, request, "Base Object Encoding", "Base Object"))
+	require.Equal(t, uint32(0), contractAt[uint32](t, request, "Scope Encoding", "Scope"))
+	require.Equal(t, "objectclass", contractAt[string](t, request, "Present Attribute Encoding", "Present Attribute"))
+	require.Len(t, contractAt[[]any](t, request, "Attributes Encoding", "Attributes"), 15)
+
+	done := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "SearchResultDone" })
+	require.Equal(t, uint64(0), contractAt[uint64](t, done.Session, "Result Code"))
+	require.Equal(t, uint32(1), contractAt[uint32](t, done.Session, "Entries Returned"))
+
+	bind := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "BindRequest" })
+	require.Equal(t, "GSS-SPNEGO", contractAt[string](t, bind.Session, "SASL Mechanism"))
+	require.Equal(t, uint32(3), contractAt[uint32](t, bind.Fields, "LDAPMessage", "BindRequest", "Version Encoding", "Version"))
+	bound := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "BindResponse" })
+	require.Equal(t, uint64(0), contractAt[uint64](t, bound.Session, "Result Code"))
+}
+
+func TestCoreContractSSH(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-ssh.pcap", "ssh")
+	id := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "identification" })
+	require.Equal(t, "SSH-2.0-OpenSSH_5.3", contractAt[string](t, id.Fields, "Identification"))
+	require.Equal(t, "2.0", contractAt[string](t, id.Fields, "Version"))
+
+	kex := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "KEXINIT" })
+	require.Equal(t, uint8(20), contractAt[uint8](t, kex.Session, "Message Number"))
+	require.Equal(t, "SSH-2.0-OpenSSH_5.6", contractAt[string](t, kex.Session, "Identification"))
+	require.True(t, strings.HasPrefix(contractAt[string](t, kex.Session, "Kex Algorithms"), "diffie-hellman-group-exchange-sha256,"))
+	payload := contractAt[map[string]any](t, kex.Fields, "Payload")
+	for _, key := range []string{"Kex Algorithms", "Host Key Algorithms", "Encryption C2S", "Encryption S2C", "MAC C2S", "MAC S2C", "Compression C2S", "Compression S2C"} {
+		require.NotEmpty(t, contractAt[string](t, payload, key), key)
+	}
+}
+
+func TestCoreContractMySQL(t *testing.T) {
+	events := contractEvents(t, contractSession+"m2b-database-native.pcap", "mysql")
+	greeting := contractFind(t, events, func(e *shark.Event) bool { return e.Entry == "MySQLGreetingFields" })
+	require.Equal(t, "11.4.13-MariaDB", contractAt[string](t, greeting.Fields, "Classic Packet", "Server Version"))
+	require.Equal(t, "greeting", contractAt[string](t, greeting.Session, "Phase"))
+
+	login := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Phase"] == "handshake" })
+	require.Equal(t, []byte("m2"), contractAt[[]byte](t, login.Fields, "Classic Packet", "User Name"))
+	require.Equal(t, []byte("m2"), contractAt[[]byte](t, login.Fields, "Classic Packet", "Database Name"))
+
+	query := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Command"] == "COM_QUERY" })
+	require.Equal(t, []byte("SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci'"), contractAt[[]byte](t, query.Fields, "Classic Packet", "Query Bytes"))
+
+	prepare := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Command"] == "COM_STMT_PREPARE" })
+	require.Equal(t, "SELECT CAST(? AS SIGNED) AS n, ? AS txt, ? AS nullable, CAST(? AS DATE) AS day", contractAt[string](t, prepare.Session, "SQL"))
+
+	failure := contractFind(t, contractEvents(t, contractSession+"mysql-classic.pcap", "mysql"), func(e *shark.Event) bool {
+		return contractHas(e.Fields, "Classic Packet", "Error Code")
+	})
+	require.Equal(t, uint16(1064), contractAt[uint16](t, failure.Fields, "Classic Packet", "Error Code"))
+	require.Equal(t, "42000", contractAt[string](t, failure.Fields, "Classic Packet", "SQL State"))
+}
+
+func TestCoreContractPostgreSQL(t *testing.T) {
+	events := contractEvents(t, contractSession+"m2b-database-native.pcap", "postgresql")
+	startup := contractFind(t, events, func(e *shark.Event) bool { return e.Entry == "PostgreSQLStartupFields" })
+	require.Equal(t, uint32(196608), contractAt[uint32](t, startup.Fields, "Protocol Code"))
+	params := contractAt[[]any](t, startup.Fields, "Parameters")
+	require.Equal(t, []byte("user"), contractAt[[]byte](t, params[0], "Parameter Name"))
+	require.Equal(t, []byte("m2"), contractAt[[]byte](t, params[0], "Parameter Value"))
+
+	query := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "Query" })
+	require.Equal(t, "Q", contractAt[string](t, query.Session, "Type Code"))
+	require.Equal(t, []byte("SET client_encoding TO 'UTF8'"), contractAt[[]byte](t, query.Fields, "Message", "Query Bytes"))
+
+	parse := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "Parse" })
+	require.Equal(t, []byte("SELECT n, txt, $1::integer AS parameter FROM m2 ORDER BY n"), contractAt[[]byte](t, parse.Fields, "Message", "Query Bytes"))
+	require.Equal(t, "_pg3_0", contractAt[string](t, parse.Session, "Statement"))
+
+	failure := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "ErrorResponse" })
+	fields := contractAt[[]any](t, failure.Fields, "Message", "Message Fields")
+	require.Equal(t, uint8('S'), contractAt[uint8](t, fields[0], "Field Code"))
+	require.Equal(t, []byte("ERROR"), contractAt[[]byte](t, fields[0], "Field Value"))
+}
+
+func TestCoreContractModbus(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-modbus.pcap", "modbus")
+	request := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Role"] == "request" })
+	require.Equal(t, 209, contractAt[int](t, request.Session, "Transaction ID"))
+	require.Equal(t, 1, contractAt[int](t, request.Session, "Unit ID"))
+	require.Equal(t, 3, contractAt[int](t, request.Session, "Function Code"))
+	require.Equal(t, "Read Holding Registers", contractAt[string](t, request.Session, "Packet Name"))
+
+	response := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["Role"] == "response" && e.Session["Transaction ID"] == 209
+	})
+	require.Equal(t, "Read Holding Registers", contractAt[string](t, response.Session, "In Reply To"))
+
+	exception := contractFind(t, contractEvents(t, "bin-parser/testdata/winlab5013/captures/ics-01-modbus.pcapng", "modbus"), func(e *shark.Event) bool {
+		return e.Session["Exception"] == true
+	})
+	require.Equal(t, 131, contractAt[int](t, exception.Session, "Function Code"))
+	require.Equal(t, 2, contractAt[int](t, exception.Session, "Exception Code"))
+}
+
+func TestCoreContractS7comm(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-s7comm.pcap", "s7comm")
+	cr := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "Connection Request" })
+	require.Equal(t, uint8(0xe0), contractAt[uint8](t, cr.Session, "COTP Type"))
+
+	setup := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Function"] == uint8(0xf0) })
+	require.Equal(t, uint8(1), contractAt[uint8](t, setup.Session, "ROSCTR"))
+	require.Equal(t, uint16(960), contractAt[uint16](t, setup.Session, "PDU Length"))
+
+	read := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["Function"] == uint8(4) && e.Session["ROSCTR"] == uint8(1)
+	})
+	items := contractAt[[]map[string]any](t, read.Session, "Items")
+	require.NotEmpty(t, items)
+	require.Contains(t, items[0], "Area")
+	require.Contains(t, items[0], "DB")
+	ack := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["Function"] == uint8(4) && e.Session["ROSCTR"] == uint8(3)
+	})
+	require.Equal(t, true, ack.Session["Matched"])
+	require.NotEmpty(t, contractAt[[]map[string]any](t, ack.Session, "Data Items"))
+}
+
+func TestCoreContractDNP3(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-dnp3.pcap", "dnp3")
+	unsolicited := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Function"] == "UNSOLICITED" })
+	require.Equal(t, 4, contractAt[int](t, unsolicited.Session, "Source"))
+	require.Equal(t, 3, contractAt[int](t, unsolicited.Session, "Destination"))
+	require.Equal(t, 16, contractAt[int](t, unsolicited.Session, "IIN1"))
+	require.Equal(t, true, contractAt[bool](t, unsolicited.Session, "Unsolicited"))
+
+	response := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Function"] == "RESPONSE" })
+	require.Equal(t, "WRITE", contractAt[string](t, response.Session, "In Reply To"))
+}
+
+func TestCoreContractIEC104(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-iec104.pcap", "iec104")
+	s := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Format"] == "S" })
+	require.Equal(t, uint16(23713), contractAt[uint16](t, s.Session, "Receive Sequence"))
+
+	i := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Format"] == "I" })
+	require.Equal(t, "M_ME_TF_1", contractAt[string](t, i.Session, "Packet Name"))
+	asdu := contractAt[map[string]any](t, i.Session, "ASDU")
+	require.Equal(t, uint8(36), contractAt[uint8](t, asdu, "Type ID"))
+	require.Equal(t, uint8(3), contractAt[uint8](t, asdu, "Cause"))
+	require.Equal(t, uint16(10516), contractAt[uint16](t, asdu, "Common Address"))
+	objects := contractAt[[]map[string]any](t, asdu, "Objects")
+	require.Equal(t, uint32(176843), contractAt[uint32](t, objects[0], "Address"))
+	require.Equal(t, float32(0.16875), contractAt[float32](t, objects[0], "Value"))
+
+	u := contractFind(t, contractEvents(t, contractSession+"iec104-startdt-interrogation.pcap", "iec104"), func(e *shark.Event) bool {
+		return e.Session["Format"] == "U"
+	})
+	require.Equal(t, "STARTDT act", contractAt[string](t, u.Session, "Function"))
+}
