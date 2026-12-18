@@ -25,3 +25,10 @@ answers; the parser under test did not produce them. BACnet messages behind a
 router (NPDU with SNET or DNET) are pinned in `core_protocol_contract_bacnet_test.go`
 on frames copied from `testing/traces/bacnet_services.pcap` of the same
 icsnpp-bacnet repository.
+
+BBMD traffic (Forwarded-NPDU, Distribute-Broadcast-To-Network, foreign
+device registration, BDT/FDT and BVLC-Result) is pinned in
+`core_protocol_contract_bvlc_test.go` on frames copied from the MIT-licensed
+captures of [kargs-net/kargs-net.github.io](https://github.com/kargs-net/kargs-net.github.io)
+and `bacnet_error_reject_abort.pcap` of icsnpp-bacnet, with TShark 4.4.2
+answers.

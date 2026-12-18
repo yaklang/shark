@@ -7,10 +7,10 @@ import (
 
 // readRoutes reads the NPDU destination (DNET, DLEN, DADR), source (SNET,
 // SLEN, SADR) and hop count selected by the control octet (ASHRAE 135 clause
-// 6.2) and returns the offset of the APDU or NSDU that follows them.
+// 6.2) of the NPDU w and returns the offset of the APDU or NSDU that follows.
 func (out *bacnetIPEnvelope) readRoutes(w []byte) (int, bool) {
-	at, ok := 6, true
-	control := w[5]
+	at, ok := 2, true
+	control := w[1]
 	if control&0x20 != 0 {
 		// DNET 0xFFFF is a global broadcast and DLEN 0 a broadcast on DNET.
 		out.dnet, out.dadr, at, ok = bacnetNPDUAddress(w, at)
