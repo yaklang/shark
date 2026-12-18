@@ -75,6 +75,7 @@ func contractBVLC6Events(t *testing.T) map[string]*shark.Event {
 		require.Equal(t, "bacnet", e.Protocol, d.frame)
 		require.Equal(t, "decoded", e.Status, "%s: %s", d.frame, e.Error)
 		require.Equal(t, uint8(0x82), contractAt[uint8](t, e.Fields, "BVLC Type"), d.frame)
+		require.Equal(t, uint8(0x82), contractAt[uint8](t, e.Session, "BVLC Type"), d.frame)
 		require.Equal(t, mustHex(t, d.hex)[1], contractAt[uint8](t, e.Fields, "BVLC Function"), d.frame)
 		require.Equal(t, mustHex(t, d.hex), contractAt[[]byte](t, e.Fields, "Complete BVLC PDU"), d.frame)
 		require.Equal(t, uint16(len(d.hex)/2), contractAt[uint16](t, e.Fields, "BVLC Length"), d.frame)

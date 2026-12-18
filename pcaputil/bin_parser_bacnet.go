@@ -192,7 +192,7 @@ func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
 	e.Completeness = "message"
 	e.Summary = envelope.label()
 	e.Status = "deferred"
-	e.Session = map[string]any{"BVLC Function": envelope.bvlcFunction}
+	e.Session = map[string]any{"BVLC Type": envelope.bvlcType, "BVLC Function": envelope.bvlcFunction}
 	projectBACnetBVLL(e.Session, envelope)
 	if envelope.bvll != nil {
 		e.Summary += " " + envelope.functionName()

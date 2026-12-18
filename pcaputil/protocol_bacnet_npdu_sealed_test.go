@@ -49,12 +49,12 @@ var bacnetBoundaryRouted = map[string]bacnetBoundaryProjection{
 	"destination-routed":        bacnetBoundaryWhoIs([]byte{1, 32, 0, 5, 1, 12, 255}, map[string]any{"Destination Network": 5, "Destination MAC": "0c", "Hop Count": 255}),
 	"network-message": {0,
 		map[string]any{"BVLC Type": 129, "BVLC Function": 11, "BVLC Length": 7, "NPDU Version": 1, "NPDU Control": 128, "Network Message Type": 0, "Network Message": "Who-Is-Router-To-Network", "Complete BVLC PDU": []byte{0x81, 11, 0, 7, 1, 0x80, 0}},
-		map[string]any{"BVLC Function": 11, "NPDU Control": 128, "Network Message Type": 0, "Network Message": "Who-Is-Router-To-Network"}},
+		map[string]any{"BVLC Type": 129, "BVLC Function": 11, "NPDU Control": 128, "Network Message Type": 0, "Network Message": "Who-Is-Router-To-Network"}},
 }
 
 func bacnetBoundaryWhoIs(npdu []byte, route map[string]any) bacnetBoundaryProjection {
 	wire := bacnetTestPacket(11, append(bytes.Clone(npdu), 0x10, 8))
-	session := map[string]any{"BVLC Function": 11, "NPDU Control": npdu[1], "APDU": []byte{0x10, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": 8, "Service": "Who-Is"}
+	session := map[string]any{"BVLC Type": 129, "BVLC Function": 11, "NPDU Control": npdu[1], "APDU": []byte{0x10, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": 8, "Service": "Who-Is"}
 	for k, v := range route {
 		session[k] = v
 	}
@@ -125,6 +125,11 @@ func bacnetBoundaryInput(t *testing.T, c mmsISOCase) ([]byte, bacnetBoundaryAnsw
 	require.Len(t, a.Events, a.Packets)
 	for i := range a.Events {
 		a.Events[i].apduAt = 6
+		// The frozen answers predate Session "BVLC Type"; every admitted
+		// envelope now reports it, as its Fields already did.
+		if w := &a.Events[i]; w.Session != nil && w.Profile == "bacnet-ip-envelope" {
+			w.Session["BVLC Type"] = json.Number("129")
+		}
 	}
 	if routed, ok := bacnetBoundaryRouted[c.ID]; ok {
 		w := &a.Events[0]

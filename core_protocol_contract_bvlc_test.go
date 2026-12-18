@@ -81,6 +81,7 @@ func contractBVLCEvents(t *testing.T) map[string]*shark.Event {
 		require.Equal(t, "decoded", e.Status, "%s: %s", d.frame, e.Error)
 		require.Equal(t, mustHex(t, d.hex), contractAt[[]byte](t, e.Fields, "Complete BVLC PDU"), d.frame)
 		require.Equal(t, uint16(len(d.hex)/2), contractAt[uint16](t, e.Fields, "BVLC Length"), d.frame)
+		require.Equal(t, uint8(0x81), contractAt[uint8](t, e.Session, "BVLC Type"), d.frame)
 		events[d.frame] = e
 		i++
 		return nil
