@@ -414,7 +414,7 @@ func (a *binParser) correlateBACnetRead(e *ProtocolEvent, w []byte, m *bacnetRea
 	// Invalid/unknown envelopes still follow the conservative refusal path.
 	unconfirmed := false
 	if inputErr != nil && m == nil {
-		if envelope, ok := inspectBACnetIP(w); ok && envelope.apduType == 1 {
+		if envelope, ok := inspectBACnetIP(w); ok && envelope.npduControl&0xf8 == 0 && envelope.apduType == 1 {
 			unconfirmed = true
 		}
 		if e.nativeBACnetRoutedRead && len(w) >= 6 && w[0] == 0x81 && (w[1] == 10 || w[1] == 11) && int(binary.BigEndian.Uint16(w[2:4])) == len(w) {
