@@ -643,9 +643,58 @@ func (f *binFlow) httpEvidence(dir int, e *ProtocolEvent) {
 			e.Completeness = "transaction"
 		}
 	}
+	headers, _ := h.headerFields["Headers"].(map[string]any)
+	if auth := httpNTLMAuthentication(headers, h.response); auth != nil {
+		if e.Session == nil {
+			e.Session = make(map[string]any)
+		}
+		e.Session["Authentication"] = auth
+	}
 	// The framer has already admitted these headers. Keep their literal values
 	// independently of connection context and the optional deferred rule tree.
 	e.nativeHTTPMessage = &httpMessageEvidence{fields: cloneSession(h.headerFields), header: h.header, response: h.response, chunked: h.chunked, complete: !h.omitted, digest: sha256.Sum256(e.Raw)}
+}
+
+func httpNTLMAuthentication(headers map[string]any, response bool) map[string]any {
+	keys := [2]string{"Authorization", "Proxy-Authorization"}
+	if response {
+		keys = [2]string{"Www-Authenticate", "Proxy-Authenticate"}
+	}
+	for _, key := range keys {
+		values, _ := headers[key].([]string)
+		for _, value := range values {
+			if auth := httpNTLMValue(value, response); auth != nil {
+				return auth
+			}
+		}
+	}
+	return nil
+}
+
+func httpNTLMValue(value string, response bool) map[string]any {
+	for value != "" {
+		challenge, rest, more := strings.Cut(value, ",")
+		// A comma inside a quoted auth-param is not a challenge boundary.
+		if !response && more || strings.Contains(challenge, `"`) {
+			return nil
+		}
+		value = rest
+		scheme, encoded, ok := strings.Cut(strings.TrimSpace(challenge), " ")
+		if !ok || !strings.EqualFold(scheme, "NTLM") && !strings.EqualFold(scheme, "Negotiate") {
+			continue
+		}
+		encoded = strings.TrimSpace(encoded)
+		if len(encoded) > base64.StdEncoding.EncodedLen(65535) {
+			continue
+		}
+		token, err := base64.StdEncoding.DecodeString(encoded)
+		if err == nil {
+			if auth := ntlmAuthentication(token); auth != nil {
+				return auth
+			}
+		}
+	}
+	return nil
 }
 
 func websocketRequestIssue(request *http.Request) string {
