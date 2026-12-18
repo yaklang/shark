@@ -35,7 +35,7 @@ func TestCommunityIDBaseline(t *testing.T) {
 		{layers.IPProtocol(46), v4a, v4b, 0, 0, "1:ikv3kmf89luf73WPz1jOs49S768="},
 		{layers.IPProtocol(46), v4b, v4a, 0, 0, "1:ikv3kmf89luf73WPz1jOs49S768="},
 	} {
-		require.Equal(t, c.want, communityID(c.proto, c.src, c.dst, c.sport, c.dport), "%v %v -> %v", c.proto, c.src, c.dst)
+		require.Equal(t, c.want, CommunityID(c.proto, c.src, c.dst, c.sport, c.dport), "%v %v -> %v", c.proto, c.src, c.dst)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestFlowRecordsAcrossTransports(t *testing.T) {
 	require.Equal(t, [2]uint8{0x1b, 0x1b}, tcp.TCPFlags) // FIN|SYN|PSH|ACK
 	require.Equal(t, w.now.Add(-9*time.Second).UnixNano(), tcp.FirstSeenNs)
 	require.Equal(t, w.now.Add(-3*time.Second).UnixNano(), tcp.LastSeenNs)
-	require.Equal(t, communityID(layers.IPProtocolTCP, netip.MustParseAddr(s), netip.MustParseAddr(c), 80, 40000), tcp.CommunityID)
+	require.Equal(t, CommunityID(layers.IPProtocolTCP, netip.MustParseAddr(s), netip.MustParseAddr(c), 80, 40000), tcp.CommunityID)
 
 	udp, icmp := (*records)[1], (*records)[2]
 	require.Equal(t, "udp", udp.Transport)
@@ -135,13 +135,13 @@ func TestFlowRecordsAcrossTransports(t *testing.T) {
 	require.Equal(t, "ctx-canceled", udp.CloseReason)
 	require.Equal(t, [2]uint64{1, 0}, udp.Packets)
 	require.Equal(t, [2]uint64{uint64(28 + len(query)), 0}, udp.Bytes)
-	require.Equal(t, communityID(layers.IPProtocolUDP, netip.MustParseAddr(c), netip.MustParseAddr(s), 53000, 53), udp.CommunityID)
+	require.Equal(t, CommunityID(layers.IPProtocolUDP, netip.MustParseAddr(c), netip.MustParseAddr(s), 53000, 53), udp.CommunityID)
 
 	require.Equal(t, "icmp", icmp.Transport)
 	require.Equal(t, [4]any{c, s, uint16(8), uint16(0)}, [4]any{icmp.SrcIP, icmp.DstIP, icmp.SrcPort, icmp.DstPort})
 	require.Equal(t, [2]uint64{1, 1}, icmp.Packets)
 	require.Equal(t, [2]uint64{32, 32}, icmp.Bytes)
-	require.Equal(t, communityID(layers.IPProtocolICMPv4, netip.MustParseAddr(s), netip.MustParseAddr(c), 0, 0), icmp.CommunityID)
+	require.Equal(t, CommunityID(layers.IPProtocolICMPv4, netip.MustParseAddr(s), netip.MustParseAddr(c), 0, 0), icmp.CommunityID)
 }
 
 func TestFlowRecordsDatagramLimits(t *testing.T) {
