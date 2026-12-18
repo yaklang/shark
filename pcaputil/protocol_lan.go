@@ -5,14 +5,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strconv"
 )
 
-// DHCP leases are observations, not proof of address ownership. Broadcast
-// discovery can receive several offers; active observations age locally while charged identity history survives until Close.
-func decodeDHCP4(w []byte, limit int) (map[string]any, error) {
-	if len(w) < 240 || binary.BigEndian.Uint32(w[236:240]) != dhcpCookie || w[0] < 1 || w[0] > 2 || w[2] == 0 || w[2] > 16 {
-		return nil, fmt.Errorf("DHCP header")
-	}
+// Join fragments in RFC 3396 order before interpreting client options.
+func dhcp4Options(w []byte, limit int) (map[byte][]byte, int, byte, error) {
 	opts := map[byte][]byte{}
 	count := 0
 	parse := func(b []byte) error {
@@ -40,24 +37,37 @@ func decodeDHCP4(w []byte, limit int) (map[string]any, error) {
 		return fmt.Errorf("DHCP options missing END")
 	}
 	if err := parse(w[240:]); err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	overload := byte(0)
 	if b := opts[52]; len(b) > 0 {
 		if len(b) != 1 || b[0] > 3 || b[0] == 0 {
-			return nil, fmt.Errorf("DHCP overload")
+			return nil, 0, 0, fmt.Errorf("DHCP overload")
 		}
 		overload = b[0]
 	}
 	if overload&1 != 0 {
 		if err := parse(w[108:236]); err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
 	}
 	if overload&2 != 0 {
 		if err := parse(w[44:108]); err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
+	}
+	return opts, count, overload, nil
+}
+
+// DHCP leases are observations, not proof of address ownership. Broadcast
+// discovery can receive several offers; active observations age locally while charged identity history survives until Close.
+func decodeDHCP4(w []byte, limit int) (map[string]any, error) {
+	if len(w) < 240 || binary.BigEndian.Uint32(w[236:240]) != dhcpCookie || w[0] < 1 || w[0] > 2 || w[2] == 0 || w[2] > 16 {
+		return nil, fmt.Errorf("DHCP header")
+	}
+	opts, count, overload, err := dhcp4Options(w, limit)
+	if err != nil {
+		return nil, err
 	}
 	if len(opts[53]) != 1 {
 		return nil, fmt.Errorf("DHCP message type")
@@ -110,13 +120,77 @@ func decodeDHCP4(w []byte, limit int) (map[string]any, error) {
 	for _, opt := range []struct {
 		code byte
 		name string
-	}{{12, "Hostname"}, {15, "Domain"}, {60, "Vendor Class"}, {61, "Client Identifier"}} {
+	}{{15, "Domain"}, {61, "Client Identifier"}} {
 		if b, ok := opts[opt.code]; ok {
 			out[opt.name] = bytes.Clone(b)
 		}
 	}
+	dhcp4ClientFields(out, opts, limit)
 	out["Option Count"] = count
 	return out, nil
+}
+
+func dhcp4ClientFields(out map[string]any, opts map[byte][]byte, limit int) {
+	if b, ok := opts[12]; ok {
+		out["Hostname"] = b
+	}
+	if b, ok := opts[60]; ok {
+		out["Vendor Class"] = b
+	}
+	if b := opts[55]; len(b) > 0 && len(b) <= limit {
+		// []byte marshals as base64. Keep the ordered numeric list in JSON too.
+		list := make([]uint16, len(b))
+		text := make([]byte, 0, len(b)*4)
+		for i, code := range b {
+			list[i] = uint16(code)
+			if i != 0 {
+				text = append(text, ',')
+			}
+			text = strconv.AppendUint(text, uint64(code), 10)
+		}
+		out["Parameter Request List"], out["Parameter Request List String"] = list, string(text)
+	}
+	dhcpClientFQDN(out, opts[81], false)
+}
+
+// RFC 4702 and RFC 4704 permit partial names without a final root label.
+// Invalid optional names must not invalidate the surrounding DHCP message.
+func dhcpClientFQDN(out map[string]any, b []byte, v6 bool) {
+	header := 3 // Flags and two RCODEs in DHCPv4.
+	if v6 {
+		header = 1
+	}
+	if len(b) < header {
+		return
+	}
+	out["Client FQDN Flags"] = b[0]
+	name := b[header:]
+	if len(name) == 0 || len(name) > 255 {
+		return
+	}
+	if !v6 && b[0]&4 == 0 {
+		for _, c := range name {
+			if c < 0x21 || c > 0x7e {
+				return
+			}
+		}
+		out["Client FQDN"] = string(name)
+		return
+	}
+	for at := 0; at < len(name); {
+		n := int(name[at])
+		at += 1 + n
+		if n > 63 || at > len(name) || n == 0 && at != len(name) {
+			return
+		}
+	}
+	if value := dnsDisplayName(name); value != "" {
+		// Like dhcpv6.client_domain, distinguish absolute from partial names.
+		if v6 && name[len(name)-1] == 0 {
+			value += "."
+		}
+		out["Client FQDN"] = value
+	}
 }
 
 func (a *binParser) dhcpObservation(e *ProtocolEvent) {
