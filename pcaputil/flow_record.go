@@ -487,6 +487,13 @@ func portEquivalents(proto layers.IPProtocol, sport, dport uint16) (uint16, uint
 	return sport, dport, true
 }
 
+// CommunityID returns the Community ID v1 hash (seed 0) of a flow. Direction
+// does not matter. For ICMP and ICMPv6 pass the type as sport and the code as
+// dport.
+func CommunityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) string {
+	return communityID(proto, src, dst, sport, dport)
+}
+
 // communityID computes Community ID v1 with seed 0. For ICMP the ports are
 // type and code, mapped as in portEquivalents.
 func communityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) string {
