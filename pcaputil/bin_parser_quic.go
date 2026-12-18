@@ -209,6 +209,9 @@ func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) 
 		// repeat earlier TLS observations. CID text alone is not a match.
 		if q.tls != nil && info["Authentication Verified"] == true {
 			q.tls.resumption.project(info)
+			if q.tls.sni != "" {
+				info["SNI"] = q.tls.sni
+			}
 		}
 	}()
 	if values, _ := quicHeaderTokenFacts(h, raw); values != nil {
@@ -231,6 +234,9 @@ func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) 
 		info["Supported Versions"] = h.versions
 		info["Connection State"] = "version-negotiation-observed"
 		info["Authentication Verified"] = false
+		if q.abandonedBy(dir, h) {
+			info["Attempt Abandoned"] = true
+		}
 		return info, nil
 	}
 	if h.retry {
