@@ -333,6 +333,17 @@ func TestCoreContractPostgreSQL(t *testing.T) {
 	require.Equal(t, []byte("SELECT n, txt, $1::integer AS parameter FROM m2 ORDER BY n"), contractAt[[]byte](t, parse.Fields, "Message", "Query Bytes"))
 	require.Equal(t, "_pg3_0", contractAt[string](t, parse.Session, "Statement"))
 
+	// Authentication answers select their own layouts; queries follow.
+	auth := contractEvents(t, contractNDPI+"ndpi-postgresql.pcap", "postgresql")
+	contractFind(t, auth, func(e *shark.Event) bool { return e.Entry == "PostgreSQLPasswordFields" })
+	contractFind(t, auth, func(e *shark.Event) bool { return e.Entry == "PostgreSQLSASLInitialFields" })
+	contractFind(t, auth, func(e *shark.Event) bool { return e.Entry == "PostgreSQLSASLSCRAMResponseFields" })
+	after := contractFind(t, auth, func(e *shark.Event) bool { return e.Session["Message Name"] == "Parse" })
+	require.Equal(t, []byte("select * from mailboxes"), contractAt[[]byte](t, after.Fields, "Message", "Query Bytes"))
+	for _, e := range auth {
+		require.NotEqual(t, "malformed", e.Status, "%s: %s", e.Summary, e.Error)
+	}
+
 	failure := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Message Name"] == "ErrorResponse" })
 	fields := contractAt[[]any](t, failure.Fields, "Message", "Message Fields")
 	require.Equal(t, uint8('S'), contractAt[uint8](t, fields[0], "Field Code"))
