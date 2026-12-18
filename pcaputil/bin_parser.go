@@ -798,6 +798,7 @@ type binSpec struct {
 	plan        *binparser.StructuredPlan
 }
 type binParser struct {
+	stp                                                                        stpCache
 	tlsCerts                                                                   tlsCertificateCache
 	view                                                                       bool
 	flowRecords                                                                *flowRecorder
