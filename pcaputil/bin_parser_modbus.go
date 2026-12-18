@@ -222,6 +222,7 @@ func (s *binModbus) consume(dir int, raw []byte) (map[string]any, error) {
 		}
 		return out, nil
 	}
+	projectModbusData(out, base, raw[8:], response)
 	if response {
 		out["Role"] = "response"
 		if matched {
@@ -290,4 +291,34 @@ func validateModbusPDU(pdu []byte, response bool) error {
 		return fmt.Errorf("modbus: invalid coil value")
 	}
 	return nil
+}
+
+// projectModbusData exposes the validated data fields of a non-exception PDU.
+// Reads answer with a byte count and data, writes echo address and value or
+// quantity. Register contents are listed; coil bitmaps stay in Function Data.
+func projectModbusData(out map[string]any, fc byte, body []byte, response bool) {
+	if response && fc <= 4 {
+		out["Byte Count"] = int(body[0])
+		if fc >= 3 {
+			out["Register Values"] = modbusRegisters(body[1:])
+		}
+		return
+	}
+	out["Address"] = int(binary.BigEndian.Uint16(body))
+	if fc == 5 || fc == 6 {
+		out["Value"] = int(binary.BigEndian.Uint16(body[2:]))
+		return
+	}
+	out["Quantity"] = int(binary.BigEndian.Uint16(body[2:]))
+	if fc == 16 && !response {
+		out["Register Values"] = modbusRegisters(body[5:])
+	}
+}
+
+func modbusRegisters(b []byte) []int {
+	values := make([]int, len(b)/2)
+	for i := range values {
+		values[i] = int(binary.BigEndian.Uint16(b[2*i:]))
+	}
+	return values
 }
