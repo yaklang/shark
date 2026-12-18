@@ -71,6 +71,10 @@ type TrafficFlow struct {
 	IsIpv6                 bool
 	IsEthernetLinkLayer    bool
 	IsIpv4                 bool
+	// These fit the padding after the bools. With its 8-byte malloc header a
+	// flow fills the 768-byte size class; any growth costs 128 bytes per flow.
+	recordPending bool   // a FIN record waits in pool.lingering
+	vlan          uint16 // outermost 802.1Q ID
 }
 
 // HTTP pairing state exists only for flows recognized by WithHTTPFlow.
@@ -331,6 +335,7 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 	if !t.closeNotified.CompareAndSwap(false, true) {
 		return
 	}
+	t.pool.liveFlows().Add(-1)
 	if reason == TrafficFlowCloseReason_RESOURCE_LIMIT {
 		// A refused future segment need not have entered the pending queue.
 		// Publish the loss before protocol and user close observers run.
@@ -349,7 +354,7 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 	}
 	t.flushFrame()
 	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil {
-		conf.flowRecords.emit(t.tcpRecord(reason))
+		t.closeRecord(conf.flowRecords, reason)
 	}
 	if t.onCloseHandler != nil {
 		t.onCloseHandler(reason, t)
@@ -360,6 +365,9 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 // be used afterwards.
 func (t *TrafficFlow) Release() {
 	t.discardOpening()
+	if t.closeNotified.CompareAndSwap(false, true) {
+		t.pool.liveFlows().Add(-1)
+	}
 	if t.binState != nil {
 		t.binState.close(TrafficFlowCloseReason_CTX_CANCEL)
 		t.binState = nil
