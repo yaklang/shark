@@ -51,6 +51,7 @@ type captureEvidence struct {
 	tcpMissingTail       uint32 // validated captured TCP payload suffix; no invented bytes
 	tcpACK               uint32 // ACK on this byte contributor, never a later packet's ACK
 	tcpACKKnown          bool
+	vlan                 uint16 // outermost 802.1Q ID of the captured packet
 	Ref                  PacketReference
 	refs                 []PacketReference
 	// Applies to the current IP packet, not an outer tunnel carrier.
@@ -88,6 +89,7 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 	// encapsulation boundary, preserving direction for PPTP call IDs.
 	var network gopacket.NetworkLayer
 	var ethernet *layers.Ethernet
+	tagged := false
 	outer := func(directional bool) string {
 		if network == nil {
 			return ""
@@ -150,6 +152,9 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 				e.Ref.Domain.Encapsulation += fmt.Sprintf("/aggregation:%d", v.interfaceID)
 			}
 		case *layers.Dot1Q:
+			if network == nil && !tagged {
+				e.vlan, tagged = v.VLANIdentifier, true
+			}
 			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vlan:%d", v.VLANIdentifier)
 		case *layers.VXLAN:
 			if len(v.LayerContents()) >= 7 {
