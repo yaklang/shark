@@ -69,7 +69,7 @@ func TestReplayPcapRejectsBACnetPortAndNearSignatureFrames(t *testing.T) {
 	badNPDU[4] = 0x02
 	missingAPDU := bacnetTestPacket(0x0b, []byte{0x01, 0x00})
 	truncatedConfirmed := bacnetTestPacket(0x0a, []byte{0x01, 0x04, 0x00, 0x05, 0x01})
-	truncatedDestination := bacnetTestPacket(0x0b, []byte{0x01, 0x80, 0x00})
+	truncatedDestination := bacnetTestPacket(0x0b, []byte{0x01, 0x20, 0x00})
 	randomOnBACnetPort := []byte("not BACnet even though UDP uses 47808")
 
 	nearMatches := [][]byte{badType, badFunction, badLength, badNPDU, missingAPDU, truncatedConfirmed, truncatedDestination, randomOnBACnetPort}
@@ -124,7 +124,21 @@ func TestBACnetNPDUCaptureBoundary(t *testing.T) {
 			require.Zero(t, e.TransactionID)
 		})
 	}
-	for name, npdu := range map[string][]byte{"source-address-trap": {1, 8, 0, 5, 1, 12, 16, 8}, "reserved4": {1, 16, 16, 8}, "reserved6": {1, 64, 16, 8}} {
+	// SNET 5, SLEN 1, SADR 0x0c, then Who-Is. Read with a fixed two-byte NPDU,
+	// "00 05 01 0c" would pass for a ReadProperty request: the source address
+	// must be consumed as routing, never offered as service data.
+	t.Run("source-address-not-apdu", func(t *testing.T) {
+		e := bacnetReplayOne(t, bacnetTestPacket(0x0b, []byte{1, 8, 0, 5, 1, 12, 16, 8}))
+		require.Equal(t, "decoded", e.Status, e.Error)
+		require.Equal(t, "Who-Is", e.Session["Service"])
+		require.Equal(t, uint16(5), e.Session["Source Network"])
+		require.Equal(t, "0c", e.Session["Source MAC"])
+		require.Equal(t, []byte{16, 8}, e.Session["APDU"])
+		require.Equal(t, []byte{16, 8}, e.Fields["APDU"])
+		require.NotContains(t, e.Session, "Destination Network")
+		require.NotContains(t, e.Session, "Hop Count")
+	})
+	for name, npdu := range map[string][]byte{"reserved4": {1, 16, 16, 8}, "reserved6": {1, 64, 16, 8}} {
 		t.Run(name, func(t *testing.T) {
 			wire := bacnetTestPacket(0x0b, npdu)
 			var all []*ProtocolEvent

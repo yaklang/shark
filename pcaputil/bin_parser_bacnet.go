@@ -15,14 +15,29 @@ type bacnetIPEnvelope struct {
 	apduType     uint8
 	service      uint8
 	serviceName  string
+
+	// Routing observations, present when NPDU control bits 5 (destination)
+	// and 3 (source) are set. MACs alias the inspected wire.
+	dnet, snet uint16
+	dadr, sadr []byte
+	hopCount   uint8
+
+	// Network-layer message (NPDU control bit 7) in place of an APDU.
+	messageType uint8
+	nsdu        []byte
+	networks    []uint16
 }
+
+// Longest data-link MAC a BACnet network carries: LonTalk's 7 bytes, before
+// Ethernet/BACnet-IP/SC at 6, IPv6 VMAC at 3 and MS/TP or ARCNET at 1.
+const bacnetMaxMACLength = 7
 
 // inspectBACnetIP recognizes the supported BACnet/IP original-unicast and
 // original-broadcast envelope. The UDP port narrows candidates, but these
 // complete BVLC, NPDU, and APDU checks decide whether the datagram is admitted.
 func inspectBACnetIP(wire []byte) (bacnetIPEnvelope, bool) {
 	var out bacnetIPEnvelope
-	if len(wire) < 8 || wire[0] != 0x81 {
+	if len(wire) < 7 || wire[0] != 0x81 {
 		return out, false
 	}
 
@@ -39,18 +54,21 @@ func inspectBACnetIP(wire []byte) (bacnetIPEnvelope, bool) {
 	}
 
 	control := wire[5]
-	// This profile uses the rule's fixed two-byte NPDU header. Routed packets
-	// and network-layer messages need a different NPDU layout and stay outside
-	// this recognition slice rather than being mislabeled as APDU bytes.
-	// Bits7/5/3 change the NPDU layout (network/destination/source).
-	// Reserved bits6/4 must be zero. Bits1/0 are legal network priority;
-	// bit2 reports expecting-reply and does not extend this header.
-	if control&0xf8 != 0 {
+	// Bits 7/5/3 select a network message and the destination and source
+	// routing addresses; the APDU or NSDU starts after them, never at a
+	// fixed offset, so routing bytes cannot be read as service data.
+	// Reserved bits 6/4 must be zero. Bits 1/0 are network priority and
+	// bit 2 is expecting-reply; neither extends the header.
+	if control&0x50 != 0 {
 		return out, false
 	}
-	at := 6
-	if at >= len(wire) {
+	out.bvlcFunction, out.npduControl = function, control
+	at, ok := out.readRoutes(wire)
+	if !ok || at >= len(wire) {
 		return out, false
+	}
+	if control&0x80 != 0 {
+		return out, out.readNetworkMessage(wire[at:])
 	}
 
 	apdu := wire[at:]
@@ -96,13 +114,7 @@ func inspectBACnetIP(wire []byte) (bacnetIPEnvelope, bool) {
 		return out, false
 	}
 
-	out = bacnetIPEnvelope{
-		bvlcFunction: function,
-		npduControl:  control,
-		apduOffset:   at,
-		apduType:     pduType,
-		service:      apdu[serviceOffset],
-	}
+	out.apduOffset, out.apduType, out.service = at, pduType, apdu[serviceOffset]
 	out.serviceName = bacnetIPServiceName(pduType, out.service)
 	return out, true
 }
@@ -146,18 +158,27 @@ func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
 	e.Completeness = "message"
 	e.Summary = "BACnet/IP"
 	e.Status = "deferred"
+	network := envelope.npduControl&0x80 != 0
 	e.Session = map[string]any{
-		"BVLC Function":  envelope.bvlcFunction,
-		"NPDU Control":   envelope.npduControl,
-		"APDU Type":      bacnetPDUTypeName(envelope.apduType),
-		"Service Choice": envelope.service,
-		"APDU":           bytes.Clone(wire[envelope.apduOffset:]),
+		"BVLC Function": envelope.bvlcFunction,
+		"NPDU Control":  envelope.npduControl,
+	}
+	if !network {
+		e.Session["APDU Type"] = bacnetPDUTypeName(envelope.apduType)
+		e.Session["Service Choice"] = envelope.service
+		e.Session["APDU"] = bytes.Clone(wire[envelope.apduOffset:])
 	}
 	if envelope.serviceName != "" {
 		e.Session["Service"] = envelope.serviceName
 		e.Summary = fmt.Sprintf("BACnet/IP %s", envelope.serviceName)
 	}
-	projectBACnetDevice(e.Session, envelope, wire[envelope.apduOffset:])
+	projectBACnetNPDU(e.Session, envelope)
+	if name, ok := e.Session["Network Message"].(string); ok {
+		e.Summary = fmt.Sprintf("BACnet/IP %s", name)
+	}
+	if !network {
+		projectBACnetDevice(e.Session, envelope, wire[envelope.apduOffset:])
+	}
 
 	// Accepted observations own query context independently of public projections.
 	e.semanticSession = cloneSession(e.Session)
@@ -171,11 +192,19 @@ func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
 		return true
 	}
 	if fields := protocolFields(result); fields != nil {
-		fields["APDU Type"] = bacnetPDUTypeName(envelope.apduType)
-		fields["Service Choice"] = envelope.service
+		// The rule reads everything after a two-byte NPDU as APDU; routing
+		// bytes and network-layer messages are not, so the envelope decides.
+		if network {
+			delete(fields, "APDU")
+		} else {
+			fields["APDU"] = bytes.Clone(wire[envelope.apduOffset:])
+			fields["APDU Type"] = bacnetPDUTypeName(envelope.apduType)
+			fields["Service Choice"] = envelope.service
+		}
 		if envelope.serviceName != "" {
 			fields["Service"] = envelope.serviceName
 		}
+		projectBACnetNPDU(fields, envelope)
 		fields["Complete BVLC PDU"] = bytes.Clone(wire)
 		// These envelope observations are part of the decoded field contract.
 		// A deferred retry of the YAML rule alone cannot reconstruct them.
