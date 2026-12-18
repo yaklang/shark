@@ -328,7 +328,9 @@ func (a *binParser) finishNativeQUICWire(e *ProtocolEvent, h quicHdr, raw []byte
 	}
 	// Query identity and passive context are private even on a refused
 	// native event; mutable public labels/caches cannot grant success.
-	e.semanticSession = cloneSession(e.Session)
+	if !a.view {
+		e.semanticSession = cloneSession(e.Session)
+	}
 	if e.Protocol == "http3" {
 		e.nativeQUICApplication = 1
 	} else if e.Protocol == "doq" {

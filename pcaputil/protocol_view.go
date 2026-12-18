@@ -2,6 +2,7 @@ package pcaputil
 
 import (
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -69,12 +70,19 @@ func (v ProtocolView) Fields() (map[string]any, error) {
 		decoded, err = stream_parser.DecodeSTPWire(e.Raw, false, 1)
 		fields = cloneSession(decoded)
 	case e.viewTLS != nil:
-		fields = cloneSession(e.Session)
+		// The opaque record has scalar status values only. Leave room for
+		// header fields instead of growing the small status map.
+		fields = make(map[string]any, 12)
+		maps.Copy(fields, e.Session)
 		e.viewTLS.projectHeader(fields, e.Raw)
 		e.viewTLS.resumption.project(fields)
 	case e.nativeDNSObservation && e.semanticFields == nil:
 		// Only the exact single-question fast path leaves this empty.
 		fields, err = DecodeDNSMessage(e.Raw, 1)
+	case e.nativeDNSObservation:
+		// The datagram codec already owns every byte. Association retained
+		// only scalar facts, so the visitor can keep this tree directly.
+		fields = e.semanticFields
 	case e.Structured != nil:
 		fields = cloneSession(protocolFields(e.Structured))
 	default:
