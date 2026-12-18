@@ -32,3 +32,8 @@ device registration, BDT/FDT and BVLC-Result) is pinned in
 captures of [kargs-net/kargs-net.github.io](https://github.com/kargs-net/kargs-net.github.io)
 and `bacnet_error_reject_abort.pcap` of icsnpp-bacnet, with TShark 4.4.2
 answers.
+
+BACnet/IPv6 (Annex U, BVLC type 0x82) is pinned in
+`core_protocol_contract_bvlc6_test.go`. No public capture of real BACnet/IPv6
+traffic was found, so its frames are built from Annex U and checked against
+TShark 4.4.19.
