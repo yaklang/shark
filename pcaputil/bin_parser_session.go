@@ -332,7 +332,7 @@ func (f *binFlow) detectDirection(dir int, wire []byte) {
 		f.hart = f.newHARTIP()
 		return
 	}
-	if probeENIP(w).Verdict == ProbeAccept {
+	if probeENIP(w).Verdict == ProbeAccept || f.port(enipPort) && enipListIdentityRequest(w) {
 		f.protocol = "enip"
 		f.enip = &binENIP{clientDir: dir, maxPending: f.a.budget.MaxCollectionElements, reserveMemory: f.reserveSession}
 		return

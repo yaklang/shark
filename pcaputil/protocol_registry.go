@@ -335,6 +335,9 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 	if explicit == "" && a.decodeBACnetDatagram(e, w) {
 		return true
 	}
+	if explicit == "" && a.decodeENIPDatagram(e, w, src, dst) {
+		return true
+	}
 	if explicit == "dtls" {
 		return a.decodeDTLSDatagram(e, w, true)
 	}
