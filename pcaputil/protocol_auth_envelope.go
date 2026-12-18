@@ -5,9 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"unicode/utf16"
 
 	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
+	"github.com/yaklang/shark/internal/ntlm"
 )
 
 // Authentication envelopes are decoded only at the host protocol's exact token
@@ -67,13 +67,11 @@ func decodeNTLMEnvelope(w []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("ntlm: truncated fixed header")
 	}
 	flags := binary.LittleEndian.Uint32(w[flagsAt : flagsAt+4])
-	if flags&0x02000000 != 0 {
-		header += 8
-	}
-	if len(w) < header {
+	info := map[string]any{"Protocol": "NTLMSSP", "Status": "decoded", "Message Type": typ, "Message Name": name, "Negotiate Flags": flags, "Authentication Verified": false, "MIC Verified": false, "Identity Evidence": "client assertion; no credential verification"}
+	header, ok := ntlm.Version(info, w, flags, header)
+	if !ok {
 		return nil, fmt.Errorf("ntlm: truncated version")
 	}
-	info := map[string]any{"Protocol": "NTLMSSP", "Status": "decoded", "Message Type": typ, "Message Name": name, "Negotiate Flags": flags, "Authentication Verified": false, "MIC Verified": false, "Identity Evidence": "client assertion; no credential verification"}
 	if typ == 2 {
 		info["Server Challenge"] = hex.EncodeToString(w[24:32])
 		info["Identity Evidence"] = "server challenge observed; no credential verification"
@@ -106,31 +104,39 @@ func decodeNTLMEnvelope(w []byte) (map[string]any, error) {
 		if names[i] == "Domain" || names[i] == "User Name" || names[i] == "Workstation" || names[i] == "Target Name" {
 			unicode := flags&1 != 0 && typ != 1
 			if unicode {
-				if n%2 != 0 {
-					return nil, fmt.Errorf("ntlm: odd UTF-16 string length")
+				text, err := ntlm.UTF16(data)
+				if err != nil {
+					return nil, err
 				}
-				units := make([]uint16, n/2)
-				for j := range units {
-					units[j] = binary.LittleEndian.Uint16(data[j*2:])
-				}
-				for j := 0; j < len(units); j++ {
-					if units[j] >= 0xd800 && units[j] <= 0xdbff {
-						if j+1 >= len(units) || units[j+1] < 0xdc00 || units[j+1] > 0xdfff {
-							return nil, fmt.Errorf("ntlm: invalid UTF-16 surrogate")
-						}
-						j++
-					} else if units[j] >= 0xdc00 && units[j] <= 0xdfff {
-						return nil, fmt.Errorf("ntlm: unpaired UTF-16 surrogate")
-					}
-				}
-				info[names[i]] = string(utf16.Decode(units))
+				info[names[i]] = text
 			} else {
 				info[names[i]+" Bytes"] = bytes.Clone(data)
 				info["String Encoding"] = "OEM code page not supplied"
 			}
 		} else {
 			info[names[i]+" Bytes"] = n
+			if names[i] == "Target Info" {
+				ntlm.TargetInfo(info, data)
+			}
 		}
 	}
 	return info, nil
+}
+
+// Return only the NTLMSSP child. The SPNEGO envelope contains the original
+// credentials and a second copy in the decoded field tree.
+func ntlmAuthentication(token []byte) map[string]any {
+	// Skip the GSSAPI field tree for non-NTLM mechanisms. This is only
+	// a rejection filter. The envelope still has to prove token boundaries.
+	if len(token) > 65535 || !bytes.Contains(token, []byte("NTLMSSP\x00")) {
+		return nil
+	}
+	auth := decodeAuthenticationEnvelope(token)
+	if auth["Protocol"] == "SPNEGO" {
+		auth, _ = auth["Mechanism"].(map[string]any)
+	}
+	if auth["Protocol"] != "NTLMSSP" || auth["Message Type"] == uint32(1) {
+		return nil
+	}
+	return auth
 }
