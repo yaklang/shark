@@ -1024,7 +1024,7 @@ func (f *binFlow) consumeSession(dir int, e *ProtocolEvent, result map[string]an
 	case "radius":
 		err = f.consumeRADIUS(dir, e, e.Raw, result)
 	case "dhcp":
-		e.Session, err = f.dhcp.consume(e.Raw)
+		e.Session, err = f.dhcp.consume(e.Raw, f.a.budget.MaxCollectionElements)
 	case "ntp":
 		e.Session, err = f.ntp.consume(e.Raw)
 	case "coap":
