@@ -128361,6 +128361,52 @@
         "testdata/quic-initial/quic-go-handshakes.pcap": "quic-go-handshakes.pcap",
         "testdata/quic-initial/tshark-hellos.json": "tshark-hellos.json"
       }
+    },
+    {
+      "id": "validation-ics-asset-20261218",
+      "kind": "validation",
+      "source_sha": "d24172a5d2c8a4158c18a560ce441560e96edd3e",
+      "file": "validation-ics-asset-20261218.zip",
+      "sha256": "652c97dddf4a1ed93679cd6c1e8880cf3e42f36d248bc309a93f4189867e87b4",
+      "password": "bin-parser",
+      "members": {
+        "LICENSE-icsnpp.txt": {
+          "sha256": "4c66ca6036dae3010138952138e8df3a7d037cf05a9643a108f20f05c794e98d",
+          "bytes": 1516
+        },
+        "bacnet-device-identity.pcap": {
+          "sha256": "24364abce970197bdec39bae596d1dfc22550610305bd30dee18707703c351fc",
+          "bytes": 12536
+        },
+        "enip-list-identity-tcp.pcap": {
+          "sha256": "f141ceda5bc00737bde03d79efb93f1244bbdbf26adbca9922cb84275f700a17",
+          "bytes": 703
+        },
+        "enip-list-identity-udp.pcap": {
+          "sha256": "7f6d53ece39e5bffca697d3b00fdd6ed5f447f71b7363e0f9b341b77b4730de8",
+          "bytes": 239
+        },
+        "ics-asset-captures.go": {
+          "sha256": "019a835b3414f35fe747107aa2dc8b5affdbd474a864366a196627ae15fbb623",
+          "bytes": 4221
+        },
+        "modbus-device-id.pcap": {
+          "sha256": "c3767eec0aa7a9ff2da173b5637fe66af85dfda00c0ff0fce80f2c1e90476a37",
+          "bytes": 698
+        },
+        "validation/expected.json": {
+          "sha256": "ce1b144eed862577997a2b1df5dbd1487546a178c9277c81f990ad2186987cb8",
+          "bytes": 5605
+        }
+      },
+      "aliases": {
+        "testdata/ics-asset/LICENSE-icsnpp.txt": "LICENSE-icsnpp.txt",
+        "testdata/ics-asset/bacnet-device-identity.pcap": "bacnet-device-identity.pcap",
+        "testdata/ics-asset/enip-list-identity-tcp.pcap": "enip-list-identity-tcp.pcap",
+        "testdata/ics-asset/enip-list-identity-udp.pcap": "enip-list-identity-udp.pcap",
+        "testdata/ics-asset/ics-asset-captures.go": "ics-asset-captures.go",
+        "testdata/ics-asset/modbus-device-id.pcap": "modbus-device-id.pcap"
+      }
     }
   ],
   "schema_version": 2,

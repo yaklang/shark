@@ -157,6 +157,7 @@ func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
 		e.Session["Service"] = envelope.serviceName
 		e.Summary = fmt.Sprintf("BACnet/IP %s", envelope.serviceName)
 	}
+	projectBACnetDevice(e.Session, envelope, wire[envelope.apduOffset:])
 
 	// Accepted observations own query context independently of public projections.
 	e.semanticSession = cloneSession(e.Session)
