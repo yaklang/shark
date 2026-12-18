@@ -80,6 +80,12 @@ func (f *binFlow) omitHTTPPayload(dir int, wire []byte, reason string) bool {
 	e.Session["Max Buffered Bytes"] = f.a.config.MaxBufferedBytes
 	e.semanticFields = h.retainedHeaderFields()
 	e.Structured = map[string]any{"fields": cloneSession(e.semanticFields)}
+	if f.a.files != nil {
+		if e.ID == 0 {
+			e.ID = f.a.ids.Add(1)
+		}
+		h.file = f.a.files.omittedHTTP(f.a, e)
+	}
 	f.a.messages.Add(1)
 	f.a.emit(e)
 	return true
@@ -100,9 +106,15 @@ func (h *binHTTPState) consumeOmitted(wire []byte) (used int, done bool, err err
 	for {
 		switch h.skipPhase {
 		case "close":
+			if h.file != nil {
+				h.file.Write(wire)
+			}
 			return used + len(wire), false, nil
 		case "fixed", "data":
 			n := int(min(h.skipRemaining, int64(len(wire))))
+			if h.file != nil {
+				h.file.Write(wire[:n])
+			}
 			h.skipRemaining -= int64(n)
 			used += n
 			wire = wire[n:]

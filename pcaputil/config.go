@@ -72,6 +72,7 @@ type CaptureConfig struct {
 	beforeTransportPacket       []func(gopacket.Packet)
 	onUDPDatagram               []func(UDPDatagramObservation)
 	flowRecords                 *flowRecorder
+	files                       *fileExtractor
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool

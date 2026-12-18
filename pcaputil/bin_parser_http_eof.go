@@ -19,6 +19,7 @@ func (f *binFlow) finishHTTPCloseDelimited(dir int, boundary *tlsHTTPBoundary) b
 		return false
 	}
 	if h.omitted {
+		f.finishHTTPFile(h, "")
 		f.finishHTTP(dir)
 		f.release(d)
 		return true
