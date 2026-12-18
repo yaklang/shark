@@ -352,9 +352,18 @@ func TestCoreContractModbus(t *testing.T) {
 	})
 	require.Equal(t, "Read Holding Registers", contractAt[string](t, response.Session, "In Reply To"))
 
-	exception := contractFind(t, contractEvents(t, "bin-parser/testdata/winlab5013/captures/ics-01-modbus.pcapng", "modbus"), func(e *shark.Event) bool {
-		return e.Session["Exception"] == true
-	})
+	require.Equal(t, 1, contractAt[int](t, request.Session, "Address"))
+	require.Equal(t, 1, contractAt[int](t, request.Session, "Quantity"))
+	require.Equal(t, 2, contractAt[int](t, response.Session, "Byte Count"))
+	require.Equal(t, []int{0}, contractAt[[]int](t, response.Session, "Register Values"))
+
+	lab := contractEvents(t, "bin-parser/testdata/winlab5013/captures/ics-01-modbus.pcapng", "modbus")
+	read := contractFind(t, lab, func(e *shark.Event) bool { return e.Session["Function Code"] == 3 && e.Session["Role"] == "response" })
+	require.Equal(t, []int{0x1234, 7}, contractAt[[]int](t, read.Session, "Register Values"))
+	write := contractFind(t, lab, func(e *shark.Event) bool { return e.Session["Function Code"] == 6 && e.Session["Role"] == "request" })
+	require.Equal(t, 100, contractAt[int](t, write.Session, "Address"))
+	require.Equal(t, 42, contractAt[int](t, write.Session, "Value"))
+	exception := contractFind(t, lab, func(e *shark.Event) bool { return e.Session["Exception"] == true })
 	require.Equal(t, 131, contractAt[int](t, exception.Session, "Function Code"))
 	require.Equal(t, 2, contractAt[int](t, exception.Session, "Exception Code"))
 }
