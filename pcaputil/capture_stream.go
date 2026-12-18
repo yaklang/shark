@@ -200,13 +200,16 @@ func (a *PacketAnalyzer) feed(raw []byte, ci gopacket.CaptureInfo, link layers.L
 		a.number = e.Ref.Number
 	}
 	a.pool.observeCaptureInfo(len(raw), ci)
-	if len(a.conf.onEveryPacket) > 0 || len(a.conf.beforeTransportPacket) > 0 || a.conf.Debug {
+	a.decoder.link = link
+	if len(a.conf.onEveryPacket) > 0 || a.conf.Debug {
+		// EveryPacket may retain the original, including lazily decoded bytes.
 		ci = withEvidence(ci, e)
 		packet := gopacket.NewPacket(raw, captureLinkDecoder(link), gopacket.DecodeOptions{Lazy: true, NoCopy: false, DecodeStreamsAsDatagrams: a.conf.binParser == nil})
 		packet.Metadata().CaptureInfo = ci
 		a.conf.packetHandler(a.conf.Context, packet)
+	} else if len(a.conf.beforeTransportPacket) > 0 {
+		a.decoder.feedPacket(a.conf.Context, raw, withEvidence(ci, e))
 	} else {
-		a.decoder.link = link
 		a.decoder.feedWithEvidence(a.conf.Context, raw, ci, e)
 	}
 	return a.pool.Err()
