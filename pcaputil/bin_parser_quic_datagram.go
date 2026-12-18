@@ -360,7 +360,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 		}
 		if err == nil {
 			abandoned = abandoned || el != nil && f.quic.abandonedBy(dir, h)
-			e.Session, err = f.quic.consume(dir, raw, a.budget.MaxCollectionElements)
+			e.Session, err = f.quic.consumePacket(dir, raw, a.budget.MaxCollectionElements, h, a.view)
 		}
 		if bounded && !rejectedCID && el != nil {
 			if pendingError := f.quic.retainEarly(&e, h, raw, off, a.budget.MaxCollectionElements, err); pendingError != nil {
@@ -397,7 +397,9 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			}
 			e.FlowID = f.id
 		}
-		a.projectNativeQUICSession(&e, f.quic, off)
+		if !a.view || e.Session["Encrypted"] != true {
+			a.projectNativeQUICSession(&e, f.quic, off)
+		}
 		// A failed AEAD or unavailable key does not invalidate the long-header
 		// length (RFC9000 12.2). Never scan ciphertext for a guessed boundary.
 		// Other failures, notably resource refusal, stop processing and retain
