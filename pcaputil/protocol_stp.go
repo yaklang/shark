@@ -1,8 +1,10 @@
 package pcaputil
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"sync"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
@@ -45,6 +47,32 @@ func stpEthernetCarrier(eth *layers.Ethernet) (wire []byte, pvst, selected bool,
 	return p[offset:n], pvst, true, nil
 }
 
+// Bridges periodically repeat identical advertisements. Keep only the last
+// two distinct fixed-layout BPDUs, with no carrier, timing or topology state.
+type stpCache struct {
+	mu     sync.Mutex
+	recent [2]struct {
+		wire   []byte
+		fields map[string]any
+	}
+}
+
+func (c *stpCache) fixed(w []byte) (map[string]any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.recent {
+		if bytes.Equal(entry.wire, w) {
+			return entry.fields, nil
+		}
+	}
+	fields, err := stream_parser.DecodeSTPWire(w, false, 1)
+	if err == nil {
+		c.recent[1] = c.recent[0]
+		c.recent[0].wire, c.recent[0].fields = bytes.Clone(w), fields
+	}
+	return fields, observedWireError(err)
+}
+
 func (a *binParser) observeSTP(p gopacket.Packet, evidence captureEvidence) bool {
 	// Inspect the literal root Ethernet carrier even when a fast decoder
 	// stopped at a VLAN length-form header without adding an LLC layer.
@@ -80,24 +108,25 @@ func (a *binParser) observeSTP(p gopacket.Packet, evidence captureEvidence) bool
 		}
 		// A borrowed view exposes no standalone Session or summary. Preserve
 		// carrier and budget checks, but build the tree only if Fields is read.
-		if err == nil && a.view && a.config.Deferred && !pvst && a.budget.MaxCollectionElements > 0 && stream_parser.IsFixedSTPWire(w) {
+		fixed := err == nil && !pvst && a.budget.MaxCollectionElements > 0 && stream_parser.IsFixedSTPWire(w)
+		if fixed && a.view && a.config.Deferred {
 			e.viewFixedSTP = true
 			a.finishProtocolDatagram(e, w, nil, nil)
 			a.emit(e)
 			return true
 		}
 		var fields map[string]any
-		if err == nil {
+		if fixed {
+			fields, err = a.stp.fixed(w)
+			e.Session = cloneSession(fields)
+			e.semanticFields = fields
+		} else if err == nil {
 			fields, err = stream_parser.DecodeSTPWire(w, pvst, a.budget.MaxCollectionElements)
 			err = observedWireError(err)
-		}
-		if fields != nil {
-			// Both private projections describe the same immutable observation.
-			// Decode still returns independent public fields and session maps.
 			e.Session = fields
 			e.semanticFields = cloneSession(fields)
-			e.semanticSession = e.semanticFields
 		}
+		e.semanticSession = e.semanticFields
 		a.finishProtocolDatagram(e, w, nil, err)
 		if wireLength > 0 && len(e.Raw) == 0 && e.Status == "limited" {
 			e.Length = wireLength
