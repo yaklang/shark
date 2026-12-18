@@ -251,6 +251,8 @@ func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) {
 		require.Equal(t, tlsFrozenInt(t, row["Length"]), size-4)
 		add := map[string]any{}
 		if kind == 1 || kind == 2 {
+			require.NotContains(t, session, "JA3", "fingerprints are projected after freezing, never stored")
+			projectTLSFingerprints(session, byte(kind), data[4:size], 'q')
 			add = tlsFrozenHelloMetadata(t, data[4:size], kind == 1).metadata
 		}
 		metadata = append(metadata, add)
