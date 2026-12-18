@@ -477,10 +477,10 @@ var icmpCounterparts = map[layers.IPProtocol]map[uint16]uint16{
 // portEquivalents maps ICMP type and code to Community ID ports. One-way
 // messages keep their sender order.
 func portEquivalents(proto layers.IPProtocol, sport, dport uint16) (uint16, uint16, bool) {
-	table := icmpCounterparts[proto]
-	if table == nil {
+	if proto != layers.IPProtocolICMPv4 && proto != layers.IPProtocolICMPv6 {
 		return sport, dport, false
 	}
+	table := icmpCounterparts[proto]
 	if peer, ok := table[sport]; ok {
 		return sport, peer, false
 	}
