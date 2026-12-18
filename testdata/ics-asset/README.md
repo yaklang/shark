@@ -21,4 +21,6 @@ S7 SZL answers come from the existing nDPI `ndpi-s7comm.pcap`.
 
 Expected field values in `core_protocol_contract_test.go` are TShark 4.4.19
 answers; the parser under test did not produce them. BACnet messages behind a
-router (NPDU with SNET or DNET) stay outside the default BACnet/IP profile.
+router (NPDU with SNET or DNET) are pinned in `core_protocol_contract_bacnet_test.go`
+on frames copied from `testing/traces/bacnet_services.pcap` of the same
+icsnpp-bacnet repository.
