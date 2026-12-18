@@ -612,7 +612,7 @@ func (t *binTLS) applyHandshakeMessage(dir int, b []byte, authenticated bool, li
 		if err = t.observeResumptionHello(dir, typ, body, h, m, limits...); err != nil {
 			return nil, err
 		}
-		retry, err := t.observeHello(dir, typ, body, limits...)
+		retry, err := t.observeHello(dir, typ, body, h, limits...)
 		if err != nil {
 			return nil, err
 		}
