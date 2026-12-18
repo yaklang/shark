@@ -424,17 +424,33 @@ func (d *tcpWorkers) flushLoop() {
 		for _, w := range d.workers {
 			d.publish(w)
 		}
-		// Expiry during a backlog would mistake scheduling delay for TCP idle
-		// time. Only expire when all accepted packets have completed.
-		if !d.root.options.captureReplay && d.stats.accepted.Load() == d.stats.processed.Load() && time.Since(d.lastSubmit) >= d.root.options.IdleTimeout {
-			for _, w := range d.workers {
-				w.pool.mu.Lock()
-				w.pool.flowCache.expire()
-				w.pool.retireFlows()
-				w.pool.mu.Unlock()
-			}
+		if !d.root.options.captureReplay {
+			d.expire()
 		}
 		d.mu.Unlock()
+	}
+}
+
+// expire retires idle flows and delivers FIN records past their grace period
+// on live capture, as the single pool's expiry ticker does. Called with d.mu
+// held.
+func (d *tcpWorkers) expire() {
+	// Expiry during a backlog would mistake scheduling delay for TCP idle
+	// time. Only expire when all accepted packets have completed.
+	idle := d.stats.accepted.Load() == d.stats.processed.Load() && time.Since(d.lastSubmit) >= d.root.options.IdleTimeout
+	now := time.Now().UnixNano()
+	for _, w := range d.workers {
+		// A worker with queued packets may still hold a flow's final ACK.
+		if w.submitted != w.completed.Load() {
+			continue
+		}
+		w.pool.mu.Lock()
+		if idle {
+			w.pool.flowCache.expire()
+			w.pool.retireFlows()
+		}
+		w.pool.flushRecords(now)
+		w.pool.mu.Unlock()
 	}
 }
 
