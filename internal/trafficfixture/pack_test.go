@@ -95,7 +95,7 @@ func packedTestSource(t *testing.T) (*corpus, *Batch) {
 }
 func TestPackedCorpusPreservesFrozenContracts(t *testing.T) {
 	c, b := packedTestSource(t)
-	if len(c.index.Packs) != 1 || len(c.index.Batches) != 290 {
+	if len(c.index.Packs) != 1 || len(c.index.Batches) != 291 {
 		t.Fatal("physical/logical inventory changed")
 	}
 	p := b.packed
@@ -122,7 +122,7 @@ func TestPackedCorpusPreservesFrozenContracts(t *testing.T) {
 			t.Fatal("old PR-added physical ZIP still present", b.File, e)
 		}
 	}
-	if direct != 37 || packed != 253 || members != 24856 || aliases != 25202 {
+	if direct != 38 || packed != 253 || members != 24863 || aliases != 25208 {
 		t.Fatalf("frozen contract counts %d/%d/%d/%d", direct, packed, members, aliases)
 	}
 	origin, e := SourceArchive("validation-sparkplug-template-device-commands.zip")
