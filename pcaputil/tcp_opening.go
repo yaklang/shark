@@ -94,7 +94,7 @@ func (f *TrafficFlow) observeOpening(ethernet *layers.Ethernet, sender *TrafficC
 			f.opening = &tcpOpening{sequence: tcp.Seq, window: tcp.Window, direction: direction}
 			if ethernet != nil && len(ethernet.SrcMAC) == 6 && len(ethernet.DstMAC) == 6 {
 				f.opening.hardwareKnown = true
-				f.opening.hardwareSrc, f.opening.hardwareDst = ethernet.SrcMAC.String(), ethernet.DstMAC.String()
+				f.opening.hardwareSrc, f.opening.hardwareDst = f.pool.macName(ethernet.SrcMAC), f.pool.macName(ethernet.DstMAC)
 			}
 		}
 		f.opening.observations = append(f.opening.observations, tcpOpeningObservation{captured: ts, ref: ref})
