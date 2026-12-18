@@ -54,8 +54,10 @@ func (out *bacnetIPEnvelope) readBVLL() bool {
 		return n == 2
 	case 0x08:
 		return n == 6
-	case 0x0c: // Secure-BVLL: an opaque security wrapper.
-		return n > 0
+	case 0x0c:
+		// Secure-BVLL: an opaque security wrapper (clause 24.3), at least its
+		// fifteen-byte header up to the timestamp and a sixteen-byte signature.
+		return n >= 31
 	}
 	return false
 }

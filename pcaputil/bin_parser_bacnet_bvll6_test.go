@@ -73,7 +73,7 @@ func TestBACnetBVLL6Accepted(t *testing.T) {
 			require.Equal(t, "bacnet", e.Protocol)
 			require.Equal(t, "decoded", e.Status, e.Error)
 			require.Equal(t, "BACnet/IPv6 "+c.summary, e.Summary)
-			session := map[string]any{"BVLC Function": c.wire[1]}
+			session := map[string]any{"BVLC Type": c.wire[0], "BVLC Function": c.wire[1]}
 			for k, v := range c.want {
 				session[k] = v
 			}
@@ -94,8 +94,8 @@ func TestBACnetBVLL6QueryOwnership(t *testing.T) {
 			e := all[0]
 			require.Equal(t, map[bool]string{false: "decoded", true: "deferred"}[deferred], e.Status)
 			require.Equal(t, "BACnet/IPv6 Who-Is", e.Summary)
-			session := map[string]any{"BVLC Function": uint8(8), "Source Virtual Address": uint32(0x4d2), "Original Source Address": "fd00::7", "Original Source Port": uint16(47809), "NPDU Control": uint8(0), "APDU": []byte{0x10, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is"}
-			want := map[string]any{"BVLC Type": uint8(0x82), "BVLC Length": uint16(len(wire)), "NPDU Version": uint8(1), "Complete BVLC PDU": bytes.Clone(wire)}
+			session := map[string]any{"BVLC Type": uint8(0x82), "BVLC Function": uint8(8), "Source Virtual Address": uint32(0x4d2), "Original Source Address": "fd00::7", "Original Source Port": uint16(47809), "NPDU Control": uint8(0), "APDU": []byte{0x10, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is"}
+			want := map[string]any{"BVLC Length": uint16(len(wire)), "NPDU Version": uint8(1), "Complete BVLC PDU": bytes.Clone(wire)}
 			for k, v := range session {
 				want[k] = v
 			}
