@@ -500,16 +500,21 @@ func (q *binQUIC) authenticatesParsedWire(dir int, wire []byte, h quicHdr) bool 
 	return err == nil
 }
 
+func quicEnvelopeHeader(w []byte) (quicHdr, error) {
+	h, err := quicParseHeader(w, true)
+	if err == nil && h.size != len(w) {
+		err = protocolError(ErrMalformedMessage, "QUIC envelope length mismatch")
+	}
+	return h, err
+}
+
 // quicWireEnvelope preserves the QUIC YAML field shape and scalar types. Binary
 // identifiers/tokens own raw bytes; strings would lose invalid UTF-8 in JSON IPC.
 // It is only selected after native wire authentication, never as a plaintext probe.
 func quicWireEnvelope(w []byte) (map[string]any, error) {
-	h, err := quicParseHeader(w, true)
+	h, err := quicEnvelopeHeader(w)
 	if err != nil {
 		return nil, err
-	}
-	if h.size != len(w) {
-		return nil, protocolError(ErrMalformedMessage, "QUIC envelope length mismatch")
 	}
 	fields := map[string]any{"First Byte": w[0]}
 	off := 1

@@ -37,18 +37,9 @@ func smb2CommandHeader(pdu []byte) map[string]any {
 	cmd := binary.LittleEndian.Uint16(pdu[12:14])
 	flags := binary.LittleEndian.Uint32(pdu[16:20])
 	resp := flags&smb2FlagResp != 0
-	info := map[string]any{
-		"Command": cmd, "Packet Name": smb2CommandName(cmd), "Flags": flags,
-		"Response": resp, "Message ID": binary.LittleEndian.Uint64(pdu[24:32]),
-		"Credit": binary.LittleEndian.Uint16(pdu[14:16]),
-	}
+	info := make(map[string]any, 28)
+	info["Packet Name"], info["Response"] = smb2CommandName(cmd), resp
 	smb2HeaderFields(info, pdu, resp, flags)
-	info["Session ID"] = binary.LittleEndian.Uint64(pdu[40:48])
-	if flags&smb2FlagAsync == 0 {
-		info["Tree ID"] = binary.LittleEndian.Uint32(pdu[36:40])
-	} else {
-		info["Async ID"] = binary.LittleEndian.Uint64(pdu[32:40])
-	}
 	if flags&smb2FlagRelated != 0 {
 		info["Related"] = true
 	}
@@ -195,7 +186,7 @@ func (f *binFlow) consumeSMB2(dir int, e *ProtocolEvent) error {
 	e.Profile, e.Completeness = "smb2-record-body-diagnostic", "headers"
 	e.nativeSessionMessage = true
 	e.semanticSession = cloneSession(info)
-	e.semanticFields = cloneSession(info)
+	e.semanticFields = e.semanticSession
 	// The private complete-envelope and identity-safety gates above prove a
 	// modern carrier even though its body was refused. Retire only legacy
 	// selection eligibility; never commit commands from the refused record.

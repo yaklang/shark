@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"golang.org/x/crypto/chacha20poly1305"
 	"hash"
+	"maps"
 	"strings"
 )
 
@@ -212,19 +213,28 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 		}
 	}
 	e.Session = info
+	opaque := false
 	defer func() {
-		if e.viewTLS == nil {
-			t.resumption.project(info)
-		}
 		if view {
+			if e.viewTLS == nil {
+				t.resumption.project(info)
+			}
 			e.semanticFields = info
 			return
 		}
-		// A refused record still has exact header/authentication observations.
-		// Freeze those separately from editable public maps. sessionError is
-		// checked before this cache by Decode/GetFields, so it grants no
-		// successful decode or application admission to a rejected message.
-		e.semanticFields = cloneSession(info)
+		// An opaque record without carrier context has only scalar fields.
+		// Handshakes and refusals can contain nested mutable observations.
+		if opaque && f.wcfTLS == nil {
+			e.semanticFields = maps.Clone(info)
+		} else {
+			e.semanticFields = cloneSession(info)
+		}
+		// A new Hello replaces this immutable context. Only the public
+		// projection needs an editable copy for each record.
+		if len(t.resumption.context) != 0 {
+			e.semanticFields["Session Establishment"] = t.resumption.context
+			t.resumption.project(info)
+		}
 	}()
 	if typ == 21 && t.tls13SenderNeedsRecordProtection(dir) {
 		info["Content Visibility"] = "cleartext"
@@ -252,6 +262,7 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 			if e.viewTLS != nil {
 				return nil
 			}
+			opaque = true
 			return map[string]any{"fields": info}
 		}
 		info["Content Visibility"] = "encrypted"
