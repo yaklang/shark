@@ -5,10 +5,11 @@ import (
 	"slices"
 )
 
-// projectOfferedALPN lists the ClientHello ALPN offer. Initial protection is
-// public, so the offer is visible without TLS secrets; the selected protocol
-// travels in EncryptedExtensions and stays in "ALPN" only when keys exist.
-// observeHello has already validated the vector and its element budget.
+// projectOfferedALPN lists the ClientHello ALPN offer of TLS over TCP or
+// QUIC. QUIC Initial protection is public, so the offer is visible without TLS
+// secrets; the selected protocol travels in EncryptedExtensions and stays in
+// "ALPN" only when keys exist. observeHello has already validated the vector
+// and its element budget.
 func projectOfferedALPN(info map[string]any, body []byte) {
 	h, err := tlsHello(body, true)
 	if err != nil {
