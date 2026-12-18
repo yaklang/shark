@@ -652,7 +652,13 @@ func (a *binParser) finishProtocolDatagram(e *ProtocolEvent, w []byte, spec *bin
 	}
 	a.messages.Add(1)
 	a.messageBytes.Add(uint64(len(w)))
-	if err == nil && (e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "tftp" || e.nativeQUICWire) {
+	if err == nil && e.nativeQUICWire && a.config.Deferred {
+		// Validate the full envelope now, but avoid boxing each ciphertext byte
+		// and projecting a session that no deferred consumer can observe here.
+		if _, err = quicEnvelopeHeader(w); err == nil && !a.view {
+			e.nativeQUICWireBytes = append([]byte(nil), w...)
+		}
+	} else if err == nil && (e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "tftp" || e.nativeQUICWire) {
 		// Keep the accepted structural wire fields separate from editable event
 		// projections; full/deferred queries share identical owned answers.
 		var decoded map[string]any

@@ -152,96 +152,154 @@ type BinParserEvent = ProtocolEvent
 // Decode parses a complete event on demand. Incomplete/unrecognized samples
 // cannot be decoded as if they were messages. The returned object belongs to
 // the caller; no JSON conversion takes place.
-func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
+func (e *ProtocolEvent) Decode() (map[string]any, error) {
 	if observation, ok := e.NativePPPoEHeaderObservation(); ok {
 		return map[string]any{"fields": observation.Fields}, nil
 	}
-	defer func() {
-		session := e.Session
-		if e.nativeSessionMessage && e.semanticFields != nil {
-			session = e.semanticFields
+	result, err := e.query(eventEnvelope)
+	if err != nil || result == nil {
+		return result, err
+	}
+	return e.withSession(result, eventEnvelope), nil
+}
+
+func (e *ProtocolEvent) withSession(result map[string]any, q eventQuery) map[string]any {
+	session := e.decodeSession()
+	if session == nil {
+		return result
+	}
+	// Legacy Structured maps can be caller-owned. Never add keys to them.
+	if e.Structured != nil {
+		result = maps.Clone(result)
+	}
+	if q != borrowedFields {
+		session = cloneSession(session)
+	}
+	result["session"] = session
+	return result
+}
+
+func (e *ProtocolEvent) decodeSession() map[string]any {
+	session := e.Session
+	if e.nativeSessionMessage && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	if e.semanticSession != nil {
+		session = e.semanticSession
+	}
+	// For these native datagram observations, Session and fields describe
+	// the same complete message. Queries must use the private snapshot,
+	// including after a caller edits or replaces the public Session map.
+	if e.Transport == "udp" && e.Profile == e.Protocol+"-native" && e.semanticFields != nil &&
+		(e.Protocol == "dhcp" || e.Protocol == "dhcpv6" || e.Protocol == "mqtt-sn" || e.Protocol == "bittorrent-dht" || e.Protocol == "bjnp" || e.Protocol == "nmea" || e.Protocol == "rtps" || e.Protocol == "semtech-udp") {
+		session = e.semanticFields
+	}
+	// These selected stateless observations expose the same accepted
+	// message in fields and session. Reuse the private tree so edited or
+	// replaced public Session maps cannot change a later query.
+	ownedObservation := e.Protocol == "opendroneid" && (e.Profile == "opendroneid-v2-basic-location" || e.Profile == openDroneIDSystemProfile || e.Profile == openDroneIDIdentityProfile || e.Profile == openDroneIDAuthProfile) ||
+		e.Protocol == "mavlink" && (e.Profile == "mavlink-common-three-messages" || e.Profile == "mavlink-common-gps-raw-int" || e.Profile == "mavlink-common-attitude")
+	if e.Transport == "udp" && ownedObservation && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// KNX search is a stateless observation: the accepted private fields
+	// are also its session view, without request association state.
+	if e.Protocol == "knx" && e.Transport == "udp" && (e.Profile == "knx-basic-search" || e.Profile == "knx-extended-search") && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// Native HDLC includes its observed association and segmentation in
+	// the private field tree already, on both byte-stream and UDP ingress.
+	if e.Protocol == "dlms" && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// These native observations already retain their complete session
+	// context in the private field tree. Public projections are not authority.
+	ownedContext := e.nativeNetFlowObservation || e.nativeCarrierObservation || e.nativeSNMPObservation || e.nativeTLSObservation || e.nativeDTLSObservation || e.nativeHARTIPObservation || e.nativeENIPObservation || e.nativeFINSObservation || e.Protocol == "slmp" && (e.Profile == slmpTCPProfile || e.Profile == "slmp-binary-self-test") ||
+		e.Transport == "ethernet" && (e.Protocol == "sv" && e.Profile == "iec61850-sv-raw-asdu" || e.Protocol == "ethercat" && e.Profile == "ethercat-datagram-chain")
+	if ownedContext && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// TLS and Redis keep the accepted observation and its passive context
+	// together. Public projections cannot rewrite subsequent queries.
+	if (e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields") && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// SNMP retains the accepted wire and passive association together;
+	// a public edit must not manufacture a matched request in queries.
+	if e.Protocol == "snmp" && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// Native media fields include the final observed association context.
+	// Public edits cannot manufacture a different media/session identity.
+	if e.Protocol == "rtp" && e.Transport == "udp" && e.Profile == "rtp-udp" && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	// C37.118 exposes its complete accepted observation in both views
+	// on TCP and UDP. The public map is caller-owned, not query authority.
+	if e.Protocol == "c37118" && (e.Profile == "c37118-v1-v2-cfg2-data" || e.Profile == "c37118-v2-cfg3-complete-data" || e.Profile == "c37118-v2-cfg3-continuation-data" || e.Profile == "c37118-engineering") && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	if e.nativeDHCPObservation && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	if (e.nativeDNSObservation || e.nativeDNSStreamObservation) && e.semanticSession != nil {
+		session = e.semanticSession
+	}
+	if e.nativeATGObservation && e.semanticFields != nil {
+		session = e.semanticFields
+	}
+	if (e.nativeDLMSOrSLMPObservation || e.nativeSTUNObservation || e.nativeSIPObservation || e.nativeTFTPObservation) && e.semanticSession != nil {
+		session = e.semanticSession
+	}
+	// Native QUIC has distinct wire fields and passive Session context.
+	// Public protocol aliases must not replace the latter with the former.
+	if e.nativeQUICObservation && e.semanticSession != nil {
+		session = e.semanticSession
+	}
+	return session
+}
+
+// All three queries use the same admission and refusal checks. Only Decode
+// needs the metadata and session envelope.
+type eventQuery uint8
+
+const (
+	eventEnvelope eventQuery = iota
+	ownedFields
+	borrowedFields
+)
+
+func (q eventQuery) snapshot(fields map[string]any, metadata any, present bool) map[string]any {
+	if q == borrowedFields {
+		return fields
+	}
+	fields = cloneSession(fields)
+	if q == ownedFields {
+		return fields
+	}
+	out := map[string]any{"fields": fields}
+	if present {
+		out["metadata"] = cloneSessionValue(metadata)
+	}
+	return out
+}
+
+func (q eventQuery) quicFields(fields map[string]any) map[string]any {
+	if q == eventEnvelope {
+		return map[string]any{"fields": fields, "metadata": nil}
+	}
+	return fields
+}
+
+func (e *ProtocolEvent) query(q eventQuery) (map[string]any, error) {
+	if q != eventEnvelope {
+		if e.Fields != nil && !e.ownedRuleEnvelope && !e.ownsNativeFields() && e.Protocol != "stun" && e.Protocol != "turn" && e.Protocol != "tftp" {
+			return e.Fields, nil
 		}
-		if e.semanticSession != nil {
-			session = e.semanticSession
+		if e.nativePPPoEHeader != nil {
+			return q.snapshot(e.nativePPPoEHeader.fields, nil, false), nil
 		}
-		// For these native datagram observations, Session and fields describe
-		// the same complete message. Queries must use the private snapshot,
-		// including after a caller edits or replaces the public Session map.
-		if e.Transport == "udp" && e.Profile == e.Protocol+"-native" && e.semanticFields != nil &&
-			(e.Protocol == "dhcp" || e.Protocol == "dhcpv6" || e.Protocol == "mqtt-sn" || e.Protocol == "bittorrent-dht" || e.Protocol == "bjnp" || e.Protocol == "nmea" || e.Protocol == "rtps" || e.Protocol == "semtech-udp") {
-			session = e.semanticFields
-		}
-		// These selected stateless observations expose the same accepted
-		// message in fields and session. Reuse the private tree so edited or
-		// replaced public Session maps cannot change a later query.
-		ownedObservation := e.Protocol == "opendroneid" && (e.Profile == "opendroneid-v2-basic-location" || e.Profile == openDroneIDSystemProfile || e.Profile == openDroneIDIdentityProfile || e.Profile == openDroneIDAuthProfile) ||
-			e.Protocol == "mavlink" && (e.Profile == "mavlink-common-three-messages" || e.Profile == "mavlink-common-gps-raw-int" || e.Profile == "mavlink-common-attitude")
-		if e.Transport == "udp" && ownedObservation && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// KNX search is a stateless observation: the accepted private fields
-		// are also its session view, without request association state.
-		if e.Protocol == "knx" && e.Transport == "udp" && (e.Profile == "knx-basic-search" || e.Profile == "knx-extended-search") && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// Native HDLC includes its observed association and segmentation in
-		// the private field tree already, on both byte-stream and UDP ingress.
-		if e.Protocol == "dlms" && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// These native observations already retain their complete session
-		// context in the private field tree. Public projections are not authority.
-		ownedContext := e.nativeNetFlowObservation || e.nativeCarrierObservation || e.nativeSNMPObservation || e.nativeTLSObservation || e.nativeDTLSObservation || e.nativeHARTIPObservation || e.nativeENIPObservation || e.nativeFINSObservation || e.Protocol == "slmp" && (e.Profile == slmpTCPProfile || e.Profile == "slmp-binary-self-test") ||
-			e.Transport == "ethernet" && (e.Protocol == "sv" && e.Profile == "iec61850-sv-raw-asdu" || e.Protocol == "ethercat" && e.Profile == "ethercat-datagram-chain")
-		if ownedContext && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// TLS and Redis keep the accepted observation and its passive context
-		// together. Public projections cannot rewrite subsequent queries.
-		if (e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields") && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// SNMP retains the accepted wire and passive association together;
-		// a public edit must not manufacture a matched request in queries.
-		if e.Protocol == "snmp" && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// Native media fields include the final observed association context.
-		// Public edits cannot manufacture a different media/session identity.
-		if e.Protocol == "rtp" && e.Transport == "udp" && e.Profile == "rtp-udp" && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		// C37.118 exposes its complete accepted observation in both views
-		// on TCP and UDP. The public map is caller-owned, not query authority.
-		if e.Protocol == "c37118" && (e.Profile == "c37118-v1-v2-cfg2-data" || e.Profile == "c37118-v2-cfg3-complete-data" || e.Profile == "c37118-v2-cfg3-continuation-data" || e.Profile == "c37118-engineering") && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		if e.nativeDHCPObservation && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		if (e.nativeDNSObservation || e.nativeDNSStreamObservation) && e.semanticSession != nil {
-			session = e.semanticSession
-		}
-		if e.nativeATGObservation && e.semanticFields != nil {
-			session = e.semanticFields
-		}
-		if (e.nativeDLMSOrSLMPObservation || e.nativeSTUNObservation || e.nativeSIPObservation || e.nativeTFTPObservation) && e.semanticSession != nil {
-			session = e.semanticSession
-		}
-		// Native QUIC has distinct wire fields and passive Session context.
-		// Public protocol aliases must not replace the latter with the former.
-		if e.nativeQUICObservation && e.semanticSession != nil {
-			session = e.semanticSession
-		}
-		if err == nil && result != nil && session != nil {
-			owned := make(map[string]any, len(result)+1)
-			for k, v := range result {
-				owned[k] = v
-			}
-			owned["session"] = cloneSession(session)
-			result = owned
-		}
-	}()
+	}
 	// A selected native SSH method refusal must not be retried as a successful
 	// generic packet grammar. Both accepted fields and errors are private facts,
 	// independent of caller edits to Protocol, Session and compatibility caches.
@@ -253,18 +311,14 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 		if e.semanticFields == nil {
 			return nil, protocolError(ErrContextRequired, "native accepted field projection is unavailable")
 		}
-		out := map[string]any{"fields": cloneSession(e.semanticFields)}
-		if e.hasRuleMetadata {
-			out["metadata"] = cloneSessionValue(e.semanticMetadata)
-		}
-		return out, nil
+		return q.snapshot(e.semanticFields, e.semanticMetadata, e.hasRuleMetadata), nil
 	}
 	// Native QUIC identity survives edits to all public labels and caches.
 	// A refused packet cannot become a successful rule decode, and accepted
 	// wire fields keep their legacy metadata envelope and private context.
 	if e.nativeCarrierObservation || e.nativeNetFlowObservation {
 		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+			return q.snapshot(e.semanticFields, nil, false), nil
 		}
 		if e.sessionError != nil {
 			owned := *e.sessionError
@@ -277,7 +331,7 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 			return nil, &v
 		}
 		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+			return q.snapshot(e.semanticFields, nil, false), nil
 		}
 	}
 	if e.nativeQUICObservation {
@@ -287,82 +341,32 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 		}
 		if e.nativeQUICWireBytes != nil {
 			fields, err := quicWireEnvelope(e.nativeQUICWireBytes)
-			return map[string]any{"fields": fields, "metadata": nil}, err
+			return q.quicFields(fields), err
 		}
 		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields), "metadata": nil}, nil
+			return q.snapshot(e.semanticFields, nil, true), nil
 		}
 		if e.nativeQUICWire {
 			fields, err := quicWireEnvelope(e.Raw)
-			return map[string]any{"fields": fields, "metadata": nil}, err
+			return q.quicFields(fields), err
 		}
 	}
-	if e.nativeDNSStreamObservation {
+	// Wire fields and passive context have independent ownership. A typed
+	// semantic refusal cannot become a successful raw grammar decode.
+	if e.nativeDNSStreamObservation || e.nativeSIPObservation || e.nativeRADIUSObservation {
 		if e.sessionError != nil {
 			owned := *e.sessionError
 			return nil, &owned
 		}
 		if e.semanticFields != nil {
-			out := map[string]any{"fields": cloneSession(e.semanticFields)}
-			if e.hasRuleMetadata {
-				out["metadata"] = cloneSessionValue(e.semanticMetadata)
-			}
-			return out, nil
+			return q.snapshot(e.semanticFields, e.semanticMetadata, e.hasRuleMetadata), nil
 		}
 	}
-	// Accepted SIP wire fields and passive context have independent ownership.
-	// A typed semantic refusal cannot become a successful raw grammar decode.
-	if e.nativeSIPObservation {
-		if e.sessionError != nil {
-			owned := *e.sessionError
-			return nil, &owned
-		}
+	// Preserve queryable observations even on contextual refusals, such
+	// as the partial envelope from an encrypted SNMP message.
+	if e.nativeDNSObservation || e.nativeATGObservation || e.nativeTFTPObservation || e.nativeDLMSOrSLMPObservation || e.nativeSTUNObservation || e.nativeSNMPObservation {
 		if e.semanticFields != nil {
-			result := map[string]any{"fields": cloneSession(e.semanticFields)}
-			if e.hasRuleMetadata {
-				result["metadata"] = cloneSessionValue(e.semanticMetadata)
-			}
-			return result, nil
-		}
-	}
-	// Preserve the legacy RADIUS rule envelope and its independently owned
-	// passive Session; UDP uses its complete canonical observation instead.
-	if e.nativeRADIUSObservation {
-		if e.sessionError != nil {
-			owned := *e.sessionError
-			return nil, &owned
-		}
-		if e.semanticFields != nil {
-			out := map[string]any{"fields": cloneSession(e.semanticFields)}
-			if e.hasRuleMetadata {
-				out["metadata"] = cloneSessionValue(e.semanticMetadata)
-			}
-			return out, nil
-		}
-	}
-	if e.nativeDNSObservation || e.nativeATGObservation || e.nativeTFTPObservation || e.nativeDLMSOrSLMPObservation {
-		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
-		}
-		if e.sessionError != nil {
-			owned := *e.sessionError
-			return nil, &owned
-		}
-	}
-	// STUN/TURN wire fields and passive context have separate private snapshots.
-	if e.nativeSTUNObservation {
-		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
-		}
-		if e.sessionError != nil {
-			owned := *e.sessionError
-			return nil, &owned
-		}
-	}
-	// SNMP keeps partial envelope metadata queryable on contextual refusals.
-	if e.nativeSNMPObservation {
-		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+			return q.snapshot(e.semanticFields, nil, false), nil
 		}
 		if e.sessionError != nil {
 			owned := *e.sessionError
@@ -390,14 +394,14 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 			return nil, &owned
 		}
 		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+			return q.snapshot(e.semanticFields, nil, false), nil
 		}
 	}
 	if e.nativeHTTPHeaderObservation {
 		if e.semanticFields == nil {
 			return nil, protocolError(ErrContextRequired, "accepted HTTP response header fields unavailable")
 		}
-		return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+		return q.snapshot(e.semanticFields, nil, false), nil
 	}
 	if e.nativeDiagnosticError != "" {
 		return nil, fmt.Errorf("%s", e.nativeDiagnosticError)
@@ -412,16 +416,16 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 		return nil, &owned
 	}
 	if (e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields") && e.semanticFields != nil {
-		return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+		return q.snapshot(e.semanticFields, nil, false), nil
 	}
 	if (e.Protocol == "tls" || e.Protocol == "redis" || e.Entry == "MySQLPreparedFields") && e.Session != nil {
-		return map[string]any{"fields": cloneSession(e.Session)}, nil
+		return q.snapshot(e.Session, nil, false), nil
 	}
 	// SNMP exposes independently observed envelope metadata even when the
 	// scoped PDU is encrypted or association state was refused. Preserve that
 	// established field-query contract; Status/Error still report the refusal.
 	if e.Protocol == "snmp" && e.semanticFields != nil {
-		return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+		return q.snapshot(e.semanticFields, nil, false), nil
 	}
 	if e.ownsNativeFields() && e.sessionError != nil {
 		owned := *e.sessionError
@@ -431,13 +435,13 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 	// caller may edit a returned tree without changing later field queries.
 	if e.ownsNativeFields() && e.semanticFields != nil {
 		if e.nativeQUICWire {
-			return map[string]any{"fields": cloneSession(e.semanticFields), "metadata": nil}, nil
+			return q.snapshot(e.semanticFields, nil, true), nil
 		}
-		return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+		return q.snapshot(e.semanticFields, nil, false), nil
 	}
 	if e.Protocol == "stun" || e.Protocol == "turn" || e.Protocol == "tftp" {
 		if e.semanticFields != nil {
-			return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
+			return q.snapshot(e.semanticFields, nil, false), nil
 		}
 		if e.sessionError != nil {
 			owned := *e.sessionError
@@ -445,17 +449,28 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 		}
 	}
 	if e.ownedRuleEnvelope {
-		result := map[string]any{"fields": cloneSession(e.semanticFields)}
-		if e.hasRuleMetadata {
-			result["metadata"] = cloneSessionValue(e.semanticMetadata)
-		}
-		return result, nil
+		return q.snapshot(e.semanticFields, e.semanticMetadata, e.hasRuleMetadata), nil
 	}
+	if e.Structured == nil && e.semanticFields != nil {
+		return q.snapshot(e.semanticFields, nil, false), nil
+	}
+	result, err := e.ruleEnvelope()
+	if q == eventEnvelope || err != nil {
+		return result, err
+	}
+	if fields, ok := result["fields"].(map[string]any); ok {
+		return fields, nil
+	}
+	// A legacy bare result is itself the field tree, including its session.
+	if result != nil {
+		result = e.withSession(result, q)
+	}
+	return result, nil
+}
+
+func (e *ProtocolEvent) ruleEnvelope() (map[string]any, error) {
 	if e.Structured != nil {
 		return e.Structured, nil
-	}
-	if e.semanticFields != nil {
-		return map[string]any{"fields": cloneSession(e.semanticFields)}, nil
 	}
 	if e.Status != "deferred" && e.Status != "decoded" && e.Status != "malformed" {
 		return nil, fmt.Errorf("protocol parser: event is %s, not an exact message", e.Status)
@@ -493,14 +508,26 @@ func (e *ProtocolEvent) Decode() (result map[string]any, err error) {
 // GetFields returns the protocol field tree directly, also for deferred events.
 // Decode remains the compatibility API returning the fields/metadata envelope.
 func (e *ProtocolEvent) GetFields() (map[string]any, error) {
-	if e.Fields != nil && !e.ownedRuleEnvelope && !e.ownsNativeFields() && e.Protocol != "stun" && e.Protocol != "turn" && e.Protocol != "tftp" {
-		return e.Fields, nil
-	}
-	result, err := e.Decode()
+	fields, err := e.query(ownedFields)
 	if err != nil {
 		return nil, err
 	}
-	return protocolFields(result), nil
+	return fields, nil
+}
+
+// VisitFields calls visit synchronously with the same fields as GetFields.
+// The entire tree, including nested maps and slices, is read-only and valid
+// only until visit returns. Deferred wire decoding may still allocate.
+// A field error skips visit. Otherwise VisitFields returns the visitor's error.
+func (e *ProtocolEvent) VisitFields(visit func(map[string]any) error) error {
+	if visit == nil {
+		return errors.New("protocol parser: missing field visitor")
+	}
+	fields, err := e.query(borrowedFields)
+	if err != nil {
+		return err
+	}
+	return visit(fields)
 }
 
 // Retain accepted legacy rule fields separately from public projections. Rule
@@ -1048,7 +1075,7 @@ func (a *binParser) emit(e *BinParserEvent) {
 		return
 	}
 	e.setStructured(e.Structured)
-	if e.nativeSessionMessage && (e.Protocol == "smb" || e.Protocol == "smb2") {
+	if e.nativeSessionMessage && e.Protocol == "smb" {
 		// Structured/Fields are public compatibility projections. Keep the
 		// accepted native tree independent before handing either to callers.
 		e.semanticFields = cloneSession(e.semanticFields)
@@ -1976,13 +2003,13 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				if f.protocol == "redis" || f.protocol == "syslog" || e.Entry == "MySQLPreparedFields" || e.Entry == "SSHIdentification" || e.Entry == "SSHPreIdentification" {
 					result = map[string]any{"fields": e.Session}
 				}
-				if f.protocol == "smb2" && e.Session != nil {
-					if a.view {
-						e.semanticFields = e.Session
-					} else {
-						e.semanticFields = cloneSession(e.Session)
+				if f.protocol == "smb2" && e.Session != nil && err == nil {
+					// Only eager delivery publishes a second, editable field tree.
+					fields := e.Session
+					if !a.config.Deferred {
+						fields = cloneSession(fields)
 					}
-					result = map[string]any{"fields": e.semanticFields}
+					result = map[string]any{"fields": fields}
 				}
 				if f.protocol == "snmp" && e.Session != nil {
 					e.semanticFields = cloneSession(e.Session)
@@ -2109,6 +2136,9 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				// decoding and history; retrying a different grammar loses fields
 				// or rejects valid argumentless/multiline messages.
 				e.semanticFields = protocolFields(result)
+				if e.Protocol == "smb2" && !a.view {
+					e.semanticFields = cloneSession(e.semanticFields)
+				}
 				if e.Protocol == "mqtt" && a.config.Deferred && e.Structured == nil && e.plan != nil && f.binding == nil {
 					// The validated plan already owns each field and its raw
 					// bytes. Deferred MQTT publishes only Session, which may

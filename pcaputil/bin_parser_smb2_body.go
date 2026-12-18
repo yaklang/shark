@@ -13,7 +13,8 @@ import (
 // callers have the same meaning; Effective/Request/Connection keys are context
 // and never receive a fabricated wire range.
 func smb2HeaderFields(info map[string]any, pdu []byte, resp bool, flags uint32) {
-	h := map[string]any{"Wire Field Ranges": map[string]any{}}
+	h := make(map[string]any, 16)
+	h["Wire Field Ranges"] = make(map[string]any, 14)
 	field := func(key string, lo, hi int, value any) { smb2Literal(h, key, lo, hi, value) }
 	field("Protocol ID", 0, 4, binary.LittleEndian.Uint32(pdu[:4]))
 	field("Structure Size", 4, 6, binary.LittleEndian.Uint16(pdu[4:6]))
@@ -60,12 +61,12 @@ func smb2OffsetRanges(m map[string]any, base int) {
 	for key, value := range m {
 		if key == "Wire Field Ranges" {
 			if ranges, ok := value.(map[string]any); ok {
-				for name, value := range ranges {
+				for _, value := range ranges {
 					if span, ok := value.([]any); ok && len(span) == 2 {
 						lo, lok := displayUint(span[0])
 						hi, hok := displayUint(span[1])
 						if lok && hok {
-							ranges[name] = []any{lo + uint64(base), hi + uint64(base)}
+							span[0], span[1] = lo+uint64(base), hi+uint64(base)
 						}
 					}
 				}

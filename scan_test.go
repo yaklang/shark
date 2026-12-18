@@ -94,6 +94,13 @@ func TestEnterpriseViews(t *testing.T) {
 			}
 			f, err := e.GetFields()
 			require.NoError(t, err)
+			err = e.VisitFields(func(borrowed map[string]any) error {
+				if !reflect.DeepEqual(f, borrowed) {
+					return fmt.Errorf("file %d event %d %s borrowed field mismatch", i+1, k, e.Protocol)
+				}
+				return nil
+			})
+			require.NoError(t, err)
 			if !reflect.DeepEqual(f, fields[k]) {
 				t.Fatalf("file %d event %d %s field mismatch", i+1, k, e.Protocol)
 			}
