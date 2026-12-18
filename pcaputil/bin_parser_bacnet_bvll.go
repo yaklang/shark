@@ -60,11 +60,16 @@ func (out *bacnetIPEnvelope) readBVLL() bool {
 	return false
 }
 
-// projectBACnetBVLL adds the B/IP observations of the BVLL header: the
-// original source of a Forwarded-NPDU, or the body of a management message.
+// projectBACnetBVLL adds the observations of the BVLL header: the original
+// source of a forwarded message, the virtual addresses of a BACnet/IPv6
+// header, or the body of a management message.
 func projectBACnetBVLL(out map[string]any, envelope bacnetIPEnvelope) {
-	if len(envelope.origin) == 6 {
+	if envelope.origin != nil {
 		out["Original Source Address"], out["Original Source Port"] = bacnetBIPAddress(envelope.origin)
+	}
+	if envelope.bvlcType == 0x82 {
+		projectBACnetBVLL6(out, envelope)
+		return
 	}
 	b := envelope.bvll
 	switch envelope.bvlcFunction {
@@ -74,7 +79,7 @@ func projectBACnetBVLL(out map[string]any, envelope bacnetIPEnvelope) {
 	case 0x01, 0x03:
 		entries := make([]map[string]any, 0, len(b)/10)
 		for ; len(b) > 0; b = b[10:] {
-			address, port := bacnetBIPAddress(b)
+			address, port := bacnetBIPAddress(b[:6])
 			entries = append(entries, map[string]any{"Address": address, "Port": port, "Mask": net.IP(b[6:10]).String()})
 		}
 		out["BDT Entries"] = entries
@@ -83,7 +88,7 @@ func projectBACnetBVLL(out map[string]any, envelope bacnetIPEnvelope) {
 	case 0x07:
 		entries := make([]map[string]any, 0, len(b)/10)
 		for ; len(b) > 0; b = b[10:] {
-			address, port := bacnetBIPAddress(b)
+			address, port := bacnetBIPAddress(b[:6])
 			entries = append(entries, map[string]any{"Address": address, "Port": port, "Time-To-Live": binary.BigEndian.Uint16(b[6:]), "Time Remaining": binary.BigEndian.Uint16(b[8:])})
 		}
 		out["FDT Entries"] = entries
@@ -92,19 +97,34 @@ func projectBACnetBVLL(out map[string]any, envelope bacnetIPEnvelope) {
 	}
 }
 
-// A B/IP address is a four-byte IPv4 address and a two-byte UDP port.
+// A B/IP address is a four-byte IPv4 address and a two-byte UDP port; a
+// B/IPv6 address a sixteen-byte IPv6 address and the port.
 func bacnetBIPAddress(b []byte) (string, uint16) {
-	return net.IP(b[:4]).String(), binary.BigEndian.Uint16(b[4:6])
+	n := len(b) - 2
+	return net.IP(b[:n]).String(), binary.BigEndian.Uint16(b[n:])
 }
 
-// decodeBACnetBVLL accepts a BVLL message without an NPDU. The BACnetIP rule
-// reads an NPDU after every BVLC header, so its fields come from the
-// envelope already projected into the event Session.
-func (a *binParser) decodeBACnetBVLL(e *ProtocolEvent, wire []byte) bool {
-	e.Summary = "BACnet/IP " + bacnetBVLCFunctionNames[wire[1]]
+func (envelope bacnetIPEnvelope) label() string {
+	if envelope.bvlcType == 0x82 {
+		return "BACnet/IPv6"
+	}
+	return "BACnet/IP"
+}
+
+func (envelope bacnetIPEnvelope) functionName() string {
+	if envelope.bvlcType == 0x82 {
+		return bacnetBVLC6FunctionNames[envelope.bvlcFunction]
+	}
+	return bacnetBVLCFunctionNames[envelope.bvlcFunction]
+}
+
+// decodeBACnetEnvelope accepts a message whose fields come from the envelope
+// alone: a BVLL message without an NPDU, since the BACnetIP rule reads an
+// NPDU after every BVLC header, and any BACnet/IPv6 message, whose BVLC
+// type the rule refuses.
+func (a *binParser) decodeBACnetEnvelope(e *ProtocolEvent, wire []byte, fields map[string]any) bool {
 	e.semanticSession = cloneSession(e.Session)
-	fields := cloneSession(e.Session)
-	fields["BVLC Type"], fields["BVLC Length"], fields["Complete BVLC PDU"] = wire[0], uint16(len(wire)), bytes.Clone(wire)
+	fields["BVLC Type"], fields["BVLC Function"], fields["BVLC Length"], fields["Complete BVLC PDU"] = wire[0], wire[1], uint16(len(wire)), bytes.Clone(wire)
 	e.retainRuleEnvelope(map[string]any{"fields": fields, "metadata": nil})
 	a.messages.Add(1)
 	a.messageBytes.Add(uint64(len(wire)))
