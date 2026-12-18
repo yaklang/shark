@@ -39,6 +39,7 @@ type binHTTPState struct {
 	doh, ipp                                                       bool
 	responseComplete                                               bool
 	requestContextMissing                                          bool
+	file                                                           *fileStream // omitted body being hashed
 }
 
 func (h *binHTTPState) config(bodyLimit int) map[string]any {

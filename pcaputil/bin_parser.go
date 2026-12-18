@@ -802,6 +802,7 @@ type binParser struct {
 	tlsCerts                                                                   tlsCertificateCache
 	view                                                                       bool
 	flowRecords                                                                *flowRecorder
+	files                                                                      *fileExtractor
 	l2tp3Mu                                                                    sync.Mutex
 	l2tp3                                                                      *l2tp3Store
 	extendedTunnels                                                            bool
@@ -889,7 +890,10 @@ func (c *CaptureConfig) prepareBinParser() error {
 	if c.binParserConfig != nil && c.binParserConfig.ValidateMMSDescriptions && (!c.binParserConfig.DecodeMMSServiceValues || len(c.binParserConfig.MMSISOPorts) == 0) {
 		return fmt.Errorf("MMS description validation requires explicit service/value ports")
 	}
-	if c.binParserConfig == nil || (c.binParserConfig.OnEvent == nil && c.binParserConfig.OnStats == nil) {
+	if c.files != nil && c.binParserConfig == nil {
+		c.binParserConfig = &BinParserConfig{}
+	}
+	if c.files == nil && (c.binParserConfig == nil || (c.binParserConfig.OnEvent == nil && c.binParserConfig.OnStats == nil)) {
 		if !c.DisableAssembly {
 			// Network validation, tunnel admission and bounded IP reassembly are
 			// required by TCP consumers independently of protocol subscriptions.
@@ -910,6 +914,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 		return fmt.Errorf("protocol parser requires exclusive streaming reassembly; disable capture cache and built-in full-stream HTTP/TLS helpers")
 	}
 	config := *c.binParserConfig
+	if c.files != nil {
+		c.files.prepare(&config)
+	}
 	if c.protocolView {
 		config.Deferred = true
 	}
@@ -982,6 +989,7 @@ func (c *CaptureConfig) prepareBinParser() error {
 		a.canDecodeAs[k] = v
 	}
 	a.flowRecords = c.flowRecords
+	a.files = c.files
 	c.binParser = a
 	c.reassemblyOptions.Stream = true
 	return nil
@@ -1027,6 +1035,9 @@ func (c *CaptureConfig) finishBinParser() error {
 	a.closeMediaAssociations()
 	a.closeRTSPMedia()
 	a.closeFragments()
+	if a.files != nil {
+		a.files.finish(a)
+	}
 	if a.config.OnStats != nil {
 		a.config.OnStats(a.stats())
 	}
@@ -1067,6 +1078,9 @@ func (a *binParser) emit(e *BinParserEvent) {
 		a.observeRTSPMedia(e)
 	}
 	a.flowRecords.noteDatagramProtocol(e)
+	if a.files != nil {
+		a.files.observe(a, e)
+	}
 	if a.config.OnEvent == nil {
 		return
 	}
@@ -1768,6 +1782,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				return
 			}
 			if done {
+				f.finishHTTPFile(h, "")
 				f.finishHTTP(dir)
 				d.ts = ts
 				continue
@@ -2396,6 +2411,7 @@ func (f *binFlow) close(reason TrafficFlowCloseReason) {
 			continue
 		}
 		if h := d.http; h != nil && h.omitted {
+			f.finishHTTPFile(h, string(reason)+": body boundary was not reached")
 			e := f.event(dir, nil, "incomplete", string(reason)+": omitted HTTP body boundary was not reached")
 			e.TransactionID = h.requestID
 			if h.response && len(f.httpIDs) > 0 {
