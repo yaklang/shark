@@ -144,6 +144,9 @@ func (p *TrafficPool) Close() {
 		p.flowCache.ForEach(func(_ string, f *TrafficFlow) {
 			p.finishFlow(f, TrafficFlowCloseReason_CTX_CANCEL)
 		})
+		if p.owner == nil && p.captureConf != nil {
+			p.captureConf.flowRecords.close()
+		}
 	})
 }
 
@@ -210,6 +213,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if !valid {
 		return
 	}
+	size, flags := ipLength(networkLayer, []int{len(tcp.Contents), len(tcp.Payload)}), tcpFlagByte(tcp)
 	var ts time.Time
 	if len(tss) > 0 {
 		ts = tss[0]
@@ -270,7 +274,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if flow.ClientConn.sentBy(srcIP, uint16(tcp.SrcPort)) {
 			sender = flow.ClientConn
 		}
-		confirmed, hold := flow.observeOpening(ethernetLayer, sender, tcp, evidence, ts)
+		confirmed, hold := flow.observeOpening(ethernetLayer, sender, tcp, evidence, ts, size)
 		if hold {
 			if confirmed == nil {
 				return
@@ -296,7 +300,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			// Observation is separate from admission. Final ACKs and late
 			// retransmissions still belong to the retained closed generation,
 			// but must never feed its application parser again.
-			p.observeFlowPacket(flow, conn, evidence, ts)
+			p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
 			return
 		}
 		if flow.openingMatches(conn, tcp) {
@@ -340,7 +344,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if opening != nil {
 			initial := flow.ClientConn
 			for _, observation := range opening.observations {
-				p.observeFlowPacket(flow, initial, captureEvidence{Ref: observation.ref}, observation.captured)
+				p.observeFlowPacket(flow, initial, captureEvidence{Ref: observation.ref}, observation.captured, int(observation.size), tcpSYNFlag)
 			}
 			first := opening.observations[0]
 			p.evidence = captureEvidence{Ref: first.ref}
@@ -353,7 +357,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		conn = flow.ClientConn
 	}
 	p.evidence = evidence
-	p.observeFlowPacket(flow, conn, evidence, ts)
+	p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
 	conn.FeedClient(tcp, ts)
 	if flow.ClientConn.IsClosed() {
 		flow.ClientConn.discardPending()
@@ -363,7 +367,10 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	}
 }
 
-func (p *TrafficPool) observeFlowPacket(flow *TrafficFlow, conn *TrafficConnection, evidence captureEvidence, ts time.Time) {
+// observeFlowPacket counts a packet toward its flow record, then runs packet
+// callbacks. size is the declared IP length.
+func (p *TrafficPool) observeFlowPacket(flow *TrafficFlow, conn *TrafficConnection, evidence captureEvidence, ts time.Time, size int, flags uint8) {
+	flow.observeTCP(conn, ts, size, flags)
 	if p.captureConf != nil {
 		for _, h := range p.captureConf.onFlowPacket {
 			refs := append([]PacketReference(nil), evidence.refs...)

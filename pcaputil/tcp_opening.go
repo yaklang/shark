@@ -22,6 +22,7 @@ type tcpOpening struct {
 type tcpOpeningObservation struct {
 	captured time.Time
 	ref      PacketReference
+	size     uint32 // declared IP length, for the flow record
 }
 
 func (f *TrafficFlow) pendingOpeningSegments(sender *TrafficConnection) int {
@@ -47,7 +48,7 @@ func (f *TrafficFlow) discardOpening() {
 	}
 }
 
-func (f *TrafficFlow) observeOpening(ethernet *layers.Ethernet, sender *TrafficConnection, tcp *layers.TCP, evidence captureEvidence, ts time.Time) (*tcpOpening, bool) {
+func (f *TrafficFlow) observeOpening(ethernet *layers.Ethernet, sender *TrafficConnection, tcp *layers.TCP, evidence captureEvidence, ts time.Time, size int) (*tcpOpening, bool) {
 	if !f.ClientConn.synSeen || !f.ServerConn.synSeen {
 		return nil, false
 	}
@@ -97,7 +98,7 @@ func (f *TrafficFlow) observeOpening(ethernet *layers.Ethernet, sender *TrafficC
 				f.opening.hardwareSrc, f.opening.hardwareDst = f.pool.macName(ethernet.SrcMAC), f.pool.macName(ethernet.DstMAC)
 			}
 		}
-		f.opening.observations = append(f.opening.observations, tcpOpeningObservation{captured: ts, ref: ref})
+		f.opening.observations = append(f.opening.observations, tcpOpeningObservation{captured: ts, ref: ref, size: uint32(size)})
 		return nil, true
 	}
 	if candidate := f.opening; candidate != nil && tcp.ACK {

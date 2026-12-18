@@ -71,6 +71,7 @@ type CaptureConfig struct {
 	onEveryPacket               []func(packet gopacket.Packet)
 	beforeTransportPacket       []func(gopacket.Packet)
 	onUDPDatagram               []func(UDPDatagramObservation)
+	flowRecords                 *flowRecorder
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool
@@ -589,11 +590,11 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	if packet == nil {
 		return
 	}
+	c.observePacketDatagram(packet)
 	if normalizer := c.normalizer(); normalizer != nil {
 		if !native {
 			packet = protocolAnalysisPacket(packet, normalizer.datagramDecodeAs)
 		}
-		// Account for fallback UDP/ICMP flows here, before networkPacket consumes ICMP.
 		var rejectedVersion *ipVersionError
 		if failure := packet.ErrorLayer(); failure != nil {
 			errors.As(failure.Error(), &rejectedVersion)

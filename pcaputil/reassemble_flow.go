@@ -346,6 +346,9 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 		t.pool.reassemblyFailure("TCP stream closed by a reassembly resource limit")
 	}
 	t.flushFrame()
+	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil {
+		conf.flowRecords.emit(t.tcpRecord(reason))
+	}
 	if t.onCloseHandler != nil {
 		t.onCloseHandler(reason, t)
 	}
