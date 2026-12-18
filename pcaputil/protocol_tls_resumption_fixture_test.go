@@ -175,6 +175,9 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 					add := map[string]any{}
 					if b[0] == 1 || b[0] == 2 {
 						projectTLSFingerprints(fingerprints, b[0], b[4:size], 't')
+						if b[0] == 1 {
+							projectOfferedALPN(fingerprints, b[4:size])
+						}
 						h := tlsFrozenHelloMetadata(t, b[4:size], b[0] == 1)
 						add = h.metadata
 						if b[0] == 1 {
