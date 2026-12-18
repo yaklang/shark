@@ -91,10 +91,16 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 		if total > limit {
 			return nil, protocolError(ErrResourceExceeded, "DNS record budget")
 		}
+		// Questions fit in a small map. Resource records also carry TTL,
+		// cache flags, raw data and at least one type-specific field.
+		rowSize := 6
+		if section != 0 {
+			rowSize = 10
+		}
 		rows := make([]map[string]any, 0, min(count, 16))
 		for j := 0; j < count; j++ {
 			nameAt := pos
-			nm, next, nameWire, err := dnsParseNameWire(w, pos)
+			nm, next, nameWire, err := dnsParseNameDecoded(w, pos, section == 0)
 			pos = next
 			if err != nil {
 				return nil, err
@@ -108,10 +114,18 @@ func DecodeDNSMessage(w []byte, limit int) (map[string]any, error) {
 			}
 			typ, class := binary.BigEndian.Uint16(w[pos:]), binary.BigEndian.Uint16(w[pos+2:])
 			pos += 4
-			row := map[string]any{"Name": nm, "Type": typ, "Class": class, "Class Base": class & 0x7fff}
+			row := make(map[string]any, rowSize)
+			row["Name"], row["Type"], row["Class"], row["Class Base"] = nm, typ, class, class&0x7fff
 			// dnsParseNameWire already escaped dots and backslashes. Only
 			// spaces, controls or non-ASCII labels can have different display text.
 			if strings.Contains(nm, `\`) {
+				if section != 0 {
+					// Only escaped record owners need their expanded wire form.
+					_, _, nameWire, err = dnsParseNameWire(w, nameAt)
+					if err != nil {
+						return nil, err
+					}
+				}
 				if display := dnsDisplayName(nameWire); display != nm {
 					row["Display Name"], row["Name Wire"] = display, nameWire
 				}
