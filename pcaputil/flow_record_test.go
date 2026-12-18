@@ -1,0 +1,180 @@
+package pcaputil
+
+import (
+	"encoding/hex"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/stretchr/testify/require"
+)
+
+// Vectors from the Community ID specification baseline (seed 0).
+func TestCommunityIDBaseline(t *testing.T) {
+	v4a, v4b := netip.MustParseAddr("1.2.3.4"), netip.MustParseAddr("5.6.7.8")
+	v6a, v6b := netip.MustParseAddr("fe80:1:203:405:607:809:a0b:c0d"), netip.MustParseAddr("fe80:1011:1213:1415:1617:1819:1a1b:1c1d")
+	for _, c := range []struct {
+		proto        layers.IPProtocol
+		src, dst     netip.Addr
+		sport, dport uint16
+		want         string
+	}{
+		{layers.IPProtocolTCP, v4a, v4b, 1122, 3344, "1:wCb3OG7yAFWelaUydu0D+125CLM="},
+		{layers.IPProtocolTCP, v4b, v4a, 3344, 1122, "1:wCb3OG7yAFWelaUydu0D+125CLM="},
+		{layers.IPProtocolUDP, v4a, v4b, 1122, 3344, "1:0Mu9InQx6z4ZiCZM/7HXi2WMhOg="},
+		{layers.IPProtocolSCTP, v4a, v4b, 1122, 3344, "1:EKt4MsxuyaE6mL+hmrEkQ9csDD8="},
+		{layers.IPProtocolICMPv4, v4a, v4b, 8, 0, "1:crodRHL2FEsHjbv3UkRrfbs4bZ0="},
+		{layers.IPProtocolICMPv4, v4b, v4a, 0, 0, "1:crodRHL2FEsHjbv3UkRrfbs4bZ0="},
+		{layers.IPProtocolICMPv4, v4a, v4b, 11, 0, "1:f/YiSyWqczrTgfUCZlBUnvHRcPk="},
+		{layers.IPProtocolICMPv6, v6a, v6b, 128, 0, "1:0bf7hyMJUwt3fMED7z8LIfRpBeo="},
+		{layers.IPProtocolICMPv6, v6b, v6a, 129, 0, "1:0bf7hyMJUwt3fMED7z8LIfRpBeo="},
+		{layers.IPProtocolICMPv6, v6a, v6b, 146, 0, "1:fYC8+pz24E+EhANP1EZhpX0Dw10="},
+		{layers.IPProtocol(46), v4a, v4b, 0, 0, "1:ikv3kmf89luf73WPz1jOs49S768="},
+		{layers.IPProtocol(46), v4b, v4a, 0, 0, "1:ikv3kmf89luf73WPz1jOs49S768="},
+	} {
+		require.Equal(t, c.want, CommunityID(c.proto, c.src, c.dst, c.sport, c.dport), "%v %v -> %v", c.proto, c.src, c.dst)
+	}
+}
+
+type recordWire struct {
+	t   *testing.T
+	a   *PacketAnalyzer
+	now time.Time
+}
+
+func (w *recordWire) send(src, dst string, l4 gopacket.SerializableLayer, proto layers.IPProtocol, payload []byte) {
+	w.t.Helper()
+	eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: proto, SrcIP: net.ParseIP(src).To4(), DstIP: net.ParseIP(dst).To4()}
+	if l, ok := l4.(interface {
+		SetNetworkLayerForChecksum(gopacket.NetworkLayer) error
+	}); ok {
+		require.NoError(w.t, l.SetNetworkLayerForChecksum(ip))
+	}
+	buf := gopacket.NewSerializeBuffer()
+	require.NoError(w.t, gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, l4, gopacket.Payload(payload)))
+	raw := buf.Bytes()
+	w.now = w.now.Add(time.Second)
+	require.NoError(w.t, w.a.Feed(raw, gopacket.CaptureInfo{Timestamp: w.now, CaptureLength: len(raw), Length: len(raw)}, layers.LinkTypeEthernet))
+}
+
+func (w *recordWire) tcp(src, dst string, sport, dport uint16, seq, ack uint32, flags string, payload string) {
+	tcp := &layers.TCP{SrcPort: layers.TCPPort(sport), DstPort: layers.TCPPort(dport), Seq: seq, Ack: ack, Window: 65535}
+	for _, f := range flags {
+		switch f {
+		case 'S':
+			tcp.SYN = true
+		case 'A':
+			tcp.ACK = true
+		case 'F':
+			tcp.FIN = true
+		case 'P':
+			tcp.PSH = true
+		}
+	}
+	w.send(src, dst, tcp, layers.IPProtocolTCP, []byte(payload))
+}
+
+func (w *recordWire) udp(src, dst string, sport, dport uint16, payload []byte) {
+	w.send(src, dst, &layers.UDP{SrcPort: layers.UDPPort(sport), DstPort: layers.UDPPort(dport)}, layers.IPProtocolUDP, payload)
+}
+
+func (w *recordWire) icmp(src, dst string, typ uint8) {
+	w.send(src, dst, &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(typ, 0), Id: 7, Seq: 1}, layers.IPProtocolICMPv4, []byte("ping"))
+}
+
+func recordAnalyzer(t *testing.T, protocols bool, options ...CaptureOption) (*recordWire, *[]*FlowRecord) {
+	var records []*FlowRecord
+	options = append(options, WithOnFlowRecord(func(r *FlowRecord) { records = append(records, r) }), WithCaptureReplayClock())
+	if protocols {
+		options = append(options, WithOnProtocolMessage(func(*ProtocolEvent) {}))
+	}
+	a, err := NewPacketAnalyzer(options...)
+	require.NoError(t, err)
+	return &recordWire{t: t, a: a, now: time.Unix(1700000000, 0).UTC()}, &records
+}
+
+func TestFlowRecordsAcrossTransports(t *testing.T) {
+	w, records := recordAnalyzer(t, true)
+	const c, s = "192.0.2.10", "198.51.100.20"
+	request := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
+	response := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+	w.tcp(c, s, 40000, 80, 100, 0, "S", "")
+	w.tcp(s, c, 80, 40000, 500, 101, "SA", "")
+	w.tcp(c, s, 40000, 80, 101, 501, "A", "")
+	w.tcp(c, s, 40000, 80, 101, 501, "PA", request)
+	w.tcp(s, c, 80, 40000, 501, 101+uint32(len(request)), "PA", response)
+	w.tcp(c, s, 40000, 80, 101+uint32(len(request)), 501+uint32(len(response)), "FA", "")
+	w.tcp(s, c, 80, 40000, 501+uint32(len(response)), 102+uint32(len(request)), "FA", "")
+	query, err := hex.DecodeString("123401000001000000000000076578616d706c6503636f6d0000010001")
+	require.NoError(t, err)
+	w.udp(c, s, 53000, 53, query)
+	w.icmp(c, s, 8)
+	w.icmp(s, c, 0)
+	require.NoError(t, w.a.Close())
+
+	require.Len(t, *records, 3)
+	tcp := (*records)[0]
+	require.Equal(t, "tcp", tcp.Transport)
+	require.Equal(t, "fin", tcp.CloseReason)
+	require.Equal(t, "http", tcp.ApplicationProtocol)
+	require.Equal(t, [5]any{c, s, uint16(40000), uint16(80), uint16(0)}, [5]any{tcp.SrcIP, tcp.DstIP, tcp.SrcPort, tcp.DstPort, tcp.VLAN})
+	require.Equal(t, [2]uint64{4, 3}, tcp.Packets)
+	require.Equal(t, [2]uint64{4*40 + uint64(len(request)), 3*40 + uint64(len(response))}, tcp.Bytes)
+	require.Equal(t, [2]uint8{0x1b, 0x1b}, tcp.TCPFlags) // FIN|SYN|PSH|ACK
+	require.Equal(t, w.now.Add(-9*time.Second).UnixNano(), tcp.FirstSeenNs)
+	require.Equal(t, w.now.Add(-3*time.Second).UnixNano(), tcp.LastSeenNs)
+	require.Equal(t, CommunityID(layers.IPProtocolTCP, netip.MustParseAddr(s), netip.MustParseAddr(c), 80, 40000), tcp.CommunityID)
+
+	udp, icmp := (*records)[1], (*records)[2]
+	require.Equal(t, "udp", udp.Transport)
+	require.Equal(t, "dns", udp.ApplicationProtocol)
+	require.Equal(t, "ctx-canceled", udp.CloseReason)
+	require.Equal(t, [2]uint64{1, 0}, udp.Packets)
+	require.Equal(t, [2]uint64{uint64(28 + len(query)), 0}, udp.Bytes)
+	require.Equal(t, CommunityID(layers.IPProtocolUDP, netip.MustParseAddr(c), netip.MustParseAddr(s), 53000, 53), udp.CommunityID)
+
+	require.Equal(t, "icmp", icmp.Transport)
+	require.Equal(t, [4]any{c, s, uint16(8), uint16(0)}, [4]any{icmp.SrcIP, icmp.DstIP, icmp.SrcPort, icmp.DstPort})
+	require.Equal(t, [2]uint64{1, 1}, icmp.Packets)
+	require.Equal(t, [2]uint64{32, 32}, icmp.Bytes)
+	require.Equal(t, CommunityID(layers.IPProtocolICMPv4, netip.MustParseAddr(s), netip.MustParseAddr(c), 0, 0), icmp.CommunityID)
+}
+
+func TestFlowRecordsDatagramLimits(t *testing.T) {
+	w, records := recordAnalyzer(t, false, WithFlowRecordLimits(FlowRecordLimits{MaxFlows: 2, IdleTimeout: 10 * time.Second}))
+	w.udp("10.0.0.1", "10.0.0.9", 1001, 53, []byte("a"))
+	w.udp("10.0.0.2", "10.0.0.9", 1002, 53, []byte("b"))
+	w.udp("10.0.0.1", "10.0.0.9", 1001, 53, []byte("c")) // refresh the first flow
+	w.udp("10.0.0.3", "10.0.0.9", 1003, 53, []byte("d")) // evicts the second
+	require.Len(t, *records, 1)
+	require.Equal(t, [2]any{"10.0.0.2", "resource-limit"}, [2]any{(*records)[0].SrcIP, (*records)[0].CloseReason})
+	w.now = w.now.Add(time.Minute)
+	w.udp("10.0.0.9", "10.0.0.1", 53, 1001, []byte("e")) // idle: earlier flows expire first
+	require.Len(t, *records, 3)
+	require.Equal(t, "inactive", (*records)[1].CloseReason)
+	require.Equal(t, "inactive", (*records)[2].CloseReason)
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 4)
+	last := (*records)[3]
+	require.Equal(t, [3]any{"10.0.0.9", uint16(53), "ctx-canceled"}, [3]any{last.SrcIP, last.SrcPort, last.CloseReason})
+}
+
+func TestFlowRecordsWithTCPWorkers(t *testing.T) {
+	w, records := recordAnalyzer(t, false, WithTCPReassemblyWorkers(4))
+	for i := 0; i < 64; i++ {
+		w.tcp("10.1.0.1", "10.2.0.1", uint16(20000+i), 443, 1, 0, "S", "")
+		w.tcp("10.2.0.1", "10.1.0.1", 443, uint16(20000+i), 9, 2, "SA", "")
+	}
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 64)
+	ports := map[uint16]bool{}
+	for _, r := range *records {
+		require.Equal(t, [5]any{"tcp", "10.1.0.1", [2]uint64{1, 1}, [2]uint8{0x02, 0x12}, "ctx-canceled"}, [5]any{r.Transport, r.SrcIP, r.Packets, r.TCPFlags, r.CloseReason})
+		ports[r.SrcPort] = true
+	}
+	require.Len(t, ports, 64)
+}

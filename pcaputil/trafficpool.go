@@ -1,7 +1,10 @@
 package pcaputil
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/netip"
@@ -13,12 +16,15 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/internal/codec"
 )
 
+// flowKey orders the two endpoints so both directions share one key. It
+// holds no pointers besides the domain's encapsulation name.
 type flowKey struct {
 	domain   CaptureDomain
-	src, dst netip.AddrPort
+	src, dst [16]byte // IPv4 in its IPv4-mapped form
+	sport    uint16
+	dport    uint16
 	ipv6     bool
 }
 
@@ -31,11 +37,11 @@ func makeFlowKey(srcIP, dstIP net.IP, srcPort, dstPort uint16, ipv6 bool) (flowK
 	if !ok {
 		return flowKey{}, false
 	}
-	a, b := netip.AddrPortFrom(src.Unmap(), srcPort), netip.AddrPortFrom(dst.Unmap(), dstPort)
-	if a.Compare(b) > 0 {
-		a, b = b, a
+	k := flowKey{src: src.As16(), dst: dst.As16(), sport: srcPort, dport: dstPort, ipv6: ipv6}
+	if c := bytes.Compare(k.src[:], k.dst[:]); c > 0 || c == 0 && k.sport > k.dport {
+		k.src, k.dst, k.sport, k.dport = k.dst, k.src, k.dport, k.sport
 	}
-	return flowKey{src: a, dst: b, ipv6: ipv6}, true
+	return k, true
 }
 
 type TrafficPool struct {
@@ -55,6 +61,8 @@ type TrafficPool struct {
 	done            <-chan struct{}
 	captureConf     *CaptureConfig
 	flowCache       *trafficFlowCache
+	evidence        captureEvidence // the packet being fed
+	macNames        map[[6]byte]string
 	onFlowCreated   func(flow *TrafficFlow)
 	onFlowClosed    func(reason TrafficFlowCloseReason, flow *TrafficFlow)
 	// internal field, not for user
@@ -136,6 +144,9 @@ func (p *TrafficPool) Close() {
 		p.flowCache.ForEach(func(_ string, f *TrafficFlow) {
 			p.finishFlow(f, TrafficFlowCloseReason_CTX_CANCEL)
 		})
+		if p.owner == nil && p.captureConf != nil {
+			p.captureConf.flowRecords.close()
+		}
 	})
 }
 
@@ -202,6 +213,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if !valid {
 		return
 	}
+	size, flags := ipLength(networkLayer, len(tcp.Contents)+len(tcp.Payload)), tcpFlagByte(tcp)
 	var ts time.Time
 	if len(tss) > 0 {
 		ts = tss[0]
@@ -235,7 +247,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if old == nil {
 			old = flow.ClientConn
 		}
-		if flow.ClientConn.localPort == int(tcp.SrcPort) && flow.ClientConn.localIP.Equal(srcIP) {
+		if flow.ClientConn.sentBy(srcIP, uint16(tcp.SrcPort)) {
 			old = flow.ClientConn
 		}
 		if old.IsClosed() && old.synSeen && tcp.Seq != old.isn {
@@ -259,10 +271,10 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	}
 	if ok && tcp.SYN && (!flow.IsClosed() || tcp.ACK && flow.opening != nil) {
 		sender := flow.ServerConn
-		if flow.ClientConn.localPort == int(tcp.SrcPort) && flow.ClientConn.localIP.Equal(srcIP) {
+		if flow.ClientConn.sentBy(srcIP, uint16(tcp.SrcPort)) {
 			sender = flow.ClientConn
 		}
-		confirmed, hold := flow.observeOpening(ethernetLayer, sender, tcp, evidence, ts)
+		confirmed, hold := flow.observeOpening(ethernetLayer, sender, tcp, evidence, ts, size)
 		if hold {
 			if confirmed == nil {
 				return
@@ -276,7 +288,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if ok && flow.IsClosed() {
 		p.drainHTTP(flow)
 		conn := flow.ServerConn
-		if flow.ClientConn.localPort == int(tcp.SrcPort) && flow.ClientConn.localIP.Equal(srcIP) {
+		if flow.ClientConn.sentBy(srcIP, uint16(tcp.SrcPort)) {
 			conn = flow.ClientConn
 		}
 		// An asymmetric capture can start its next generation at SYN-ACK.
@@ -288,7 +300,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			// Observation is separate from admission. Final ACKs and late
 			// retransmissions still belong to the retained closed generation,
 			// but must never feed its application parser again.
-			p.observeFlowPacket(flow, conn, evidence, ts)
+			p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
 			return
 		}
 		if flow.openingMatches(conn, tcp) {
@@ -302,9 +314,9 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if tcp.RST || (!tcp.SYN && len(tcp.Payload) == 0) {
 			return
 		}
-		// Packet-layer address slices may be overwritten by the next read.
-		src := &net.TCPAddr{IP: append(net.IP(nil), srcIP...), Port: int(tcp.SrcPort)}
-		dst := &net.TCPAddr{IP: append(net.IP(nil), dstIP...), Port: int(tcp.DstPort)}
+		// The flow copies these packet-layer address bytes.
+		src := &net.TCPAddr{IP: srcIP, Port: int(tcp.SrcPort)}
+		dst := &net.TCPAddr{IP: dstIP, Port: int(tcp.DstPort)}
 		if openingReverse {
 			// The current packet confirms the reverse side of the held SYN.
 			src, dst = dst, src
@@ -321,7 +333,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if ethernetLayer != nil {
 			flow.IsEthernetLinkLayer = true
 			if opening == nil {
-				flow.HardwareSrcMac, flow.HardwareDstMac = ethernetLayer.SrcMAC.String(), ethernetLayer.DstMAC.String()
+				flow.HardwareSrcMac, flow.HardwareDstMac = p.macName(ethernetLayer.SrcMAC), p.macName(ethernetLayer.DstMAC)
 			}
 		}
 		if opening != nil && opening.hardwareKnown {
@@ -332,20 +344,20 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if opening != nil {
 			initial := flow.ClientConn
 			for _, observation := range opening.observations {
-				p.observeFlowPacket(flow, initial, captureEvidence{Ref: observation.ref}, observation.captured)
+				p.observeFlowPacket(flow, initial, captureEvidence{Ref: observation.ref}, observation.captured, int(observation.size), tcpSYNFlag)
 			}
 			first := opening.observations[0]
-			initial.evidence = captureEvidence{Ref: first.ref}
+			p.evidence = captureEvidence{Ref: first.ref}
 			initial.FeedClient(&layers.TCP{SrcPort: layers.TCPPort(src.Port), DstPort: layers.TCPPort(dst.Port), Seq: opening.sequence, SYN: true, Window: opening.window}, first.captured)
 		}
 	}
 	// Port alone cannot identify direction when endpoints use the same port.
 	conn := flow.ServerConn
-	if flow.ClientConn.localPort == int(tcp.SrcPort) && flow.ClientConn.localIP.Equal(srcIP) {
+	if flow.ClientConn.sentBy(srcIP, uint16(tcp.SrcPort)) {
 		conn = flow.ClientConn
 	}
-	conn.evidence = evidence
-	p.observeFlowPacket(flow, conn, evidence, ts)
+	p.evidence = evidence
+	p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
 	conn.FeedClient(tcp, ts)
 	if flow.ClientConn.IsClosed() {
 		flow.ClientConn.discardPending()
@@ -355,7 +367,10 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	}
 }
 
-func (p *TrafficPool) observeFlowPacket(flow *TrafficFlow, conn *TrafficConnection, evidence captureEvidence, ts time.Time) {
+// observeFlowPacket counts a packet toward its flow record, then runs packet
+// callbacks. size is the declared IP length.
+func (p *TrafficPool) observeFlowPacket(flow *TrafficFlow, conn *TrafficConnection, evidence captureEvidence, ts time.Time, size int, flags uint8) {
+	flow.observeTCP(conn, ts, size, flags)
 	if p.captureConf != nil {
 		for _, h := range p.captureConf.onFlowPacket {
 			refs := append([]PacketReference(nil), evidence.refs...)
@@ -370,7 +385,52 @@ func (p *TrafficPool) observeFlowPacket(flow *TrafficFlow, conn *TrafficConnecti
 func (p *TrafficPool) flowhash(netType, srcAddr, dstAddr string) string {
 	hashMaterial := []string{netType, srcAddr, dstAddr}
 	sort.Strings(hashMaterial)
-	return codec.Sha256(strings.Join(hashMaterial, "-"))
+	return sha256Hex(strings.Join(hashMaterial, "-"))
+}
+
+// addrHash equals flowhash(netType, src.String(), dst.String()) without
+// building intermediate strings.
+func (p *TrafficPool) addrHash(netType string, src, dst *net.TCPAddr) string {
+	var a, b [64]byte
+	var buf [160]byte
+	parts := [3][]byte{[]byte(netType), nil, nil}
+	for i, addr := range [2]*net.TCPAddr{src, dst} {
+		ip, ok := netip.AddrFromSlice(addr.IP)
+		if !ok || addr.Zone != "" {
+			return p.flowhash(netType, src.String(), dst.String())
+		}
+		parts[i+1] = netip.AddrPortFrom(ip.Unmap(), uint16(addr.Port)).AppendTo([][]byte{a[:0], b[:0]}[i])
+	}
+	for i := 1; i < len(parts); i++ {
+		for j := i; j > 0 && bytes.Compare(parts[j-1], parts[j]) > 0; j-- {
+			parts[j-1], parts[j] = parts[j], parts[j-1]
+		}
+	}
+	material := append(append(append(append(append(buf[:0], parts[0]...), '-'), parts[1]...), '-'), parts[2]...)
+	sum := sha256.Sum256(material)
+	return hex.EncodeToString(sum[:])
+}
+
+// macName shares the string form of each recently seen MAC across flows.
+func (p *TrafficPool) macName(mac net.HardwareAddr) string {
+	if len(mac) != 6 {
+		return mac.String()
+	}
+	if name, ok := p.macNames[[6]byte(mac)]; ok {
+		return name
+	}
+	if len(p.macNames) >= 4096 || p.macNames == nil {
+		p.macNames = make(map[[6]byte]string)
+	}
+	name := mac.String()
+	p.macNames[[6]byte(mac)] = name
+	return name
+}
+
+// sha256Hex equals codec.Sha256 without formatting through fmt.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 func (p *TrafficPool) retireFlows() {

@@ -15,12 +15,12 @@ type flowCaptureClock struct {
 	expiry    flowCaptureHeap
 }
 
-type flowCaptureHeap []*flowEntry
+type flowCaptureHeap []*TrafficFlow
 
 func (h flowCaptureHeap) Len() int { return len(h) }
 func (h flowCaptureHeap) Less(i, j int) bool {
 	if h[i].seen.Equal(h[j].seen) {
-		return h[i].flow.Index < h[j].flow.Index
+		return h[i].Index < h[j].Index
 	}
 	return h[i].seen.Before(h[j].seen)
 }
@@ -29,7 +29,7 @@ func (h flowCaptureHeap) Swap(i, j int) {
 	h[i].expiryIndex, h[j].expiryIndex = i, j
 }
 func (h *flowCaptureHeap) Push(value any) {
-	e := value.(*flowEntry)
+	e := value.(*TrafficFlow)
 	e.expiryIndex = len(*h)
 	*h = append(*h, e)
 }
@@ -43,7 +43,7 @@ func (h *flowCaptureHeap) Pop() any {
 }
 
 // The cache mutex protects both the global resource LRU and these heaps.
-func (c *trafficFlowCache) touchCaptureEntry(e *flowEntry, captured time.Time) {
+func (c *trafficFlowCache) touchCaptureEntry(e *TrafficFlow, captured time.Time) {
 	g := e.captureDomain
 	if g == nil {
 		if c.captureDomains == nil {
@@ -71,7 +71,7 @@ func (c *trafficFlowCache) touchCaptureEntry(e *flowEntry, captured time.Time) {
 	}
 }
 
-func (c *trafficFlowCache) removeCaptureEntry(e *flowEntry) {
+func (c *trafficFlowCache) removeCaptureEntry(e *TrafficFlow) {
 	g := e.captureDomain
 	if g == nil {
 		return

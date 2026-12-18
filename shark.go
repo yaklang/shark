@@ -25,6 +25,7 @@ type (
 	Session        = pcaputil.ProtocolSession
 	SessionOption  = pcaputil.ProtocolSessionOption
 	CaptureOption  = pcaputil.CaptureOption
+	FlowRecord     = pcaputil.FlowRecord
 )
 
 // Protocols returns a copy of the embedded catalog. A row can represent a

@@ -260,10 +260,10 @@ func TestTCPReassemblyLargeStream(t *testing.T) {
 	p.Close()
 	require.Equal(t, total, received)
 	require.Equal(t, wantHash.Sum(nil), gotHash.Sum(nil))
-	require.Nil(t, flow.ClientConn.reader)
-	require.Empty(t, flow.ClientConn.timestamps.items)
+	require.Nil(t, flow.ClientConn.stream)
+	require.Nil(t, flow.ClientConn.timestamps)
 	require.Empty(t, flow.ClientConn.waitGroup)
-	require.Empty(t, flow.frames)
+	require.Nil(t, flow.frame)
 	if first > 0 {
 		require.Less(t, peak-first, uint64(16<<20))
 	}
@@ -327,7 +327,7 @@ func TestTCPReassemblyCallbackClose(t *testing.T) {
 	p.Feed(nil, ip, tcp)
 	p.Close()
 	require.Equal(t, 1, count)
-	require.Empty(t, flow.frames)
+	require.Nil(t, flow.frame)
 }
 
 func TestTCPReassemblySharedCancellation(t *testing.T) {

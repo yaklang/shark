@@ -3,24 +3,14 @@ package pcaputil
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/yaklang/shark/internal/algorithm"
 	"github.com/yaklang/shark/internal/codec"
 )
-
-var flowPool = &sync.Pool{ // TrafficFlow
-	New: func() any {
-		return &TrafficFlow{
-			requestQueue:  algorithm.NewQueue[*http.Request](),
-			responseQueue: algorithm.NewQueue[*http.Response](),
-			frames:        make([]*TrafficFrame, 0),
-		}
-	},
-}
 
 // TrafficFrame is a tcp frame
 type TrafficFrame struct {
@@ -52,28 +42,28 @@ func (f *TrafficFrame) PacketReferences() []PacketReference {
 // OnClosed: reason(fin/rst/timeout) -> flow
 // OnCreated: flow created
 type TrafficFlow struct {
+	flowEntry
+	conns                  [2]TrafficConnection
+	addrs                  [2]net.TCPAddr // client, server
+	ipBytes                [2][16]byte    // backing arrays of addrs[i].IP
 	binState               *binFlow
 	opening                *tcpOpening
+	http                   atomic.Pointer[trafficFlowHTTP]
 	key                    flowKey
 	frameMu                sync.Mutex
-	httpStarted            sync.Once
 	closed                 atomic.Bool
 	ClientConn             *TrafficConnection
-	createdOnce            sync.Once
 	pool                   *TrafficPool
-	requestQueue           *algorithm.Queue[*http.Request]
 	ServerConn             *TrafficConnection
-	httpflowWg             sync.WaitGroup
-	httpflowMutex          sync.Mutex
 	onDataFrameArrived     func(*TrafficFlow, *TrafficConnection, *TrafficFrame)
 	onDataFrameReassembled func(*TrafficFlow, *TrafficConnection, *TrafficFrame)
-	responseQueue          *algorithm.Queue[*http.Response]
 	onCloseHandler         func(reason TrafficFlowCloseReason, frame *TrafficFlow)
 	closeNotified          atomic.Bool
 	Hash                   string
 	HardwareSrcMac         string
 	HardwareDstMac         string
-	frames                 []*TrafficFrame
+	frame                  *TrafficFrame // reassembled chunk being accumulated
+	firstSeen, lastSeen    int64         // capture timestamps in Unix nanoseconds
 	streamCapacity         int
 	Index                  uint64
 	reassemblyIncomplete   bool
@@ -81,6 +71,31 @@ type TrafficFlow struct {
 	IsIpv6                 bool
 	IsEthernetLinkLayer    bool
 	IsIpv4                 bool
+}
+
+// HTTP pairing state exists only for flows recognized by WithHTTPFlow.
+type trafficFlowHTTP struct {
+	mu        sync.Mutex
+	wg        sync.WaitGroup
+	started   sync.Once
+	requests  []*http.Request
+	responses []*http.Response
+}
+
+func (t *TrafficFlow) httpState() *trafficFlowHTTP {
+	if h := t.http.Load(); h != nil {
+		return h
+	}
+	t.http.CompareAndSwap(nil, &trafficFlowHTTP{})
+	return t.http.Load()
+}
+
+func shift[T any](items *[]T) T {
+	var v T
+	if len(*items) > 0 {
+		v, *items = (*items)[0], (*items)[1:]
+	}
+	return v
 }
 
 // CaptureDomain separates equal endpoint tuples on distinct capture interfaces
@@ -118,25 +133,31 @@ func (t *TrafficFlow) IsClosed() bool {
 }
 
 func (t *TrafficFlow) ShiftFlow() (*http.Request, *http.Response) {
-	t.httpflowMutex.Lock()
-	defer t.httpflowMutex.Unlock()
-	req, _ := t.requestQueue.Dequeue()
-	rsp, _ := t.responseQueue.Dequeue()
-	return req, rsp
+	h := t.http.Load()
+	if h == nil {
+		return nil, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return shift(&h.requests), shift(&h.responses)
 }
 
 func (t *TrafficFlow) CanShiftHTTPFlow() bool {
-	t.httpflowMutex.Lock()
-	defer t.httpflowMutex.Unlock()
-	return t.requestQueue.Len() > 0 || t.responseQueue.Len() > 0
+	h := t.http.Load()
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.requests) > 0 || len(h.responses) > 0
 }
 
-func (t *TrafficFlow) AutoTriggerHTTPFlow(h func(*TrafficFlow, *http.Request, *http.Response)) {
-	t.httpflowMutex.Lock()
-	defer t.httpflowMutex.Unlock()
-	if t.requestQueue.Len() > 0 && t.responseQueue.Len() > 0 {
-		req, _ := t.requestQueue.Dequeue()
-		rsp, _ := t.responseQueue.Dequeue()
+func (t *TrafficFlow) AutoTriggerHTTPFlow(handle func(*TrafficFlow, *http.Request, *http.Response)) {
+	h := t.httpState()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.requests) > 0 && len(h.responses) > 0 {
+		req, rsp := shift(&h.requests), shift(&h.responses)
 		rsp.Request = req
 		if req != nil && rsp != nil {
 			if offset := codec.Atoi(rsp.Header.Get(tsconst)); offset > 0 {
@@ -145,18 +166,20 @@ func (t *TrafficFlow) AutoTriggerHTTPFlow(h func(*TrafficFlow, *http.Request, *h
 			}
 		}
 
-		h(t, req, rsp)
+		handle(t, req, rsp)
 	}
 }
 
 func (t *TrafficFlow) ForceShutdownConnection() {
 	t.ServerConn.Close()
 	t.ClientConn.Close()
-	t.httpflowWg.Wait()
+	if h := t.http.Load(); h != nil {
+		h.wg.Wait()
+	}
 }
 
 func (t *TrafficFlow) String() string {
-	return fmt.Sprintf("stream[%3d]: %v <-> %v", t.Index, t.ClientConn.localAddr, t.ServerConn.localAddr)
+	return fmt.Sprintf("stream[%3d]: %v <-> %v", t.Index, t.ClientConn.local, t.ServerConn.local)
 }
 
 // flushFrame detaches the accumulated frame before callbacks so previously
@@ -164,9 +187,8 @@ func (t *TrafficFlow) String() string {
 func (t *TrafficFlow) flushFrame() {
 	t.frameMu.Lock()
 	var frame *TrafficFrame
-	if len(t.frames) > 0 {
-		frame = t.frames[0]
-		t.frames = nil
+	if t.frame != nil {
+		frame, t.frame = t.frame, nil
 		frame.Done = true
 	}
 	t.frameMu.Unlock()
@@ -214,7 +236,7 @@ func (t *TrafficFlow) onFrame(frame *TrafficFrame) {
 		return
 	}
 	t.frameMu.Lock()
-	switchDirection := len(t.frames) > 0 && t.frames[0].Connection != frame.Connection
+	switchDirection := t.frame != nil && t.frame.Connection != frame.Connection
 	t.frameMu.Unlock()
 	if switchDirection {
 		t.flushFrame()
@@ -226,13 +248,13 @@ func (t *TrafficFlow) onFrame(frame *TrafficFrame) {
 			t.frameMu.Unlock()
 			return
 		}
-		if len(t.frames) == 0 {
-			t.frames = []*TrafficFrame{{ConnHash: frame.ConnHash, Seq: seq, Timestamp: frame.Timestamp, Connection: frame.Connection}}
+		if t.frame == nil {
+			t.frame = &TrafficFrame{ConnHash: frame.ConnHash, Seq: seq, Timestamp: frame.Timestamp, Connection: frame.Connection}
 			if t.pool.options.Stream && t.streamCapacity > 0 {
-				t.frames[0].Payload = make([]byte, 0, t.streamCapacity)
+				t.frame.Payload = make([]byte, 0, t.streamCapacity)
 			}
 		}
-		current := t.frames[0]
+		current := t.frame
 		n := len(payload)
 		limit := t.pool.options.MaxFrameBytes
 		if t.pool.options.Stream && n > limit-len(current.Payload) {
@@ -288,11 +310,9 @@ func (t *TrafficFlow) init(
 		}
 	}
 	t.onCloseHandler = onClose
-	t.createdOnce.Do(func() {
-		if handle != nil {
-			handle(t)
-		}
-	})
+	if handle != nil {
+		handle(t)
+	}
 }
 
 type TrafficFlowCloseReason string
@@ -326,11 +346,16 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 		t.pool.reassemblyFailure("TCP stream closed by a reassembly resource limit")
 	}
 	t.flushFrame()
+	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil {
+		conf.flowRecords.emit(t.tcpRecord(reason))
+	}
 	if t.onCloseHandler != nil {
 		t.onCloseHandler(reason, t)
 	}
 }
 
+// Release detaches a flow from its pool. The flow and its connections must not
+// be used afterwards.
 func (t *TrafficFlow) Release() {
 	t.discardOpening()
 	if t.binState != nil {
@@ -338,29 +363,9 @@ func (t *TrafficFlow) Release() {
 		t.binState = nil
 	}
 	t.pool.flowCache.Remove(t.key)
-	// t.ClientConn.Close()
-	// t.ServerConn.Close()
-	t.ClientConn, t.ServerConn = nil, nil
-	t.createdOnce = sync.Once{}
-	t.pool = nil
-	t.closed.Store(false)
-	t.requestQueue.Clear()
-	t.responseQueue.Clear()
-	t.httpflowWg = sync.WaitGroup{}
-	t.httpflowMutex = sync.Mutex{}
-	t.onDataFrameArrived, t.onDataFrameReassembled, t.onCloseHandler = nil, nil, nil
-	t.closeNotified.Store(false)
-	t.Hash, t.HardwareSrcMac, t.HardwareDstMac = "", "", ""
-	t.frames = make([]*TrafficFrame, 0)
-	t.Index = 0
-	t.streamCapacity = 0
-	t.reassemblyIncomplete = false
-	t.opening = nil
-	t.key = flowKey{}
-	t.httpStarted = sync.Once{}
-	t.IsHalfOpen, t.IsEthernetLinkLayer, t.IsIpv4, t.IsIpv6 = false, false, false, false
-
-	flowPool.Put(t)
+	t.ClientConn.Release()
+	t.ServerConn.Release()
+	*t = TrafficFlow{}
 }
 
 func (t *TrafficFlow) onCloseFlow(h func(reason TrafficFlowCloseReason, frame *TrafficFlow)) {
@@ -368,18 +373,20 @@ func (t *TrafficFlow) onCloseFlow(h func(reason TrafficFlowCloseReason, frame *T
 }
 
 func (t *TrafficFlow) StashHTTPRequest(req *http.Request) {
-	t.httpflowMutex.Lock()
-	defer t.httpflowMutex.Unlock()
+	h := t.httpState()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if offset, _ := req.Context().Value(requestOffsetKey{}).(int); offset > 0 {
 		*req = *req.WithContext(context.WithValue(req.Context(), requestTimeKey{}, t.GetHTTPRequestConnection().timestamps.at(offset)))
 	}
-	t.requestQueue.Enqueue(req)
+	h.requests = append(h.requests, req)
 }
 
 func (t *TrafficFlow) StashHTTPResponse(rsp *http.Response) {
-	t.httpflowMutex.Lock()
-	defer t.httpflowMutex.Unlock()
-	t.responseQueue.Enqueue(rsp)
+	h := t.httpState()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.responses = append(h.responses, rsp)
 }
 
 func (t *TrafficFlow) GetHTTPRequestConnection() *TrafficConnection {
