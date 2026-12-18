@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"testing"
@@ -142,6 +143,19 @@ func TestKerberosSemanticSummaryFacts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "KRB-ERROR", facts["Message Name"])
 		require.Equal(t, int64(52), facts["Error Code"])
+	})
+
+	// KDC_ERR_PREAUTH_REQUIRED from a Windows KDC: METHOD-DATA carries
+	// PA-ETYPE-INFO2 plus empty PA-ENC-TIMESTAMP and PKINIT hints.
+	t.Run("preauth-required-empty-hints", func(t *testing.T) {
+		wire, err := hex.DecodeString("000000e47e81e13081dea003020105a10302011ea411180f32303233303331303139323730365aa50502030bf722a603020119a9121b1070636170776f726b73686f702e6e6574aa253023a003020102a11c301a1b066b72627467741b1070636170776f726b73686f702e6e6574ac78047630743051a103020113a24a04483046303da003020112a1361b3450434150574f524b53484f502e4e4554686f73746465736b746f702d68736a643572382e70636170776f726b73686f702e6e65743005a0030201173009a103020102a20204003009a103020110a20204003009a10302010fa2020400")
+		require.NoError(t, err)
+		facts, err := DecodeKerberosSummaryFacts(wire, true)
+		require.NoError(t, err)
+		require.Equal(t, "KRB-ERROR", facts["Message Name"])
+		require.Equal(t, int64(25), facts["Error Code"])
+		require.Equal(t, "pcapworkshop.net", facts["Realm"])
+		require.Equal(t, "krbtgt/pcapworkshop.net", facts["Server Principal"])
 	})
 }
 
