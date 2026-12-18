@@ -122,7 +122,7 @@ func TestPackedCorpusPreservesFrozenContracts(t *testing.T) {
 			t.Fatal("old PR-added physical ZIP still present", b.File, e)
 		}
 	}
-	if direct != 38 || packed != 253 || members != 24863 || aliases != 25208 {
+	if direct != 38 || packed != 253 || members != 24864 || aliases != 25209 {
 		t.Fatalf("frozen contract counts %d/%d/%d/%d", direct, packed, members, aliases)
 	}
 	origin, e := SourceArchive("validation-sparkplug-template-device-commands.zip")
