@@ -158,7 +158,7 @@ func TestBACnetAcceptedQueryOwnership(t *testing.T) {
 			require.Len(t, all, 1)
 			e := all[0]
 			want := map[string]any{"BVLC Type": uint8(129), "BVLC Function": uint8(11), "BVLC Length": uint16(8), "NPDU Version": uint8(1), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is", "Complete BVLC PDU": bytes.Clone(wire)}
-			session := map[string]any{"BVLC Function": uint8(11), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is"}
+			session := map[string]any{"BVLC Type": uint8(0x81), "BVLC Function": uint8(11), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is"}
 			fields, err := e.GetFields()
 			require.NoError(t, err)
 			require.Equal(t, want, fields)

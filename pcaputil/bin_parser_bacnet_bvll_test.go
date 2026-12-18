@@ -23,6 +23,7 @@ func TestBACnetBVLLRejectsNearSignatures(t *testing.T) {
 		"long-register":        bacnetTestPacket(0x05, []byte{0, 60, 0}),
 		"short-delete":         bacnetTestPacket(0x08, make([]byte, 5)),
 		"empty-secure":         bacnetTestPacket(0x0c, nil),
+		"short-secure":         bacnetTestPacket(0x0c, make([]byte, 30)),
 		"reserved-function":    bacnetTestPacket(0x0d, []byte{1, 0, 16, 8}),
 		"forward-address-only": bacnetTestPacket(0x04, origin),
 		"forward-short-npdu":   bacnetTestPacket(0x04, append(bytes.Clone(origin), 1, 0)),
@@ -49,14 +50,14 @@ func TestBACnetBVLLAccepted(t *testing.T) {
 		"read-bdt-ack-empty": {bacnetTestPacket(0x03, nil), "Read-Broadcast-Distribution-Table-Ack", map[string]any{"BDT Entries": []map[string]any{}}},
 		"read-fdt-ack-empty": {bacnetTestPacket(0x07, nil), "Read-Foreign-Device-Table-Ack", map[string]any{"FDT Entries": []map[string]any{}}},
 		"register-ttl-zero":  {bacnetTestPacket(0x05, []byte{0, 0}), "Register-Foreign-Device", map[string]any{"Time-To-Live": uint16(0)}},
-		"secure-bvll":        {bacnetTestPacket(0x0c, []byte{1, 2, 3}), "Secure-BVLL", map[string]any{}},
+		"secure-bvll":        {bacnetTestPacket(0x0c, make([]byte, 31)), "Secure-BVLL", map[string]any{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := bacnetReplayOne(t, c.wire)
 			require.Equal(t, "bacnet", e.Protocol)
 			require.Equal(t, "decoded", e.Status, e.Error)
 			require.Equal(t, "BACnet/IP "+c.summary, e.Summary)
-			session := map[string]any{"BVLC Function": c.wire[1]}
+			session := map[string]any{"BVLC Type": c.wire[0], "BVLC Function": c.wire[1]}
 			for k, v := range c.want {
 				session[k] = v
 			}
@@ -75,7 +76,7 @@ func TestBACnetForwardedNPDUQueryOwnership(t *testing.T) {
 			require.Len(t, all, 1)
 			e := all[0]
 			want := map[string]any{"BVLC Type": uint8(0x81), "BVLC Function": uint8(4), "BVLC Length": uint16(14), "NPDU Version": uint8(1), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is", "Original Source Address": "10.0.0.7", "Original Source Port": uint16(47809), "Complete BVLC PDU": bytes.Clone(wire)}
-			session := map[string]any{"BVLC Function": uint8(4), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is", "Original Source Address": "10.0.0.7", "Original Source Port": uint16(47809)}
+			session := map[string]any{"BVLC Type": uint8(0x81), "BVLC Function": uint8(4), "NPDU Control": uint8(0), "APDU": []byte{16, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": uint8(8), "Service": "Who-Is", "Original Source Address": "10.0.0.7", "Original Source Port": uint16(47809)}
 			fields, err := e.GetFields()
 			require.NoError(t, err)
 			require.Equal(t, want, fields)
@@ -99,7 +100,7 @@ func TestBACnetBVLLQueryOwnership(t *testing.T) {
 			e := all[0]
 			require.Equal(t, map[bool]string{false: "decoded", true: "deferred"}[deferred], e.Status)
 			want := map[string]any{"BVLC Type": uint8(0x81), "BVLC Function": uint8(5), "BVLC Length": uint16(6), "Time-To-Live": uint16(3600), "Complete BVLC PDU": bytes.Clone(wire)}
-			session := map[string]any{"BVLC Function": uint8(5), "Time-To-Live": uint16(3600)}
+			session := map[string]any{"BVLC Type": uint8(0x81), "BVLC Function": uint8(5), "Time-To-Live": uint16(3600)}
 			fields, err := e.GetFields()
 			require.NoError(t, err)
 			require.Equal(t, want, fields)
