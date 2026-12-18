@@ -531,7 +531,7 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 	})
 }
 
-func (c *CaptureConfig) assemblyWithTS(flow gopacket.Packet, networkLayer gopacket.SerializableLayer, tcp *layers.TCP, ts time.Time, supplied ...captureEvidence) {
+func (c *CaptureConfig) assemblyWithTS(flow gopacket.Packet, networkLayer gopacket.SerializableLayer, tcp *layers.TCP, ts time.Time, evidence captureEvidence) {
 	if c.DisableAssembly {
 		return
 	}
@@ -544,14 +544,21 @@ func (c *CaptureConfig) assemblyWithTS(flow gopacket.Packet, networkLayer gopack
 		}
 	}()
 	raw, _ := flow.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
-	evidence := packetEvidence(flow)
-	if len(supplied) > 0 {
-		evidence = supplied[0]
-	}
 	c.trafficPool.feedEvidence(raw, networkLayer, tcp, evidence, ts)
 }
 
-func (c *CaptureConfig) packetHandler(ctx context.Context, packet gopacket.Packet) {
+func (c *CaptureConfig) normalizer() *binParser {
+	if c.binParser != nil {
+		return c.binParser
+	}
+	return c.transportNormalizer
+}
+
+func (c *CaptureConfig) packetHandler(_ context.Context, packet gopacket.Packet) {
+	c.handlePacket(packet, false)
+}
+
+func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			if c.trafficPool != nil {
@@ -582,12 +589,11 @@ func (c *CaptureConfig) packetHandler(ctx context.Context, packet gopacket.Packe
 	if packet == nil {
 		return
 	}
-	normalizer := c.binParser
-	if normalizer == nil {
-		normalizer = c.transportNormalizer
-	}
-	if normalizer != nil {
-		packet = protocolAnalysisPacket(packet, normalizer.datagramDecodeAs)
+	if normalizer := c.normalizer(); normalizer != nil {
+		if !native {
+			packet = protocolAnalysisPacket(packet, normalizer.datagramDecodeAs)
+		}
+		// Account for fallback UDP/ICMP flows here, before networkPacket consumes ICMP.
 		var rejectedVersion *ipVersionError
 		if failure := packet.ErrorLayer(); failure != nil {
 			errors.As(failure.Error(), &rejectedVersion)

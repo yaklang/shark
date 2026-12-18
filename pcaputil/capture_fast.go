@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
@@ -76,8 +77,7 @@ func (c *CaptureConfig) emitUDPDatagramFromPacket(packet gopacket.Packet) {
 }
 
 // offlineDecoder reuses layer structs only when no caller can observe a packet.
-// TrafficPool copies every byte that outlives Feed. Unusual encapsulations keep
-// using gopacket's complete decoder (VLAN, tunnels and IPv6 extensions).
+// TrafficPool copies every byte that outlives Feed.
 type offlineDecoder struct {
 	conf      *CaptureConfig
 	link      layers.LinkType
@@ -88,9 +88,59 @@ type offlineDecoder struct {
 	tcp       layers.TCP
 	udp       layers.UDP
 	truncated bool
+	vlanIDs   [2]uint16
+	vlanDepth int
+	vlanPath  string
 }
 
 func (d *offlineDecoder) SetTruncated() { d.truncated = true }
+
+// Cache only the last tag stack. PCP and DEI do not identify a capture domain.
+func (d *offlineDecoder) vlanIP() ([]byte, gopacket.LayerType, string) {
+	data, kind := d.ethernet.Payload, d.ethernet.EthernetType
+	var ids [2]uint16
+	depth := 0
+	for kind == layers.EthernetTypeDot1Q || kind == layers.EthernetTypeQinQ {
+		if depth == len(ids) || len(data) < 4 {
+			return nil, 0, ""
+		}
+		ids[depth] = binary.BigEndian.Uint16(data) & 0xfff
+		depth++
+		kind = layers.EthernetType(binary.BigEndian.Uint16(data[2:]))
+		data = data[4:]
+	}
+	if kind != layers.EthernetTypeIPv4 && kind != layers.EthernetTypeIPv6 {
+		return nil, 0, ""
+	}
+	if ids != d.vlanIDs || depth != d.vlanDepth {
+		d.vlanIDs, d.vlanDepth = ids, depth
+		var buf [2 * len("/vlan:4095")]byte
+		path := buf[:0]
+		for _, id := range ids[:depth] {
+			path = strconv.AppendUint(append(path, "/vlan:"...), uint64(id), 10)
+		}
+		d.vlanPath = string(path)
+	}
+	return data, kind.LayerType(), d.vlanPath
+}
+
+// A complete Ethernet header always selects the Ethernet decoder. Without
+// an original-packet observer, go straight to the native packet view instead
+// of decoding all layers once just to discover the first layer's type.
+func (d *offlineDecoder) feedPacket(ctx context.Context, raw []byte, ci gopacket.CaptureInfo) bool {
+	raw = raw[:len(raw):len(raw)]
+	var packet gopacket.Packet
+	if n := d.conf.normalizer(); n != nil && d.link == layers.LinkTypeEthernet && len(raw) >= 14 {
+		packet = newProtocolPacket(raw, ci, layers.LayerTypeEthernet, n.datagramDecodeAs)
+		d.conf.handlePacket(packet, true)
+	} else {
+		packet = gopacket.NewPacket(raw, captureLinkDecoder(d.link), gopacket.DecodeOptions{Lazy: true, NoCopy: true, DecodeStreamsAsDatagrams: d.conf.binParser == nil})
+		packet.Metadata().CaptureInfo = ci
+		d.conf.packetHandler(ctx, packet)
+	}
+	_, tcp := packet.TransportLayer().(*layers.TCP)
+	return tcp
+}
 
 func (d *offlineDecoder) feed(ctx context.Context, raw []byte, ci gopacket.CaptureInfo) bool {
 	return d.feedWithEvidence(ctx, raw, ci, evidenceFrom(ci))
@@ -122,17 +172,14 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		return false
 	}
 	fallback := func() bool {
-		packet := gopacket.NewPacket(raw, captureLinkDecoder(d.link), gopacket.DecodeOptions{Lazy: true, NoCopy: true, DecodeStreamsAsDatagrams: d.conf.binParser == nil})
-		packet.Metadata().CaptureInfo = withEvidence(ci, evidence)
 		feeding = true
-		d.conf.packetHandler(ctx, packet)
-		_, tcp := packet.TransportLayer().(*layers.TCP)
-		return tcp
+		return d.feedPacket(ctx, raw, withEvidence(ci, evidence))
 	}
 	var network gopacket.SerializableLayer
 	var ethernet *layers.Ethernet
 	ipBytes := raw
 	var next gopacket.LayerType
+	var vlan string
 	switch d.link {
 	case layers.LinkTypeEthernet:
 		if err := d.ethernet.DecodeFromBytes(raw, d); err != nil {
@@ -140,6 +187,9 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 			return
 		}
 		ethernet, ipBytes, next = &d.ethernet, d.ethernet.Payload, d.ethernet.NextLayerType()
+		if ethernet.EthernetType == layers.EthernetTypeDot1Q || ethernet.EthernetType == layers.EthernetTypeQinQ {
+			ipBytes, next, vlan = d.vlanIP()
+		}
 	case layers.LinkTypeLinuxSLL:
 		if len(raw) >= 16 {
 			et := layers.EthernetType(binary.BigEndian.Uint16(raw[14:16]))
@@ -179,6 +229,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		}
 	}
 	var transport layers.IPProtocol
+	var payload []byte
 	switch next {
 	case layers.LayerTypeIPv4:
 		err := decodeProtocolIPv4(&d.ipv4, ipBytes, d)
@@ -189,8 +240,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 			return fallback()
 		}
 		if d.ipv4.FragOffset == 0 && d.ipv4.Flags&layers.IPv4MoreFragments == 0 {
-			network = &d.ipv4
-			transport = d.ipv4.Protocol
+			network, transport, payload = &d.ipv4, d.ipv4.Protocol, d.ipv4.Payload
 		}
 	case layers.LayerTypeIPv6:
 		err := decodeProtocolIPv6(&d.ipv6, ipBytes, d)
@@ -200,66 +250,83 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		if d.ipv6.Version != 6 || d.truncated {
 			return fallback()
 		}
-		network, transport = &d.ipv6, d.ipv6.NextHeader
+		network, transport, payload = &d.ipv6, d.ipv6.NextHeader, d.ipv6.Payload
 		if d.ipv6.HopByHop != nil {
 			transport = d.ipv6.HopByHop.NextHeader
 		}
 	}
-	if network != nil && transport == layers.IPProtocolTCP {
-		if err := d.tcp.DecodeFromBytes(network.(gopacket.NetworkLayer).LayerPayload(), d); err != nil {
+	payload = payload[:len(payload):len(payload)]
+	if transport == layers.IPProtocolTCP {
+		if err := d.tcp.DecodeFromBytes(payload, d); err != nil {
+			if vlan != "" {
+				return fallback()
+			}
 			d.conf.trafficPool.malformedPacket(err.Error())
 			return
+		}
+		if vlan != "" {
+			evidence.Ref.Domain.Encapsulation += vlan
 		}
 		feeding = true
 		d.conf.trafficPool.feedEvidence(ethernet, network, &d.tcp, evidence, ci.Timestamp)
 		return true
 	}
-	if network != nil && transport == layers.IPProtocolUDP && (d.conf.binParser != nil || len(d.conf.onUDPDatagram) > 0) {
-		if err := d.udp.DecodeFromBytes(network.(gopacket.NetworkLayer).LayerPayload(), d); err == nil {
-			selected := d.conf.binParser != nil && (d.conf.binParser.datagramDecodeAs[uint16(d.udp.DstPort)] != "" || d.conf.binParser.datagramDecodeAs[uint16(d.udp.SrcPort)] != "")
-			gpe := d.udp.DstPort == 4790 && d.udp.DstPort.LayerType() == gopacket.LayerTypePayload && observedVXLANGPE(d.udp.LayerPayload())
-			if !selected && (udpEncapsulation(d.udp.NextLayerType()) || gpe) {
-				return fallback()
-			}
-			if d.conf.binParser != nil && d.conf.binParser.l2tp3UDPNeedsPacket(network.(gopacket.NetworkLayer), &d.udp, evidence.Ref.Domain) {
-				return fallback()
-			}
-			feeding = true
-			if len(d.conf.onUDPDatagram) > 0 {
-				refs := evidence.refs
-				if len(refs) == 0 && evidence.Ref.Number != 0 {
-					refs = []PacketReference{evidence.Ref}
-				}
-				if len(refs) > 0 {
-					nl := network.(gopacket.NetworkLayer)
-					obs := UDPDatagramObservation{
-						Refs:            refs,
-						SourceIP:        nl.NetworkFlow().Src().String(),
-						DestinationIP:   nl.NetworkFlow().Dst().String(),
-						SourcePort:      uint16(d.udp.SrcPort),
-						DestinationPort: uint16(d.udp.DstPort),
-						Length:          d.udp.Length,
-						Payload:         d.udp.Payload,
-						Truncated:       d.truncated,
-						Timestamp:       ci.Timestamp,
-					}
-					for _, h := range d.conf.onUDPDatagram {
-						h(obs)
-					}
-				}
-			}
-			if d.conf.binParser != nil {
-				if !d.conf.binParser.config.DisableCrossTransportSync {
-					d.conf.trafficPool.synchronizeProtocolContext()
-				}
-				d.conf.binParser.datagramWithEvidence(network.(gopacket.NetworkLayer), &d.udp, ci, d.truncated, evidence)
-			}
-			return false
-		}
-		// A partial UDP layer can still produce an incomplete event through
-		// the original packet path. Preserve its behavior for decoder errors.
+	// A partial UDP header may still produce an incomplete event on the
+	// packet path. Keep its diagnostics and tunnel admission there.
+	if transport != layers.IPProtocolUDP || d.udp.DecodeFromBytes(payload, d) != nil {
+		return fallback()
 	}
-	return fallback()
+	nl := network.(gopacket.NetworkLayer)
+	// A UDP-only observer on the original untagged fast path sees the
+	// outer datagram even for L2TPv3. Preserve that subscription boundary.
+	n := d.conf.binParser
+	if n == nil && (vlan != "" || len(d.conf.onUDPDatagram) == 0) {
+		n = d.conf.transportNormalizer
+	}
+	selected := n != nil && (n.datagramDecodeAs[uint16(d.udp.DstPort)] != "" || n.datagramDecodeAs[uint16(d.udp.SrcPort)] != "")
+	gpe := d.udp.DstPort == 4790 && d.udp.DstPort.LayerType() == gopacket.LayerTypePayload && observedVXLANGPE(d.udp.LayerPayload())
+	if !selected && (udpEncapsulation(d.udp.NextLayerType()) || gpe) {
+		return fallback()
+	}
+	// Fallback decodes the tags itself. Commit the domain only after
+	// all tunnel checks, including domain-scoped L2TPv3 admission.
+	domain := evidence.Ref.Domain
+	domain.Encapsulation += vlan
+	if n != nil && n.l2tp3UDPNeedsPacket(nl, &d.udp, domain) {
+		return fallback()
+	}
+	evidence.Ref.Domain = domain
+	feeding = true
+	// Account for fast-path UDP flows here, even without a protocol subscriber.
+	if len(d.conf.onUDPDatagram) > 0 {
+		refs := evidence.refs
+		if len(refs) == 0 && evidence.Ref.Number != 0 {
+			refs = []PacketReference{evidence.Ref}
+		}
+		if len(refs) > 0 {
+			obs := UDPDatagramObservation{
+				Refs:            refs,
+				SourceIP:        nl.NetworkFlow().Src().String(),
+				DestinationIP:   nl.NetworkFlow().Dst().String(),
+				SourcePort:      uint16(d.udp.SrcPort),
+				DestinationPort: uint16(d.udp.DstPort),
+				Length:          d.udp.Length,
+				Payload:         d.udp.Payload,
+				Truncated:       d.truncated,
+				Timestamp:       ci.Timestamp,
+			}
+			for _, h := range d.conf.onUDPDatagram {
+				h(obs)
+			}
+		}
+	}
+	if d.conf.binParser != nil {
+		if !d.conf.binParser.config.DisableCrossTransportSync {
+			d.conf.trafficPool.synchronizeProtocolContext()
+		}
+		d.conf.binParser.datagramWithEvidence(nl, &d.udp, ci, d.truncated, evidence)
+	}
+	return false
 }
 
 func openOfflineFast(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper) error {
