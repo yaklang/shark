@@ -292,3 +292,52 @@ func TestPacketAnalyzerActiveFlows(t *testing.T) {
 	require.Equal(t, 1, a.ActiveFlows())
 	require.NoError(t, a.Close())
 }
+
+// On live capture the expiry ticker closes quiet datagram flows without
+// further packets, next to TCP, and ages them on the monotonic clock rather
+// than on packet timestamps.
+func TestFlowRecordsLiveDatagramExpiry(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	for _, workers := range []int{1, 3} {
+		var mu sync.Mutex
+		var records []*FlowRecord
+		a, err := NewPacketAnalyzer(
+			WithTCPReassemblyOptions(TCPReassemblyOptions{Workers: workers, IdleTimeout: 400 * time.Millisecond, AllowIncomplete: true}),
+			WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: 300 * time.Millisecond}),
+			WithOnProtocolMessage(func(*ProtocolEvent) {}),
+			WithOnFlowRecord(func(r *FlowRecord) { mu.Lock(); records = append(records, r); mu.Unlock() }))
+		require.NoError(t, err)
+		// Packet timestamps far from the wall clock, stepping by an hour.
+		w := &recordWire{t: t, a: a, now: time.Unix(1700000000, 0).UTC()}
+		w.tcp(c, s, 40000, 443, 1, 0, "S", "")
+		w.udp(c, s, 53000, 53, []byte("x"))
+		udpSeen := w.now.UnixNano()
+		w.now = w.now.Add(time.Hour)
+		w.icmp(c, s, 8)
+		require.Equal(t, 3, a.ActiveFlows(), "a packet clock step closes nothing")
+
+		require.Eventually(t, func() bool { return a.ActiveFlows() == 0 }, 5*time.Second, 20*time.Millisecond, "workers=%d", workers)
+		mu.Lock()
+		got := map[string]*FlowRecord{}
+		for _, r := range records {
+			got[r.Transport] = r
+		}
+		require.Len(t, records, 3, "workers=%d", workers)
+		mu.Unlock()
+		for _, transport := range []string{"tcp", "udp", "icmp"} {
+			require.Equal(t, "inactive", got[transport].CloseReason, "workers=%d %s", workers, transport)
+		}
+		require.Equal(t, udpSeen, got["udp"].LastSeenNs, "records keep capture time")
+		require.NoError(t, a.Close())
+		require.Len(t, records, 3)
+	}
+
+	// Replay ages flows on packet timestamps only: no wall-clock expiry.
+	w, records := recordAnalyzer(t, false, WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: time.Millisecond}))
+	w.udp(c, s, 53000, 53, []byte("x"))
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, 1, w.a.ActiveFlows())
+	require.Empty(t, *records)
+	require.NoError(t, w.a.Close())
+	require.Equal(t, "ctx-canceled", (*records)[0].CloseReason)
+}

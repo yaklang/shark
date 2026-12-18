@@ -80,7 +80,7 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 	conf.Context = ctx
 	pool := newTrafficPool(ctx, conf.tcpPoolOptions())
 	pool.captureAccountingAvailable = true
-	conf.trafficPool, pool.captureConf = pool, conf
+	pool.bindCapture(conf)
 	defer func() {
 		pool.Close()
 		cancel()

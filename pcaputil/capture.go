@@ -225,7 +225,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 		resultErr = errors.Join(resultErr, conf.finishBinParser())
 	}()
 
-	conf.trafficPool.captureConf = conf
+	conf.trafficPool.bindCapture(conf)
 	for _, p := range conf.onPoolCreated {
 		p(conf.trafficPool)
 	}
