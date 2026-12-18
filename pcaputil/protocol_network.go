@@ -1482,6 +1482,10 @@ func dhcp6Options(w []byte, depth, limit int) ([]map[string]any, error) {
 				return nil, fmt.Errorf("DHCPv6 status length")
 			}
 			o["Status"], o["Message"] = binary.BigEndian.Uint16(b), string(b[2:])
+		case 16:
+			dhcp6VendorClass(o, b, limit)
+		case 39:
+			dhcpClientFQDN(o, b, true)
 		case 9:
 			inner, err := decodeDHCPv6(b, depth+1, limit)
 			if err != nil {
@@ -1499,6 +1503,27 @@ func dhcp6Options(w []byte, depth, limit int) ([]map[string]any, error) {
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+func dhcp6VendorClass(o map[string]any, b []byte, limit int) {
+	if len(b) < 6 {
+		return
+	}
+	enterprise := binary.BigEndian.Uint32(b)
+	var classes []string
+	for b = b[4:]; len(b) > 0; {
+		if len(b) < 2 || len(classes) >= limit {
+			return
+		}
+		n := int(binary.BigEndian.Uint16(b))
+		b = b[2:]
+		if n > len(b) {
+			return
+		}
+		classes = append(classes, string(b[:n]))
+		b = b[n:]
+	}
+	o["Enterprise Number"], o["Vendor Class"] = enterprise, classes
 }
 
 func unsupportedNetworkDecode(p gopacket.Packet) bool {
