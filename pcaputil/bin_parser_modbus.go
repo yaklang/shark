@@ -45,7 +45,7 @@ func probeModbus(w []byte, limit int) ProbeResult {
 	}
 	fc := w[7] & 0x7f
 	switch fc {
-	case 1, 2, 3, 4, 5, 6, 15, 16:
+	case 1, 2, 3, 4, 5, 6, 15, 16, 43:
 	default:
 		return ProbeResult{Verdict: ProbeReject}
 	}
@@ -58,6 +58,11 @@ func probeModbus(w []byte, limit int) ProbeResult {
 			return ProbeResult{Verdict: ProbeReject}
 		}
 		need = 9
+	} else if fc == 43 {
+		if n < 5 {
+			return ProbeResult{Verdict: ProbeReject}
+		}
+		need = 11
 	} else if fc <= 4 && n != 6 {
 		if n < 4 {
 			return ProbeResult{Verdict: ProbeReject}
@@ -76,7 +81,10 @@ func probeModbus(w []byte, limit int) ProbeResult {
 	if len(w) < need {
 		return probeNeed("modbus", "tcp", len(w), min(limit, need))
 	}
-	if w[7]&0x80 == 0 {
+	if fc == 43 && w[7]&0x80 == 0 && (w[8] != modbusMEIDeviceID || w[9] < 1 || w[9] > 4) {
+		return ProbeResult{Verdict: ProbeReject}
+	}
+	if w[7]&0x80 == 0 && fc != 43 {
 		if fc <= 4 && n != 6 {
 			if int(w[8]) != n-3 || w[8] == 0 || fc >= 3 && w[8]%2 != 0 {
 				return ProbeResult{Verdict: ProbeReject}
@@ -146,6 +154,8 @@ func modbusFCName(fc byte) string {
 		return "Write Multiple Coils"
 	case 16:
 		return "Write Multiple Registers"
+	case 43:
+		return "Read Device Identification"
 	default:
 		return fmt.Sprintf("FC %d", fc)
 	}
@@ -167,7 +177,7 @@ func (s *binModbus) consume(dir int, raw []byte) (map[string]any, error) {
 	exc := fc&0x80 != 0
 	base := fc & 0x7f
 	switch base {
-	case 1, 2, 3, 4, 5, 6, 15, 16:
+	case 1, 2, 3, 4, 5, 6, 15, 16, 43:
 	default:
 		return nil, fmt.Errorf("modbus: unsupported function %d", fc)
 	}
@@ -191,7 +201,11 @@ func (s *binModbus) consume(dir int, raw []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if response && matched && !exc {
-		if base <= 4 {
+		if base == 43 {
+			if [2]byte(raw[8:10]) != [2]byte(req.addressValue[:2]) {
+				return nil, fmt.Errorf("modbus: response MEI type or read device ID code differs from request")
+			}
+		} else if base <= 4 {
 			quantity := int(binary.BigEndian.Uint16(req.addressValue[2:]))
 			expected := (quantity + 7) / 8
 			if base >= 3 {
@@ -236,7 +250,9 @@ func (s *binModbus) consume(dir int, raw []byte) (map[string]any, error) {
 		if !matched && len(s.pending) >= sessionCollectionLimit(s.maxPending) {
 			return nil, protocolError(ErrResourceExceeded, "Modbus pending transaction budget exceeded")
 		}
-		s.pending[tid] = modbusRequest{direction: dir, unit: unit, function: base, name: name, addressValue: [4]byte(raw[8:12])}
+		req := modbusRequest{direction: dir, unit: unit, function: base, name: name}
+		copy(req.addressValue[:], raw[8:])
+		s.pending[tid] = req
 		out["Role"] = "request"
 	}
 	return out, nil
@@ -252,6 +268,9 @@ func validateModbusPDU(pdu []byte, response bool) error {
 			return fmt.Errorf("modbus: invalid exception length")
 		}
 		return nil
+	}
+	if fc == 43 {
+		return modbusDeviceID(nil, body, response)
 	}
 	if response && fc <= 4 {
 		if int(body[0]) != len(body)-1 || body[0] == 0 || fc >= 3 && body[0]%2 != 0 {
@@ -297,6 +316,10 @@ func validateModbusPDU(pdu []byte, response bool) error {
 // Reads answer with a byte count and data, writes echo address and value or
 // quantity. Register contents are listed; coil bitmaps stay in Function Data.
 func projectModbusData(out map[string]any, fc byte, body []byte, response bool) {
+	if fc == 43 {
+		_ = modbusDeviceID(out, body, response)
+		return
+	}
 	if response && fc <= 4 {
 		out["Byte Count"] = int(body[0])
 		if fc >= 3 {
