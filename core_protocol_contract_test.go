@@ -3,6 +3,8 @@ package shark_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -161,6 +163,76 @@ func TestCoreContractQUICJA4(t *testing.T) {
 	require.Equal(t, "fba031624cba821977f6958075edb4fa", contractAt[string](t, client.Session, "JA3"))
 	server := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "JA3S") })
 	require.Equal(t, "f4febc55ea12b31ae17cfb7e614afda8", contractAt[string](t, server.Session, "JA3S"))
+}
+
+// Without TLS secrets, QUIC Initial packets still expose the ClientHello and
+// ServerHello. Expected values are TShark 4.4.19 output for the same captures.
+func TestCoreContractQUICInitial(t *testing.T) {
+	raw, err := trafficfixture.ReadFile("testdata/quic-initial/tshark-hellos.json")
+	require.NoError(t, err)
+	var expected struct {
+		Captures map[string]struct {
+			ClientHellos []struct {
+				ClientRandom string   `json:"client_random"`
+				SNI          string   `json:"sni"`
+				ALPN         []string `json:"alpn"`
+				JA4          string   `json:"ja4"`
+				JA3          string   `json:"ja3"`
+			} `json:"client_hellos"`
+			ServerHellos []struct {
+				ClientPort int    `json:"client_port"`
+				JA3S       string `json:"ja3s"`
+			} `json:"server_hellos"`
+		} `json:"captures"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &expected))
+	require.Len(t, expected.Captures, 3)
+	for name, want := range expected.Captures {
+		t.Run(name, func(t *testing.T) {
+			events := contractEvents(t, "testdata/quic-initial/"+name, "quic")
+			clients := map[string]*shark.Event{}
+			servers := map[string]string{}
+			for _, e := range events {
+				if contractHas(e.Session, "JA4") {
+					clients[contractAt[string](t, e.Session, "Client Random")] = e
+				}
+				if contractHas(e.Session, "JA3S") {
+					port := e.Destination[strings.LastIndexByte(e.Destination, ':')+1:]
+					servers[port] = contractAt[string](t, e.Session, "JA3S")
+				}
+			}
+			require.Len(t, clients, len(want.ClientHellos))
+			for _, hello := range want.ClientHellos {
+				e := clients[hello.ClientRandom]
+				require.NotNil(t, e, hello.ClientRandom)
+				require.Equal(t, "decoded", e.Status)
+				require.Equal(t, hello.SNI, contractAt[string](t, e.Session, "SNI"))
+				require.Equal(t, hello.ALPN, contractAt[[]string](t, e.Session, "Offered ALPN"))
+				require.Equal(t, hello.JA4, contractAt[string](t, e.Session, "JA4"))
+				require.Equal(t, hello.JA3, contractAt[string](t, e.Session, "JA3"))
+			}
+			require.Len(t, servers, len(want.ServerHellos))
+			for _, hello := range want.ServerHellos {
+				require.Equal(t, hello.JA3S, servers[fmt.Sprint(hello.ClientPort)])
+			}
+		})
+	}
+
+	// RFC 9000 6.2: a Version Negotiation without the attempted version ends
+	// that attempt; the client's v1 restart is a separate connection.
+	events := contractEvents(t, "testdata/quic-initial/quic-go-handshakes.pcap", "quic")
+	vn := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "Version Negotiation" })
+	require.True(t, contractAt[bool](t, vn.Session, "Attempt Abandoned"))
+	versions := contractAt[[]uint32](t, vn.Session, "Supported Versions")
+	require.Contains(t, versions, uint32(1))
+	require.NotContains(t, versions, uint32(0x6b3343cf))
+	restart := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["SNI"] == "vn.omniel.test" && e.Session["Version"] == uint32(1) && contractHas(e.Session, "JA3S")
+	})
+	require.NotEqual(t, vn.FlowID, restart.FlowID)
+	retry := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Retry Integrity Verified"] == true })
+	server := contractFind(t, events, func(e *shark.Event) bool { return e.FlowID == retry.FlowID && contractHas(e.Session, "JA3S") })
+	require.Equal(t, "omniel.test", contractAt[string](t, server.Session, "SNI"))
 }
 
 func TestCoreContractDNS(t *testing.T) {
