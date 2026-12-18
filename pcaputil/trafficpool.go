@@ -213,7 +213,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if !valid {
 		return
 	}
-	size, flags := ipLength(networkLayer, []int{len(tcp.Contents), len(tcp.Payload)}), tcpFlagByte(tcp)
+	size, flags := ipLength(networkLayer, len(tcp.Contents)+len(tcp.Payload)), tcpFlagByte(tcp)
 	var ts time.Time
 	if len(tss) > 0 {
 		ts = tss[0]
