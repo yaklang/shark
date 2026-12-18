@@ -241,6 +241,9 @@ func (q *binQUIC) feedCrypto(dir, space int, off uint64, data []byte, info map[s
 		if b[0] == 1 || b[0] == 2 {
 			projectTLSFingerprints(info, b[0], b[4:n], 'q')
 		}
+		if b[0] == 1 {
+			projectOfferedALPN(info, b[4:n])
+		}
 		at += n
 	}
 	if space == quicSpaceHandshake && next.app[dir] && (at < len(a.data) || len(a.pending) > 0) {

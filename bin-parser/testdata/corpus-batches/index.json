@@ -128320,6 +128320,47 @@
         "testdata/enterprise-traffic-analysis/redline-infostealer-2023-07/capture.pcap": "redline-infostealer-2023-07/capture.pcap",
         "testdata/enterprise-traffic-analysis/redline-infostealer-2023-07/manifest.json": "redline-infostealer-2023-07/manifest.json"
       }
+    },
+    {
+      "id": "validation-quic-initial-20261218",
+      "kind": "validation",
+      "source_sha": "32a15ecf9ab17fedcf76341fa4ffdd33ad684e98",
+      "file": "validation-quic-initial-20261218.zip",
+      "sha256": "444d61ba78959e2c624bf97cd45dd498c6bb7169b520fe74895cd7694af5257c",
+      "password": "bin-parser",
+      "members": {
+        "chromium-http3.pcap": {
+          "sha256": "31b86db77c85ac72918ca5b866a7a337b0238b593b6f3e6e0c4a5a47d277be90",
+          "bytes": 966497
+        },
+        "curl-http3.pcap": {
+          "sha256": "da179270c28089eaf44b67e5227a162588a4a8c795a48702d3018cbc412c3761",
+          "bytes": 194102
+        },
+        "quic-go-handshakes.go": {
+          "sha256": "1b31f6b7145597e7eb3e8bde483712c3191a2176905099fda08eadf6fe7f2275",
+          "bytes": 2483
+        },
+        "quic-go-handshakes.pcap": {
+          "sha256": "cb0718a4d09267639503a6cb22edb43441f347985d7820e5e3d5b47db805f36a",
+          "bytes": 89222
+        },
+        "tshark-hellos.json": {
+          "sha256": "81b0cba83cbb62c24922e4ca84e947dccecce736d195f081e44ccb4f20b7c912",
+          "bytes": 8035
+        },
+        "validation/expected.json": {
+          "sha256": "8e574f9a9621595334c66b80ca5ddeaa105edffeb7ae0b954e4ba92e92656818",
+          "bytes": 4022
+        }
+      },
+      "aliases": {
+        "testdata/quic-initial/chromium-http3.pcap": "chromium-http3.pcap",
+        "testdata/quic-initial/curl-http3.pcap": "curl-http3.pcap",
+        "testdata/quic-initial/quic-go-handshakes.go": "quic-go-handshakes.go",
+        "testdata/quic-initial/quic-go-handshakes.pcap": "quic-go-handshakes.pcap",
+        "testdata/quic-initial/tshark-hellos.json": "tshark-hellos.json"
+      }
     }
   ],
   "schema_version": 2,
