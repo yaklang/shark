@@ -166,17 +166,32 @@ func (f *binFlow) frameQUIC(w []byte) (int, *binSpec, error) {
 	return h.size, f.a.specs["application-layer.quic/QUIC"], nil
 }
 
+func quicMissingKeysError() error {
+	return &ProtocolError{Kind: ErrEncrypted, Message: "QUIC payload is protected; keys were not provided"}
+}
+
+func quicMissingKeys(info map[string]any, reason string) (map[string]any, error) {
+	info["Encrypted"], info["Protected Payload"] = true, true
+	info["Missing Keys"], info["Key Reason"] = true, reason
+	return info, quicMissingKeysError()
+}
+
 func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) {
 	if dir < 0 || dir > 1 {
 		return nil, fmt.Errorf("quic: invalid direction")
 	}
 
-	if max <= 0 {
-		max = 64
-	}
 	h, err := q.wireHeader(raw, dir)
 	if err != nil {
 		return nil, err
+	}
+	return q.consumePacket(dir, raw, max, h, false)
+}
+
+// The datagram walker has already resolved the CID and packet boundary.
+func (q *binQUIC) consumePacket(dir int, raw []byte, max int, h quicHdr, view bool) (map[string]any, error) {
+	if max <= 0 {
+		max = 64
 	}
 	if h.size > len(raw) || h.payloadOff > h.size {
 		return nil, protocolError(ErrMalformedMessage, "truncated QUIC packet payload")
@@ -195,15 +210,20 @@ func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) 
 			q.scid = append([]byte(nil), h.scid...)
 		}
 	}
-	info := map[string]any{
-		"Packet Name":         h.typeName,
-		"Version":             h.version,
-		"DCID":                append([]byte(nil), h.dcid...),
-		"SCID":                append([]byte(nil), h.scid...),
-		"Packet Number Space": quicSpaceName(h.space),
-		"Connection State":    q.state,
-		"Header Form":         "long",
+	// Short headers use only existing application keys. A missing key
+	// needs neither a trial keyring nor a public session for a borrowed view.
+	var missing string
+	if !h.long && q.keys != nil && q.decryptedSource == "" {
+		_, missing = q.keysFor(dir, h)
+		if missing != "" && view {
+			return map[string]any{"Encrypted": true}, quicMissingKeysError()
+		}
 	}
+	info := make(map[string]any, 18)
+	info["Packet Name"], info["Version"] = h.typeName, h.version
+	info["DCID"], info["SCID"] = append([]byte(nil), h.dcid...), append([]byte(nil), h.scid...)
+	info["Packet Number Space"], info["Connection State"] = quicSpaceName(h.space), q.state
+	info["Header Form"] = "long"
 	defer func() {
 		// Only the authenticated packet's own selected QUIC connection may
 		// repeat earlier TLS observations. CID text alone is not a match.
@@ -273,17 +293,16 @@ func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) 
 		info["Encrypted"], info["Protected Payload"], info["Early Data Decision"] = true, true, "rejected"
 		return info, protocolError(ErrContextRequired, quicEarlyRejected)
 	}
+	if missing != "" {
+		return quicMissingKeys(info, missing)
+	}
 	candidate, oldInitial, candidateError := q.protectionCandidate(dir, h)
 	if candidateError != nil {
 		return info, candidateError
 	}
 	tk, reason := candidate.keysFor(dir, h)
 	if tk == nil {
-		info["Encrypted"] = true
-		info["Protected Payload"] = true
-		info["Missing Keys"] = true
-		info["Key Reason"] = reason
-		return info, protocolError(ErrEncrypted, "QUIC payload is protected; keys were not provided")
+		return quicMissingKeys(info, reason)
 	}
 	protection, uerr := q.unprotectEpochs(dir, raw, h, tk, candidate.keys)
 
@@ -392,7 +411,7 @@ func (q *binQUIC) consume(dir int, raw []byte, max int) (map[string]any, error) 
 	q.observePN(q.space(dir, h.space), pn, info)
 	previousEarly := q.applyingEarly
 	q.applyingEarly = q.native && q.alpn == "h3" && h.typeName == "0-RTT"
-	info, err = q.finishFrames(dir, h.space, frames, info, max)
+	info, err := q.finishFrames(dir, h.space, frames, info, max)
 	q.applyingEarly = previousEarly
 	if err == nil || isRecoverableH3ObservationError(err) {
 		q.observeEarlyPacketOrder(dir, h, pn)
