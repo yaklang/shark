@@ -224,6 +224,8 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 			if d.conf.binParser != nil && d.conf.binParser.l2tp3UDPNeedsPacket(network.(gopacket.NetworkLayer), &d.udp, evidence.Ref.Domain) {
 				return fallback()
 			}
+			src, dst, size := ipEndpoints(network, len(d.udp.Contents)+len(d.udp.Payload))
+			d.conf.observeDatagram(evidence.Ref.Domain, 0, layers.IPProtocolUDP, src, dst, uint16(d.udp.SrcPort), uint16(d.udp.DstPort), size, ci.Timestamp)
 			feeding = true
 			if len(d.conf.onUDPDatagram) > 0 {
 				refs := evidence.refs

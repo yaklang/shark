@@ -71,6 +71,7 @@ type CaptureConfig struct {
 	onEveryPacket               []func(packet gopacket.Packet)
 	beforeTransportPacket       []func(gopacket.Packet)
 	onUDPDatagram               []func(UDPDatagramObservation)
+	flowRecords                 *flowRecorder
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool
@@ -582,6 +583,7 @@ func (c *CaptureConfig) packetHandler(ctx context.Context, packet gopacket.Packe
 	if packet == nil {
 		return
 	}
+	c.observePacketDatagram(packet)
 	normalizer := c.binParser
 	if normalizer == nil {
 		normalizer = c.transportNormalizer
