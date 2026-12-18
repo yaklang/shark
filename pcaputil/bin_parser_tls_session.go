@@ -484,6 +484,9 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 			if b[0] == 1 || b[0] == 2 {
 				projectTLSFingerprints(info, b[0], b[4:n], 't')
 			}
+			if b[0] == 1 {
+				projectOfferedALPN(info, b[4:n])
+			}
 			t.handshake[dir] = b[n:]
 			// Any remainder was contributed by this record; earlier records
 			// ended inside the message just consumed.

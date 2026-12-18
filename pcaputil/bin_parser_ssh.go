@@ -468,6 +468,9 @@ func (s *binSSH) consumeMessage(dir int, raw []byte) (map[string]any, error) {
 		info["Offered MAC S2C"] = lists.MACS2C
 		info["Offered Compression C2S"] = lists.CompC2S
 		info["Offered Compression S2C"] = lists.CompS2C
+		if s.clientKnown {
+			sshProjectHASSH(info, lists, dir == s.client)
+		}
 		if wf, ok := initial["Wire Fields"].(map[string]any); ok {
 			if p, ok := wf["Payload"].(map[string]any); ok {
 				for _, key := range []string{"Languages C2S", "Languages S2C", "First Kex Packet Follows", "Reserved"} {
@@ -555,6 +558,18 @@ func sshCurrentMessageRanges(info, initial map[string]any, kexInit bool) {
 	if len(ranges) > 0 {
 		info["Wire Field Ranges"] = ranges
 	}
+}
+
+// sshProjectHASSH adds the HASSH fingerprint of a client KEXINIT, or
+// HASSHServer of a server one: the MD5 of the sender's key exchange,
+// encryption, MAC and compression lists for its sending direction, joined by
+// ';' (github.com/salesforce/hassh).
+func sshProjectHASSH(info map[string]any, l sshKexLists, client bool) {
+	key, s := "HASSH", l.Kex+";"+l.EncC2S+";"+l.MACC2S+";"+l.CompC2S
+	if !client {
+		key, s = "HASSHServer", l.Kex+";"+l.EncS2C+";"+l.MACS2C+";"+l.CompS2C
+	}
+	info[key], info[key+" String"] = tlsMD5(s), s
 }
 
 func sshParseKexInit(body []byte) (sshKexLists, error) {
