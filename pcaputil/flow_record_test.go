@@ -224,15 +224,22 @@ func TestFlowRecordsCountFinalACK(t *testing.T) {
 	require.NoError(t, w.a.Close())
 	require.Len(t, *records, 2)
 
-	// On live capture the expiry ticker delivers it without further packets.
-	var mu sync.Mutex
-	var live []*FlowRecord
-	a, err := NewPacketAnalyzer(WithOnProtocolMessage(func(*ProtocolEvent) {}), WithOnFlowRecord(func(r *FlowRecord) { mu.Lock(); live = append(live, r); mu.Unlock() }))
-	require.NoError(t, err)
-	w = &recordWire{t: t, a: a, now: time.Now().Add(-10 * time.Second)}
-	w.closeTCP(c, s)
-	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(live) == 1 }, 5*time.Second, 50*time.Millisecond)
-	require.NoError(t, a.Close())
+	// On live capture the expiry ticker, or the worker flush loop, delivers
+	// it without further packets.
+	for _, workers := range []int{1, 2} {
+		var mu sync.Mutex
+		var live []*FlowRecord
+		a, err := NewPacketAnalyzer(WithTCPReassemblyWorkers(workers), WithOnProtocolMessage(func(*ProtocolEvent) {}), WithOnFlowRecord(func(r *FlowRecord) { mu.Lock(); live = append(live, r); mu.Unlock() }))
+		require.NoError(t, err)
+		w = &recordWire{t: t, a: a, now: time.Now().Add(-10 * time.Second)}
+		w.closeTCP(c, s)
+		require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(live) == 1 }, 5*time.Second, 50*time.Millisecond, "workers=%d", workers)
+		require.NoError(t, a.Close())
+		mu.Lock()
+		require.Len(t, live, 1)
+		require.Equal(t, [2]any{"fin", [2]uint64{3, 2}}, [2]any{live[0].CloseReason, live[0].Packets})
+		mu.Unlock()
+	}
 
 	// Close delivers lingering records with reason fin.
 	w, records = recordAnalyzer(t, false, WithTCPReassemblyWorkers(2))
@@ -316,13 +323,14 @@ func TestFlowRecordsLiveDatagramExpiry(t *testing.T) {
 		w.icmp(c, s, 8)
 		require.Equal(t, 3, a.ActiveFlows(), "a packet clock step closes nothing")
 
-		require.Eventually(t, func() bool { return a.ActiveFlows() == 0 }, 5*time.Second, 20*time.Millisecond, "workers=%d", workers)
+		// A flow leaves ActiveFlows just before its record is delivered.
+		require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(records) == 3 }, 5*time.Second, 20*time.Millisecond, "workers=%d", workers)
+		require.Zero(t, a.ActiveFlows())
 		mu.Lock()
 		got := map[string]*FlowRecord{}
 		for _, r := range records {
 			got[r.Transport] = r
 		}
-		require.Len(t, records, 3, "workers=%d", workers)
 		mu.Unlock()
 		for _, transport := range []string{"tcp", "udp", "icmp"} {
 			require.Equal(t, "inactive", got[transport].CloseReason, "workers=%d %s", workers, transport)
