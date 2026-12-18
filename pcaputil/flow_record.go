@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket"
@@ -21,6 +22,11 @@ import (
 // sender of the first observed packet, or of the SYN when the TCP opening
 // was captured. Field names, types and order match Omniel's
 // pipeline.FlowRecord, so a struct conversion copies it.
+//
+// A TCP flow closed by FIN in both directions is delivered when the ACK of
+// the last FIN arrives, so that ACK is counted, or once the capture clock
+// passes its last packet by tcpFinalACKGrace (one second), whichever comes
+// first. Packets of the closed connection after that are not counted.
 type FlowRecord struct {
 	// CommunityID is the Community ID v1 (seed 0) of the client->server tuple.
 	CommunityID string
@@ -31,7 +37,7 @@ type FlowRecord struct {
 	// ICMP flows carry the Community ID port equivalents: the client's type,
 	// then the counterpart type of a request/reply pair or the code.
 	SrcPort, DstPort uint16
-	// VLAN is the outermost 802.1Q ID of the first packet; TCP flows report 0.
+	// VLAN is the outermost 802.1Q ID of the first packet.
 	VLAN        uint16
 	FirstSeenNs int64 // capture time, Unix nanoseconds UTC
 	LastSeenNs  int64
@@ -94,6 +100,7 @@ func (c *CaptureConfig) records() *flowRecorder {
 
 // flowRecorder is shared by the capture goroutine and TCP workers.
 type flowRecorder struct {
+	active         atomic.Int64 // len(flows), readable without mu
 	mu             sync.Mutex
 	handlers       []func(*FlowRecord)
 	limits         FlowRecordLimits
@@ -207,6 +214,7 @@ func (r *flowRecorder) open(k datagramKey, now int64, clientIsA bool, vlan uint1
 	}
 	f := &datagramFlow{key: k, first: now, last: now, clientIsA: clientIsA, vlan: vlan}
 	r.flows[k] = f
+	r.active.Add(1)
 	return f
 }
 
@@ -253,6 +261,7 @@ func (r *flowRecorder) expire(now int64) {
 func (r *flowRecorder) retire(f *datagramFlow, reason TrafficFlowCloseReason) {
 	r.unlink(f)
 	delete(r.flows, f.key)
+	r.active.Add(-1)
 	r.deliver(f.record(reason))
 }
 
@@ -306,6 +315,7 @@ func (t *TrafficFlow) tcpRecord(reason TrafficFlowCloseReason) *FlowRecord {
 		DstIP:       dst.String(),
 		SrcPort:     uint16(c.local.Port),
 		DstPort:     uint16(s.local.Port),
+		VLAN:        t.vlan,
 		FirstSeenNs: t.firstSeen,
 		LastSeenNs:  t.lastSeen,
 		Packets:     [2]uint64{c.packets, s.packets},
@@ -317,6 +327,60 @@ func (t *TrafficFlow) tcpRecord(reason TrafficFlowCloseReason) *FlowRecord {
 		rec.ApplicationProtocol = t.binState.protocol
 	}
 	return rec
+}
+
+// tcpFinalACKGrace bounds how long a FIN-closed flow's record waits for the
+// ACK of the last FIN.
+const tcpFinalACKGrace = time.Second
+
+// closeRecord delivers the record of a closing flow. A FIN close lingers for
+// the final ACK; see FlowRecord.
+func (t *TrafficFlow) closeRecord(r *flowRecorder, reason TrafficFlowCloseReason) {
+	p := t.pool
+	if reason != TrafficFlowCloseReason_FIN || p.closed || t.lastSeen == 0 {
+		r.emit(t.tcpRecord(reason))
+		return
+	}
+	t.recordPending = true
+	p.lingering = append(p.lingering, lingeringRecord{t, t.lastSeen + int64(tcpFinalACKGrace)})
+}
+
+// lingeringRecord is a FIN-closed flow whose record is due at capture time
+// due, Unix nanoseconds.
+type lingeringRecord struct {
+	flow *TrafficFlow
+	due  int64
+}
+
+// finishRecord delivers a lingering FIN record, once.
+func (t *TrafficFlow) finishRecord() {
+	if !t.recordPending {
+		return
+	}
+	t.recordPending = false
+	t.pool.captureConf.flowRecords.emit(t.tcpRecord(TrafficFlowCloseReason_FIN))
+}
+
+// flushRecords delivers the lingering FIN records due by now, capture time in
+// Unix nanoseconds. Called with p.mu held.
+func (p *TrafficPool) flushRecords(now int64) {
+	for len(p.lingering) > 0 && p.lingering[0].due <= now {
+		f := p.lingering[0].flow
+		p.lingering[0], p.lingering = lingeringRecord{}, p.lingering[1:]
+		f.finishRecord()
+	}
+	if len(p.lingering) == 0 {
+		p.lingering = nil
+	}
+}
+
+// liveFlows counts TCP flows admitted to the reassembly table that have not
+// closed. Worker pools share their coordinator's counter.
+func (p *TrafficPool) liveFlows() *atomic.Int64 {
+	if p.owner != nil {
+		return &p.owner.openFlows
+	}
+	return &p.openFlows
 }
 
 // observeTCP counts one packet sent on conn.
@@ -336,7 +400,10 @@ func (t *TrafficFlow) observeTCP(conn *TrafficConnection, ts time.Time, ipBytes 
 	}
 }
 
-const tcpSYNFlag = 2
+const (
+	tcpSYNFlag = 2
+	tcpACKFlag = 16
+)
 
 func tcpFlagByte(tcp *layers.TCP) uint8 {
 	var f uint8
