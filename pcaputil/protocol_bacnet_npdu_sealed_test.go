@@ -24,8 +24,45 @@ type bacnetBoundaryAnswer struct {
 		QueryError                            string `json:"query_error"`
 		ResponseTo                            uint64 `json:"response_to"`
 		TransactionID                         uint64 `json:"transaction_id"`
+		// Offset of the APDU in Raw; zero when the NPDU carries a
+		// network-layer message instead.
+		apduAt int
 	}
 	Packets int
+}
+
+type bacnetBoundaryProjection struct {
+	apduAt          int
+	fields, session map[string]any
+}
+
+// The frozen answers predate routed and network-layer NPDUs in the default
+// profile and refuse them. The NPDU is now read in full, so the routing bytes
+// of these first datagrams are no longer read as APDU: each is decoded at its
+// real APDU, as TShark 4.4.19 does (bacnet.snet/sadr_mstp, bacnet.dnet/
+// dadr_mstp/hopc, bacnet.mesgtyp; bacapp.unconfirmed_service 8). The
+// second, local datagram of every case keeps its frozen answer.
+var bacnetBoundaryRouted = map[string]bacnetBoundaryProjection{
+	"source-trap-priority3":     bacnetBoundaryWhoIs([]byte{1, 11, 0, 5, 1, 12}, map[string]any{"Source Network": 5, "Source MAC": "0c"}),
+	"source-trap-readproperty":  bacnetBoundaryWhoIs([]byte{1, 8, 0, 5, 1, 12}, map[string]any{"Source Network": 5, "Source MAC": "0c"}),
+	"source-trap-writeproperty": bacnetBoundaryWhoIs([]byte{1, 8, 0, 5, 1, 15}, map[string]any{"Source Network": 5, "Source MAC": "0f"}),
+	"destination-routed":        bacnetBoundaryWhoIs([]byte{1, 32, 0, 5, 1, 12, 255}, map[string]any{"Destination Network": 5, "Destination MAC": "0c", "Hop Count": 255}),
+	"network-message": {0,
+		map[string]any{"BVLC Type": 129, "BVLC Function": 11, "BVLC Length": 7, "NPDU Version": 1, "NPDU Control": 128, "Network Message Type": 0, "Network Message": "Who-Is-Router-To-Network", "Complete BVLC PDU": []byte{0x81, 11, 0, 7, 1, 0x80, 0}},
+		map[string]any{"BVLC Function": 11, "NPDU Control": 128, "Network Message Type": 0, "Network Message": "Who-Is-Router-To-Network"}},
+}
+
+func bacnetBoundaryWhoIs(npdu []byte, route map[string]any) bacnetBoundaryProjection {
+	wire := bacnetTestPacket(11, append(bytes.Clone(npdu), 0x10, 8))
+	session := map[string]any{"BVLC Function": 11, "NPDU Control": npdu[1], "APDU": []byte{0x10, 8}, "APDU Type": "Unconfirmed-Request", "Service Choice": 8, "Service": "Who-Is"}
+	for k, v := range route {
+		session[k] = v
+	}
+	fields := map[string]any{"BVLC Type": 129, "BVLC Length": len(wire), "NPDU Version": 1, "Complete BVLC PDU": wire}
+	for k, v := range session {
+		fields[k] = v
+	}
+	return bacnetBoundaryProjection{4 + len(npdu), fields, session}
 }
 
 func bacnetBoundaryRead(t *testing.T, name string) []byte {
@@ -86,6 +123,16 @@ func bacnetBoundaryInput(t *testing.T, c mmsISOCase) ([]byte, bacnetBoundaryAnsw
 	require.NoError(t, d.Decode(&a))
 	require.Equal(t, c.Packets, a.Packets)
 	require.Len(t, a.Events, a.Packets)
+	for i := range a.Events {
+		a.Events[i].apduAt = 6
+	}
+	if routed, ok := bacnetBoundaryRouted[c.ID]; ok {
+		w := &a.Events[0]
+		require.Equal(t, "unrecognized", w.Status, "frozen refusal being projected")
+		w.Protocol, w.Profile, w.Status, w.ExpertCode, w.QueryError = "bacnet", "bacnet-ip-envelope", "decoded", "", ""
+		w.Fields, w.Session, w.apduAt = routed.fields, routed.session, routed.apduAt
+		require.Equal(t, w.Raw, hex.EncodeToString(routed.fields["Complete BVLC PDU"].([]byte)))
+	}
 	return raw, a
 }
 func bacnetBoundaryEqual(t *testing.T, want, got any) {
@@ -169,11 +216,17 @@ func bacnetBoundaryCheck(t *testing.T, a bacnetBoundaryAnswer, events []*Protoco
 		require.IsType(t, uint8(0), fields["NPDU Control"])
 		require.IsType(t, uint16(0), fields["BVLC Length"])
 		require.Equal(t, raw, fields["Complete BVLC PDU"])
-		require.Equal(t, raw[6:], fields["APDU"])
+		if w.apduAt == 0 {
+			require.NotContains(t, fields, "APDU")
+		} else {
+			require.Equal(t, raw[w.apduAt:], fields["APDU"])
+		}
 		if owned {
-			fields["APDU"].([]byte)[0] = 255
+			if w.apduAt != 0 {
+				fields["APDU"].([]byte)[0] = 255
+				e.Session["APDU"].([]byte)[0] = 255
+			}
 			fields["Service"] = "CALLER"
-			e.Session["APDU"].([]byte)[0] = 255
 			e.Session = map[string]any{"CALLER": true}
 			e.Fields = map[string]any{"CALLER": true}
 			e.Structured = map[string]any{"fields": map[string]any{"CALLER": true}, "metadata": "CALLER"}
