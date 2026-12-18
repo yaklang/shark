@@ -577,3 +577,51 @@ func TestCoreContractENIPListIdentity(t *testing.T) {
 		})
 	}
 }
+
+// TShark 4.4.19 reports 23 exchanges on tcp.stream 0, then a separate
+// FC 3 exception exchange. Frames 44-94 must stay on the same connection.
+func TestCoreContractModbusMixedFunctions(t *testing.T) {
+	events := contractEvents(t, contractICS+"modbus-functions.pcap", "modbus", pcaputil.WithTCPReassemblyWorkers(1))
+	require.Len(t, events, 48)
+	for i, e := range events[:46] {
+		require.Equal(t, "decoded", e.Status, "event %d: %s", i, e.Error)
+		require.Equal(t, events[0].TCPFlowID, e.TCPFlowID)
+		require.Equal(t, i/2+1, contractAt[int](t, e.Session, "Transaction ID"))
+		if i%2 == 1 {
+			require.Equal(t, events[i-1].Session["Packet Name"], contractAt[string](t, e.Session, "In Reply To"))
+		}
+	}
+
+	require.Equal(t, 7, contractAt[int](t, events[20].Session, "Function Code"))
+	require.Equal(t, 0, contractAt[int](t, events[21].Session, "Exception Status"))
+	require.Equal(t, 2, contractAt[int](t, events[22].Session, "Diagnostic Code"))
+	require.Equal(t, []byte{0, 0}, contractAt[[]byte](t, events[23].Session, "Diagnostic Data"))
+	require.Equal(t, 50, contractAt[int](t, events[29].Session, "Byte Count"))
+	require.Equal(t, []byte("Zeek Modbus Test-Protocol Parsing is fun!-1.2.3.6\xff"), contractAt[[]byte](t, events[29].Session, "Server ID Data"))
+	for i, e := range events[30:34] {
+		require.Equal(t, 20+i/2, contractAt[int](t, e.Session, "Function Code"))
+		require.Equal(t, "unsupported-function", contractAt[string](t, e.Session, "Semantic Status"))
+		require.Equal(t, []byte{0}, contractAt[[]byte](t, e.Fields, "Function Data"))
+	}
+
+	mask := events[36].Session
+	require.Equal(t, 10, contractAt[int](t, mask, "Address"))
+	require.Equal(t, 0xffff, contractAt[int](t, mask, "AND Mask"))
+	require.Equal(t, 0xdead, contractAt[int](t, mask, "OR Mask"))
+	rw := events[40].Session
+	require.Equal(t, 1, contractAt[int](t, rw, "Read Address"))
+	require.Equal(t, 4, contractAt[int](t, rw, "Read Quantity"))
+	require.Equal(t, 2, contractAt[int](t, rw, "Write Address"))
+	require.Equal(t, 3, contractAt[int](t, rw, "Write Quantity"))
+	require.Equal(t, []int{170, 187, 204}, contractAt[[]int](t, rw, "Register Values"))
+	require.Equal(t, []int{170, 170, 187, 204}, contractAt[[]int](t, events[41].Session, "Register Values"))
+	require.Equal(t, 0, contractAt[int](t, events[43].Session, "FIFO Count"))
+
+	id := events[45].Session
+	require.Equal(t, 43, contractAt[int](t, id, "Function Code"))
+	require.Equal(t, "Zeek Modbus Test", contractAt[string](t, id, "Vendor Name"))
+	require.Equal(t, "Protocol Parsing is fun!", contractAt[string](t, id, "Product Code"))
+	require.Equal(t, "1.2.3.6", contractAt[string](t, id, "Major Minor Revision"))
+	require.Equal(t, 0x83, contractAt[int](t, events[47].Session, "Function Code"))
+	require.Equal(t, 2, contractAt[int](t, events[47].Session, "Exception Code"))
+}
