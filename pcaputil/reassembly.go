@@ -5,21 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
 
-	"github.com/yaklang/shark/internal/codec"
 	"github.com/yaklang/shark/internal/utils"
 )
-
-var connectionPool = &sync.Pool{ // TrafficConnection
-	New: func() any {
-		return &TrafficConnection{}
-	},
-}
 
 type futureFrame struct {
 	evidence  captureEvidence
@@ -29,34 +21,33 @@ type futureFrame struct {
 	Timestamp time.Time
 }
 
-// TrafficConnection is a tcp connection
+// TrafficConnection is one direction of a TCP flow. Both directions are
+// stored inside their TrafficFlow.
 type TrafficConnection struct {
-	evidence             captureEvidence
-	hash                 string
-	pendingBytes         int
-	pendingBySeq         map[uint32]*futureFrame
-	localAddr            net.Addr
-	remoteAddr           net.Addr
-	closed               atomic.Bool
-	writer               *tcpStreamBuffer
-	Flow                 *TrafficFlow
-	timestamps           streamTimestamps
-	reader               *tcpStreamBuffer
-	remoteIP             net.IP
-	localIP              net.IP
-	waitGroup            []*futureFrame
-	remotePort           int
-	localPort            int
-	isn                  uint32
-	nextSeq              uint32
-	finSeq               uint32
-	finSeen              bool
-	resetPending         bool
-	resetSeq             uint32
-	currentSeq           uint32
-	waitACK              bool
-	initialed            bool
-	synSeen              bool
+	pendingBySeq map[uint32]*futureFrame
+	local        *net.TCPAddr
+	remote       *net.TCPAddr
+	stream       *tcpStreamBuffer  // readable copy; full-stream mode, from the flow's first data
+	timestamps   *streamTimestamps // byte offsets of stream, same lifetime
+	Flow         *TrafficFlow
+	waitGroup    []*futureFrame
+	hash         string // computed on first use
+	pendingBytes int
+	packets      uint64 // captured packets sent by this endpoint
+	bytes        uint64 // their IP bytes, as declared by the IP header
+	isn          uint32
+	nextSeq      uint32
+	finSeq       uint32
+	resetSeq     uint32
+	currentSeq   uint32
+	tcpFlags     uint8 // union of observed TCP flags
+	closed       atomic.Bool
+	finSeen      bool
+	resetPending bool
+	waitACK      bool
+	initialed    bool
+	synSeen      bool
+
 	initHttpPacketDirect bool
 	isHttpRequestConn    bool
 }
@@ -82,38 +73,31 @@ func (t *TrafficConnection) IsHttpResponseConn() bool {
 }
 
 func (t *TrafficConnection) Read(buf []byte) (int, error) {
-	if t.reader == nil {
+	if t.stream == nil {
 		return 0, io.EOF
 	}
-	return t.reader.Read(buf)
+	return t.stream.Read(buf)
 }
 
 func (t *TrafficConnection) String() string {
-	return fmt.Sprintf("%v -> %v", t.localAddr, t.remoteAddr)
+	return fmt.Sprintf("%v -> %v", t.local, t.remote)
 }
 
-func (t *TrafficConnection) LocalAddr() net.Addr {
-	return t.localAddr
-}
+func (t *TrafficConnection) LocalAddr() net.Addr { return t.local }
 
-func (t *TrafficConnection) LocalIP() net.IP {
-	return t.localIP
-}
+func (t *TrafficConnection) LocalIP() net.IP { return t.local.IP }
 
-func (t *TrafficConnection) LocalPort() int {
-	return t.localPort
-}
+func (t *TrafficConnection) LocalPort() int { return t.local.Port }
 
-func (t *TrafficConnection) RemoteAddr() net.Addr {
-	return t.remoteAddr
-}
+func (t *TrafficConnection) RemoteAddr() net.Addr { return t.remote }
 
-func (t *TrafficConnection) RemoteIP() net.IP {
-	return t.remoteIP
-}
+func (t *TrafficConnection) RemoteIP() net.IP { return t.remote.IP }
 
-func (t *TrafficConnection) RemotePort() int {
-	return t.remotePort
+func (t *TrafficConnection) RemotePort() int { return t.remote.Port }
+
+// sentBy reports whether this direction's sender is ip:port.
+func (t *TrafficConnection) sentBy(ip net.IP, port uint16) bool {
+	return t.local.Port == int(port) && t.local.IP.Equal(ip)
 }
 
 // TCPSequenceObservation is a detached view of the passive reassembler's
@@ -134,6 +118,9 @@ func (t *TrafficConnection) SequenceObservation() TCPSequenceObservation {
 }
 
 func (t *TrafficConnection) Hash() string {
+	if t.hash == "" {
+		t.hash = sha256Hex(t.local.String() + " -> " + t.remote.String())
+	}
 	return t.hash
 }
 
@@ -143,8 +130,8 @@ func (t *TrafficConnection) IsClosed() bool {
 
 func (t *TrafficConnection) Close() bool {
 	t.closed.Store(true)
-	if t.reader != nil {
-		t.reader.Close()
+	if t.stream != nil {
+		t.stream.Close()
 	}
 	return t.IsClosed()
 }
@@ -157,39 +144,23 @@ func (t *TrafficConnection) CloseFlow() bool {
 	return t.IsClosed()
 }
 
+// Release detaches the connection from its flow.
 func (t *TrafficConnection) Release() {
-	t.localAddr = nil
-	t.remoteAddr = nil
-	t.closed.Store(false)
-	t.reader, t.writer = nil, nil
-	t.Flow = nil
 	t.timestamps.clear()
-	t.localIP, t.remoteIP = nil, nil
-	t.waitGroup = nil
-	t.pendingBySeq = nil
-	t.pendingBytes = 0
-	t.hash = ""
-	t.evidence = captureEvidence{}
-	t.localPort, t.remotePort = 0, 0
-	t.isn, t.nextSeq, t.currentSeq = 0, 0, 0
-	t.finSeq, t.finSeen = 0, false
-	t.resetPending, t.resetSeq = false, 0
-	t.waitACK, t.initialed, t.initHttpPacketDirect, t.isHttpRequestConn = false, false, false, false
-	t.synSeen = false
-
-	connectionPool.Put(t)
+	*t = TrafficConnection{}
 }
 
 func (t *TrafficConnection) Write(b []byte, seq int64, ts time.Time) (int, error) {
 	if ts.IsZero() && !t.Flow.pool.options.captureReplay {
 		ts = time.Now()
 	}
-	frame := &TrafficFrame{evidence: t.evidence, ConnHash: t.hash, Seq: uint32(seq), Payload: b, Timestamp: ts, Connection: t}
+	frame := &TrafficFrame{evidence: t.Flow.pool.evidence, ConnHash: t.Hash(), Seq: uint32(seq), Payload: b, Timestamp: ts, Connection: t}
 	if !t.Flow.pool.options.Stream {
+		t.Flow.openStreams()
 		// Timestamp bookkeeping only: retaining payload here kept every packet alive
 		// even after its bytes had already been copied to the stream and frame.
 		t.timestamps.add(len(b), ts)
-		if _, err := t.writer.Write(b); err != nil {
+		if _, err := t.stream.Write(b); err != nil {
 			return 0, err
 		}
 	}
@@ -233,7 +204,7 @@ func (t *TrafficConnection) queueFuture(seq uint32, payload []byte, fin bool, ts
 		t.Flow.closeWithReason(TrafficFlowCloseReason_RESOURCE_LIMIT)
 		return
 	}
-	f := &futureFrame{evidence: t.evidence, Seq: seq, Payload: bytes.Clone(payload), FIN: fin, Timestamp: ts}
+	f := &futureFrame{evidence: t.Flow.pool.evidence, Seq: seq, Payload: bytes.Clone(payload), FIN: fin, Timestamp: ts}
 	if t.pendingBySeq == nil {
 		t.pendingBySeq = make(map[uint32]*futureFrame)
 	}
@@ -367,7 +338,7 @@ func (t *TrafficConnection) pendingConflict(i int, seq uint32, payload []byte) b
 func (t *TrafficConnection) FeedClient(tcp *layers.TCP, ts time.Time) {
 	// Queued segments retain their own ACK with their byte provenance. A later
 	// callback packet must not establish completeness for an earlier response.
-	t.evidence.tcpACK, t.evidence.tcpACKKnown = tcp.Ack, tcp.ACK
+	t.Flow.pool.evidence.tcpACK, t.Flow.pool.evidence.tcpACKKnown = tcp.Ack, tcp.ACK
 	// Before a new connection has a reverse cursor, a late ACK from the previous
 	// use of this tuple must not close it or supply that cursor. RFC 9293 3.10.7.3
 	// rejects ACK <= ISS and non-SYN segments without ACK in SYN-SENT.
@@ -451,8 +422,8 @@ func (t *TrafficConnection) FeedClient(tcp *layers.TCP, ts time.Time) {
 	end := seq + uint32(len(tcp.Payload))
 	finEnd := end
 	finForBytes := tcp.FIN
-	if tcp.FIN && t.evidence.tcpMissingTail > 0 {
-		finEnd += t.evidence.tcpMissingTail
+	if tcp.FIN && t.Flow.pool.evidence.tcpMissingTail > 0 {
+		finEnd += t.Flow.pool.evidence.tcpMissingTail
 		finForBytes = false
 		distance := uint32(finEnd - t.nextSeq)
 		if distance == 1<<31 || distance < 1<<31 && uint64(distance) > uint64(t.Flow.pool.options.MaxSequenceGap) {
@@ -487,7 +458,7 @@ func (t *TrafficConnection) FeedClient(tcp *layers.TCP, ts time.Time) {
 	t.consume(seq, tcp.Payload, finForBytes, ts)
 	for !t.IsClosed() && len(t.waitGroup) > 0 && !seqBefore(t.nextSeq, t.waitGroup[0].Seq) {
 		f := t.popFuture()
-		t.evidence = f.evidence
+		t.Flow.pool.evidence = f.evidence
 		t.consume(f.Seq, f.Payload, f.FIN, f.Timestamp)
 	}
 	if len(t.waitGroup) == 0 {
@@ -541,50 +512,16 @@ func (p *TrafficPool) newFlowWithAddrs(netType string, src, dst *net.TCPAddr, do
 }
 
 func (p *TrafficPool) newFlowWithAddrsAt(netType string, src, dst *net.TCPAddr, domain CaptureDomain, captured time.Time) *TrafficFlow {
-	srcAddr, dstAddr := src.String(), dst.String()
-	var clientReader, serverReader *tcpStreamBuffer
-	var clientWriter, serverWriter *tcpStreamBuffer
-	if !p.options.Stream {
-		clientReader = newTCPStreamBuffer()
-		clientWriter = clientReader
-		serverReader = newTCPStreamBuffer()
-		serverWriter = serverReader
+	flow := &TrafficFlow{Index: p.nextStream(), pool: p}
+	flow.ClientConn, flow.ServerConn = &flow.conns[0], &flow.conns[1]
+	// One allocation per flow: addresses and both directions live inside it.
+	for i, a := range [2]*net.TCPAddr{src, dst} {
+		flow.addrs[i] = net.TCPAddr{IP: append(flow.ipBytes[i][:0], a.IP...), Port: a.Port, Zone: a.Zone}
 	}
-
-	c2sConn := connectionPool.Get().(*TrafficConnection)
-	{
-		c2sConn.reader = clientReader
-		c2sConn.writer = clientWriter
-		c2sConn.localAddr = src
-		c2sConn.remoteAddr = dst
-		c2sConn.localIP, c2sConn.remoteIP = src.IP, dst.IP
-		c2sConn.localPort, c2sConn.remotePort = src.Port, dst.Port
-		c2sConn.hash = codec.Sha256(srcAddr + " -> " + dstAddr)
-	}
-
-	s2cConn := connectionPool.Get().(*TrafficConnection)
-	{
-		s2cConn.reader = serverReader
-		s2cConn.writer = serverWriter
-		s2cConn.localAddr = dst
-		s2cConn.remoteAddr = src
-		s2cConn.localIP, s2cConn.remoteIP = dst.IP, src.IP
-		s2cConn.localPort, s2cConn.remotePort = dst.Port, src.Port
-		s2cConn.hash = codec.Sha256(dstAddr + " -> " + srcAddr)
-
-	}
-
-	// bind flow
-	flow := flowPool.Get().(*TrafficFlow)
-	{
-		flow.ClientConn = c2sConn
-		flow.ServerConn = s2cConn
-		flow.Index = p.nextStream()
-		flow.pool = p
-		flow.Hash = p.flowhash(netType, srcAddr, dstAddr)
-	}
-	c2sConn.Flow = flow
-	s2cConn.Flow = flow
+	client, server := &flow.addrs[0], &flow.addrs[1]
+	flow.conns[0] = TrafficConnection{Flow: flow, local: client, remote: server}
+	flow.conns[1] = TrafficConnection{Flow: flow, local: server, remote: client}
+	flow.Hash = p.addrHash(netType, client, server)
 	flow.key, _ = makeFlowKey(src.IP, dst.IP, uint16(src.Port), uint16(dst.Port), netType == "tcp6")
 	flow.key.domain = domain
 	if !p.flowCache.SetAt(flow.key, flow, captured) {
@@ -593,11 +530,21 @@ func (p *TrafficPool) newFlowWithAddrsAt(netType string, src, dst *net.TCPAddr, 
 	return flow
 }
 
+// openStreams gives both directions a readable stream with the flow's first
+// data. Readers start from data callbacks, so they always see the buffers.
+func (t *TrafficFlow) openStreams() {
+	for i := range t.conns {
+		if c := &t.conns[i]; c.stream == nil {
+			c.stream, c.timestamps = newTCPStreamBuffer(), &streamTimestamps{}
+		}
+	}
+}
+
 func (c *TrafficConnection) GetBuffer() io.Reader {
-	if c.reader == nil {
+	if c.stream == nil {
 		return bytes.NewReader(nil)
 	}
-	return c.reader
+	return c.stream
 }
 
 // Called by the pool while packet feeding is stopped/serialized.

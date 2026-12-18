@@ -253,10 +253,10 @@ func WithTCPReassemblyStats(h func(TCPReassemblyStats)) CaptureOption {
 }
 
 func workerHash(k flowKey) uint64 {
-	a, b := k.src.Addr().As16(), k.dst.Addr().As16()
+	a, b := k.src, k.dst
 	x := binary.LittleEndian.Uint64(a[:8]) ^ binary.LittleEndian.Uint64(a[8:])
 	x ^= binary.LittleEndian.Uint64(b[:8])*0x9e3779b97f4a7c15 ^ binary.LittleEndian.Uint64(b[8:])
-	x ^= uint64(k.src.Port())<<32 | uint64(k.dst.Port())
+	x ^= uint64(k.sport)<<32 | uint64(k.dport)
 	if k.ipv6 {
 		x ^= 0x9e3779b97f4a7c15
 	}

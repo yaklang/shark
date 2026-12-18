@@ -131,7 +131,7 @@ func TestCaptureIdleDomainIsolationLateTimeAndBounds(t *testing.T) {
 	defer p.Close()
 	a, b := CaptureDomain{Interface: 0}, CaptureDomain{Interface: 1}
 	clockPoolFeed(p, a, 50001, 99, true, "", time.Unix(100, 0))
-	var first *flowEntry
+	var first *TrafficFlow
 	for _, entry := range p.flowCache.items {
 		first = entry
 	}

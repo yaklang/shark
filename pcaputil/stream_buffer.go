@@ -18,7 +18,7 @@ type streamBlock struct {
 // Blocks are private to the reader: callback buffers never alias these bytes.
 type tcpStreamBuffer struct {
 	mu         sync.Mutex
-	ready      *sync.Cond
+	ready      sync.Cond
 	head, tail *streamBlock
 	readCount  int
 	waiters    int
@@ -27,7 +27,7 @@ type tcpStreamBuffer struct {
 
 func newTCPStreamBuffer() *tcpStreamBuffer {
 	s := &tcpStreamBuffer{}
-	s.ready = sync.NewCond(&s.mu)
+	s.ready.L = &s.mu
 	return s
 }
 
