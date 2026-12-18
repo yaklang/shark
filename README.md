@@ -224,6 +224,12 @@ numbers, so raw out-of-order segments belong in the packet analyzer.
   8 MiB / 8,192 pending segments per direction, 64 MiB / 65,536 pending segments
   globally and 65,536 flows. The live idle timeout defaults to 30 seconds.
   Offline replay normally retires flows at EOF, on control packets or at a limit.
+- `pcaputil.WithOnFlowRecord` delivers one record per closed TCP, UDP, ICMP or
+  other IP flow; `WithFlowRecordLimits` bounds the non-TCP table (one-minute
+  idle timeout). On live capture a background expiry goroutine closes idle
+  flows without further packets, so the callback may run there; calls stay
+  serialized. Live idle time is monotonic, unaffected by system clock steps.
+  Replay ages flows on packet timestamps.
 - A resource limit can close a flow. Strict offline replay can fail on missing
   data. With `AllowIncomplete`, inspect diagnostics and reassembly statistics
   before treating any partial result as complete. Configure message buffering

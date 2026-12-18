@@ -71,8 +71,9 @@ type TrafficPool struct {
 	onFlowFrameDataFrameArrived     []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	onFlowFrameDataFrameReassembled []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	currentStreamIndex              uint64
-	openFlows                       atomic.Int64      // see liveFlows
-	lingering                       []lingeringRecord // FIN records awaiting the final ACK, by deadline
+	openFlows                       atomic.Int64                 // see liveFlows
+	lingering                       []lingeringRecord            // FIN records awaiting the final ACK, by deadline
+	records                         atomic.Pointer[flowRecorder] // live non-TCP flows the ticker ages; see bindCapture
 	parallel                        *tcpWorkers
 	owner                           *TrafficPool
 	counters                        *reassemblyCounters
@@ -128,6 +129,11 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 					pool.flushRecords(time.Now().UnixNano())
 				}
 				pool.mu.Unlock()
+				// The datagram table has its own lock, and Close empties it
+				// before stopping this ticker.
+				if r := pool.records.Load(); r != nil {
+					r.tick()
+				}
 			}
 		}
 	}()

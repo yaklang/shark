@@ -61,8 +61,12 @@ type FlowRecordLimits struct {
 	// MaxFlows closes the least recently seen flow with "resource-limit"
 	// when exceeded. Zero selects 65536.
 	MaxFlows int
-	// IdleTimeout closes a flow with "inactive" after this much capture
-	// time without packets. Zero selects one minute.
+	// IdleTimeout closes a flow with "inactive" after this long without
+	// packets. Zero selects one minute. Replay measures it in capture time.
+	// Live capture measures it on the monotonic clock from when each packet
+	// was processed, so a quiet flow closes without further traffic, within
+	// a tick of the TCP expiry ticker (at most one second), and wall-clock
+	// steps neither close nor hold flows.
 	IdleTimeout time.Duration
 }
 
@@ -70,6 +74,11 @@ type FlowRecordLimits struct {
 // IP flow when it closes, and for the remaining flows when capture ends.
 // Calls are serialized; h owns the record. h must not call back into the
 // capture. Non-first IP fragments are not counted.
+//
+// h runs on the goroutine that closes the flow: one feeding packets, a TCP
+// reassembly worker or, on live capture, a background expiry goroutine that
+// closes idle flows without further packets. No record is delivered after
+// the capture's Close returns.
 func WithOnFlowRecord(h func(*FlowRecord)) CaptureOption {
 	return func(c *CaptureConfig) error {
 		if h == nil {
@@ -98,7 +107,19 @@ func (c *CaptureConfig) records() *flowRecorder {
 	return c.flowRecords
 }
 
-// flowRecorder is shared by the capture goroutine and TCP workers.
+// bindCapture links a capture's configuration and its TCP pool. On live
+// capture the pool's expiry ticker also ages the non-TCP flow table. Call it
+// before the first packet.
+func (p *TrafficPool) bindCapture(c *CaptureConfig) {
+	c.trafficPool, p.captureConf = p, c
+	if r := c.flowRecords; r != nil && !p.options.captureReplay {
+		r.liveSince = time.Now()
+		p.records.Store(r)
+	}
+}
+
+// flowRecorder is shared by the capture goroutine, TCP workers and, on live
+// capture, the expiry ticker.
 type flowRecorder struct {
 	active         atomic.Int64 // len(flows), readable without mu
 	mu             sync.Mutex
@@ -106,6 +127,9 @@ type flowRecorder struct {
 	limits         FlowRecordLimits
 	flows          map[datagramKey]*datagramFlow
 	oldest, newest *datagramFlow // least to most recently seen
+	// liveSince starts the monotonic idle clock of a live capture; zero on
+	// replay, where the idle clock is the packet timestamp.
+	liveSince time.Time
 }
 
 func (r *flowRecorder) emit(rec *FlowRecord) {
@@ -133,6 +157,7 @@ type datagramFlow struct {
 	prev, next *datagramFlow
 	first      int64
 	last       int64
+	seen       int64 // idle clock of the latest packet; see idleClock
 	packets    [2]uint64
 	bytes      [2]uint64
 	clientIsA  bool
@@ -163,10 +188,12 @@ func (c *CaptureConfig) observeDatagram(domain CaptureDomain, vlan uint16, proto
 	now := ts.UnixNano()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.expire(now)
+	clock := r.idleClock(now)
+	r.expire(clock)
 	f := r.flows[k]
 	if f == nil {
 		f = r.open(k, now, senderIsA, vlan)
+		f.seen = clock
 	}
 	dir := 0
 	if senderIsA != f.clientIsA {
@@ -177,7 +204,30 @@ func (c *CaptureConfig) observeDatagram(domain CaptureDomain, vlan uint16, proto
 	if now > f.last {
 		f.last = now
 	}
+	if clock > f.seen {
+		f.seen = clock
+	}
 	r.touch(f)
+}
+
+// idleClock is the clock datagram flows age on, in nanoseconds: the packet
+// timestamp ts on replay; on live capture, monotonic time since the capture
+// started, which the ticker reads without a packet and which system clock
+// steps (WSL2 resyncs by seconds) do not move. As for live TCP, processing
+// stalled longer than the idle timeout can split a flow.
+func (r *flowRecorder) idleClock(ts int64) int64 {
+	if r.liveSince.IsZero() {
+		return ts
+	}
+	return int64(time.Since(r.liveSince))
+}
+
+// tick closes the live datagram flows idle by now. The TCP expiry ticker
+// calls it, so quiet flows close without further packets.
+func (r *flowRecorder) tick() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.expire(r.idleClock(0))
 }
 
 // noteDatagramProtocol records the application protocol of a datagram event.
@@ -253,7 +303,7 @@ func (r *flowRecorder) expire(now int64) {
 	if idle == 0 {
 		idle = time.Minute
 	}
-	for r.oldest != nil && now-r.oldest.last >= int64(idle) {
+	for r.oldest != nil && now-r.oldest.seen >= int64(idle) {
 		r.retire(r.oldest, TrafficFlowCloseReason_INACTIVE)
 	}
 }
