@@ -770,6 +770,11 @@ func wrapperIncompletePrefix(w []byte, limit int) bool {
 	if len(w) < 2 || w[0] != 0 || w[1] != 1 {
 		return false
 	}
+	// A complete function-only Modbus request with transaction ID 1
+	// ends at the eighth byte. Waiting for an APDU tag loses that request.
+	if len(w) == 8 && binary.BigEndian.Uint16(w[4:]) == 2 && probeModbus(w, limit).Verdict == ProbeAccept {
+		return false
+	}
 	n, err := wrapperFrameSize(w, limit)
 	return err == nil && n == 0 && (len(w) <= 8 || w[8] == 0x05 || w[8] == 0x0c || w[8] == 0x06 || w[8] == 0x0d || w[8] == 0xc0 || w[8] == 0xc4 || w[8] == 0xc1 || w[8] == 0xc5 || w[8] == 0xc3 || w[8] == 0xc7 || w[8] == 0xe0 || w[8] >= 0x60 && w[8] <= 0x64)
 }
