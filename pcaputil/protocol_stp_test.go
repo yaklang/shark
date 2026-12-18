@@ -238,3 +238,28 @@ func TestSTPExactSecondsEmptyRegionAndLimitedByteAccounting(t *testing.T) {
 	require.EqualValues(t, len(w), c.binParser.messageBytes.Load())
 	require.EqualValues(t, len(w), c.binParser.limited.Load())
 }
+
+func TestSTPRepeatedAdvertisementOwnership(t *testing.T) {
+	c := NewDefaultConfig()
+	var event *ProtocolEvent
+	require.NoError(t, WithOnProtocolMessage(func(e *ProtocolEvent) { event = e })(c))
+	require.NoError(t, c.prepareBinParser())
+	defer c.binParser.closeUDPSessions()
+
+	for _, cost := range []byte{19, 20, 19, 21, 20} {
+		wire := stpNativeWire()
+		wire[16] = cost
+		frame := stpNativeFrame(wire, false, false)
+		packet := gopacket.NewPacket(frame, CaptureLinkDecoder(layers.LinkTypeEthernet), gopacket.NoCopy)
+		require.True(t, c.binParser.observeSTP(packet, captureEvidence{}))
+		clear(frame)
+		require.Equal(t, wire, event.Raw)
+		for _, fields := range []map[string]any{event.Fields, event.Session, event.Structured["session"].(map[string]any)} {
+			require.EqualValues(t, cost, fields["Root Path Cost"])
+			span := fields["Wire Field Ranges"].(map[string]any)["Root Path Cost"].([]any)
+			require.Equal(t, []any{uint64(13), uint64(17)}, span)
+			clear(span)
+			clear(fields)
+		}
+	}
+}
