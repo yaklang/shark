@@ -246,6 +246,11 @@ func (l *binLDAP) consume(dir int, raw []byte, entry string, limit int) (map[str
 				info["Credentials Visibility"] = "secret material is not projected"
 			}
 		}
+		if tag == 0x63 {
+			if filter, ok := ldapSearchFilter(body); ok {
+				info["Filter String"] = filter
+			}
+		}
 		if tag == 0x77 && len(body) > 1 && body[0] == 0x80 {
 			n, h, e := berLength(body[1:])
 			if e == nil && h > 0 && 1+h+n <= len(body) {

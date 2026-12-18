@@ -68,7 +68,7 @@ func decodeCLDAPDatagramBudget(w []byte, budget ParserBudget, maxBytes int) (map
 		info["Message Name"] = messageFields[0]["Message Name"]
 	}
 
-	messageID, operation, _, _ := ldapOperation(messages[0])
+	messageID, operation, body, _ := ldapOperation(messages[0])
 	if len(messages) == 1 && operation == 0x63 {
 		result, err := binparser.ParseStructured(w, cldapRule, "CLDAP")
 		if err != nil {
@@ -87,6 +87,9 @@ func decodeCLDAPDatagramBudget(w []byte, budget ParserBudget, maxBytes int) (map
 		fields["Security Layer Parsed"] = false
 		fields["Message Count"] = 1
 		normalizeCLDAPSearchFields(fields)
+		if filter, ok := ldapSearchFilter(body); ok {
+			fields["Filter String"] = filter
+		}
 		return fields, nil
 	}
 

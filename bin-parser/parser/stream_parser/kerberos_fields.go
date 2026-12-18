@@ -539,19 +539,24 @@ func (d *kerberosFieldsDecoder) paList(n *x509DERElement, message byte) error {
 			return err
 		}
 		decoded := true
-		switch typ {
-		case 1:
+		switch {
+		case message == 30 && f[2].content == f[2].end:
+			// RFC 4120 5.2.7.2: KRB-ERROR METHOD-DATA lists acceptable
+			// pre-authentication types; hints such as PA-ENC-TIMESTAMP
+			// carry an empty value and have no layout to decode.
+			decoded = false
+		case typ == 1:
 			err = d.embedded(f[2], func(inner *x509DERElement) error {
 				if inner.tag != 0x6e {
 					return fmt.Errorf("kerberos-fields: PA-TGS-REQ requires AP-REQ")
 				}
 				return d.message(inner)
 			})
-		case 2:
+		case typ == 2:
 			err = d.embedded(f[2], d.encrypted)
-		case 136:
+		case typ == 136:
 			err = d.embedded(f[2], func(inner *x509DERElement) error { return d.fast(inner, message) })
-		case 149:
+		case typ == 149:
 			// RFC 6806 section 11: request values are normally empty,
 			// but receivers ignore nonempty values instead of rejecting
 			// them. Such bytes, and reply values, remain explicitly raw.

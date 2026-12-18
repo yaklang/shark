@@ -35,7 +35,7 @@ type replayCounts struct {
 
 var enterpriseWant = replayCounts{
 	packets: 14286, captured: 8333442, input: 6902896,
-	events: 7392, accepted: 6050, acceptedBytes: 6246044, dns: 878,
+	events: 7392, accepted: 6057, acceptedBytes: 6247591, dns: 878,
 }
 
 func (r *replayCounts) observe(protocol, status string, length int) {
