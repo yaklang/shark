@@ -101,6 +101,7 @@ func WithTLSSecrets(provider TLSSecretProvider) CaptureOption {
 }
 
 type binTLS struct {
+	viewStatus                             map[string]any
 	certs                                  *tlsCertificateCache
 	protectedRecordObserved                [2]bool
 	serverHelloDirectionKnown              bool
@@ -206,8 +207,14 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	view := f.a != nil && f.a.view
 	var info map[string]any
 	if view && typ == 23 && f.wcfTLS == nil && f.a.tlsSecrets == nil && t.keys[dir] == nil && !t.earlyEligible(dir) {
+		// A synchronous opaque view copies these statuses into Fields on
+		// demand. No owned event or retained early record uses this map.
 		e.viewTLS = t
-		info = make(map[string]any, 2)
+		if t.viewStatus == nil {
+			t.viewStatus = make(map[string]any, 2)
+		}
+		clear(t.viewStatus)
+		info = t.viewStatus
 	} else {
 		info = make(map[string]any, 12)
 		t.projectHeader(info, w)
