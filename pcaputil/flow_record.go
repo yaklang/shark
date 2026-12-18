@@ -278,7 +278,7 @@ func (f *datagramFlow) record(reason TrafficFlowCloseReason) *FlowRecord {
 	proto := layers.IPProtocol(k.proto)
 	return &FlowRecord{
 		CommunityID:         communityID(proto, src, dst, cport, sport),
-		Transport:           transportName(proto, k.ipv6),
+		Transport:           transportName(proto),
 		SrcIP:               src.String(),
 		DstIP:               dst.String(),
 		SrcPort:             cport,
@@ -348,31 +348,20 @@ func tcpFlagByte(tcp *layers.TCP) uint8 {
 	return f
 }
 
-// ipLength is the packet length declared by its IP header, falling back to
-// the decoded header and transport sizes for synthetic layers.
-func ipLength(network gopacket.SerializableLayer, transport []int) int {
+// ipLength is the packet length declared by its IP header. Synthetic layers
+// without a length use the header size plus the payload size.
+func ipLength(network gopacket.SerializableLayer, payload int) int {
 	switch ip := network.(type) {
 	case *layers.IPv4:
 		if ip.Length != 0 {
 			return int(ip.Length)
 		}
-		n := int(ip.IHL) * 4
-		if n == 0 {
-			n = 20
-		}
-		for _, v := range transport {
-			n += v
-		}
-		return n
+		return max(int(ip.IHL)*4, 20) + payload
 	case *layers.IPv6:
 		if ip.Length != 0 {
 			return 40 + int(ip.Length)
 		}
-		n := 40
-		for _, v := range transport {
-			n += v
-		}
-		return n
+		return 40 + payload
 	}
 	return 0
 }
@@ -399,9 +388,9 @@ func (c *CaptureConfig) observePacketDatagram(packet gopacket.Packet) {
 			if l.FragOffset != 0 {
 				return
 			}
-			src, dst, proto, size = l.SrcIP, l.DstIP, l.Protocol, ipLength(l, []int{len(l.Payload)})
+			src, dst, proto, size = l.SrcIP, l.DstIP, l.Protocol, ipLength(l, len(l.Payload))
 		case *layers.IPv6:
-			src, dst, proto, size = l.SrcIP, l.DstIP, l.NextHeader, ipLength(l, []int{len(l.Payload)})
+			src, dst, proto, size = l.SrcIP, l.DstIP, l.NextHeader, ipLength(l, len(l.Payload))
 			if l.HopByHop != nil {
 				proto = l.HopByHop.NextHeader
 			}
@@ -457,10 +446,10 @@ func ipEndpoints(network gopacket.SerializableLayer, payload int) (src, dst net.
 	case *layers.IPv6:
 		src, dst = ip.SrcIP, ip.DstIP
 	}
-	return src, dst, ipLength(network, []int{payload})
+	return src, dst, ipLength(network, payload)
 }
 
-func transportName(proto layers.IPProtocol, ipv6 bool) string {
+func transportName(proto layers.IPProtocol) string {
 	switch proto {
 	case layers.IPProtocolTCP:
 		return "tcp"
