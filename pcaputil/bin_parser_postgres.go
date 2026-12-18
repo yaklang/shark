@@ -11,6 +11,7 @@ type binPostgres struct {
 	pid      uint32
 	pending  int
 	ssl      bool
+	auth     uint32 // method code of the last backend Authentication request
 	state    postgresState
 }
 
@@ -143,6 +144,17 @@ func (p *binPostgres) entry(dir int, w []byte, typed bool) (string, error) {
 			return "", sessionContext("PostgreSQL ambiguous typed message before Startup")
 		}
 	}
+	if frontend && typ == 'p' {
+		// The p layout depends on the authentication request it answers.
+		switch p.auth {
+		case 3, 5:
+			return "PostgreSQLPasswordFields", nil
+		case 10:
+			return "PostgreSQLSASLInitialFields", nil
+		case 11:
+			return "PostgreSQLSASLSCRAMResponseFields", nil
+		}
+	}
 	if frontend {
 		return "PostgreSQLFrontendFields", nil
 	}
@@ -182,6 +194,10 @@ func (p *binPostgres) consume(dir int, raw []byte, entry string) (map[string]any
 		case "CommandComplete", "ErrorResponse":
 			if p.pending > 0 {
 				p.pending--
+			}
+		case "Authentication":
+			if len(raw) >= 9 {
+				p.auth = binary.BigEndian.Uint32(raw[5:9])
 			}
 		case "BackendKeyData":
 			if len(raw) >= 13 {
