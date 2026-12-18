@@ -146,3 +146,16 @@ func BenchmarkEventFields(b *testing.B) {
 		})
 	}
 }
+
+func TestSMB2HeaderOwnership(t *testing.T) {
+	e := fieldEvent(t, smb2NegotiateReq(0x202))
+	header := e.Session["Header"].(map[string]any)
+	for name, nested := range header["Wire Field Ranges"].(map[string]any) {
+		flat := e.Session["Wire Field Ranges"].(map[string]any)[name].([]any)
+		require.Equal(t, flat, nested)
+		clear(flat)
+		require.NotEqual(t, flat, nested)
+	}
+	e.Session["Signature"].([]byte)[0] = 1
+	require.Zero(t, header["Signature"].([]byte)[0])
+}
