@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // projectTLSFingerprints adds JA3 and JA4 for a ClientHello, or JA3S for a
@@ -162,13 +161,17 @@ func tlsWithoutGREASE(values []uint16) []uint16 {
 func tlsGREASE(v uint16) bool { return v&0x0f0f == 0x0a0a && v>>8 == v&0xff }
 
 func tlsJoin(values []uint16, base int, sep string) string {
-	parts := make([]string, len(values))
+	const digits = "0123456789abcdef"
+	b := make([]byte, 0, len(values)*6)
 	for i, v := range values {
+		if i > 0 {
+			b = append(b, sep...)
+		}
 		if base == 16 {
-			parts[i] = fmt.Sprintf("%04x", v)
+			b = append(b, digits[v>>12], digits[v>>8&15], digits[v>>4&15], digits[v&15])
 		} else {
-			parts[i] = strconv.Itoa(int(v))
+			b = strconv.AppendUint(b, uint64(v), 10)
 		}
 	}
-	return strings.Join(parts, sep)
+	return string(b)
 }
