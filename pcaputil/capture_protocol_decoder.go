@@ -32,8 +32,11 @@ func protocolAnalysisPacket(packet gopacket.Packet, selections map[uint16]string
 	if _, ok := decoded[0].(*captureCiscoHDLC); ok {
 		decoder = captureCiscoHDLCDecoder{}
 	}
-	ci := packet.Metadata().CaptureInfo
-	p := gopacket.NewPacket(packet.Data(), protocolPacketDecoder{decoder: decoder, captureTruncated: ci.CaptureLength < ci.Length, datagramDecodeAs: selections}, gopacket.DecodeOptions{Lazy: true, NoCopy: true, DecodeStreamsAsDatagrams: false})
+	return newProtocolPacket(packet.Data(), packet.Metadata().CaptureInfo, decoder, selections)
+}
+
+func newProtocolPacket(raw []byte, ci gopacket.CaptureInfo, decoder gopacket.Decoder, selections map[uint16]string) gopacket.Packet {
+	p := gopacket.NewPacket(raw, protocolPacketDecoder{decoder: decoder, captureTruncated: ci.CaptureLength < ci.Length, datagramDecodeAs: selections}, gopacket.DecodeOptions{Lazy: true, NoCopy: true})
 	p.Metadata().CaptureInfo = ci
 	return p
 }
@@ -352,24 +355,9 @@ func decodeProtocolIPv6(ip *layers.IPv6, data []byte, feedback gopacket.DecodeFe
 		ip.Payload, ip.HopByHop = hop.Payload, hop
 		return nil
 	}
-	var local protocolDecodeFeedback
-	if err := ip.DecodeFromBytes(bounded, &local); err != nil {
-		if local.truncated {
-			feedback.SetTruncated()
-		}
-		return err
-	}
-	if ip.HopByHop != nil {
-		n := ip.HopByHop.ActualLength
-		if n > declared || 40+n > end {
-			return fmt.Errorf("IPv6 Hop-by-Hop header exceeds declared payload length")
-		}
-		ip.Payload = bounded[40+n:]
-		ip.HopByHop.Payload = ip.Payload
-	} else if local.truncated {
-		feedback.SetTruncated()
-	}
-	return nil
+	// The only case requiring special length handling (first HBH) returned
+	// above. Ordinary IPv6 can report truncation directly to the caller.
+	return ip.DecodeFromBytes(bounded, feedback)
 }
 
 // capturedTCPPayloadMissing admits only a reader-proven capture suffix after
