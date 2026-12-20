@@ -93,7 +93,9 @@ func (t *TrafficFlow) httpState() *trafficFlowHTTP {
 func shift[T any](items *[]T) T {
 	var v T
 	if len(*items) > 0 {
-		v, *items = (*items)[0], (*items)[1:]
+		v = (*items)[0]
+		clear((*items)[:1])
+		*items = (*items)[1:]
 	}
 	return v
 }

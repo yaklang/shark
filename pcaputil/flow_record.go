@@ -55,15 +55,17 @@ type FlowRecordLimits struct {
 	// MaxFlows closes the least recently seen flow with "resource-limit"
 	// when exceeded. Zero selects 65536.
 	MaxFlows int
-	// IdleTimeout closes a flow with "inactive" after this much capture
-	// time without packets. Zero selects one minute.
+	// IdleTimeout closes a flow with "inactive" after this long without
+	// packets. Replay uses packet timestamps. Live capture uses elapsed
+	// time and checks idle flows at least once a second. Zero selects one minute.
 	IdleTimeout time.Duration
 }
 
 // WithOnFlowRecord delivers a FlowRecord for every TCP, UDP, ICMP and other
 // IP flow when it closes, and for the remaining flows when capture ends.
-// Calls are serialized; h owns the record. h must not call back into the
-// capture. Non-first IP fragments are not counted.
+// Calls are serialized. Each handler owns its record and may be called by
+// a worker or the live expiry ticker. It must not call back into the capture.
+// Non-first IP fragments are not counted.
 func WithOnFlowRecord(h func(*FlowRecord)) CaptureOption {
 	return func(c *CaptureConfig) error {
 		if h == nil {
@@ -92,9 +94,24 @@ func (c *CaptureConfig) records() *flowRecorder {
 	return c.flowRecords
 }
 
-// flowRecorder is shared by the capture goroutine and TCP workers.
+func (p *TrafficPool) bindCapture(c *CaptureConfig) {
+	c.trafficPool, p.captureConf = p, c
+	r := c.flowRecords
+	if r == nil || len(r.handlers) == 0 {
+		return
+	}
+	r.onPanic = p.notePanic
+	if !p.options.captureReplay {
+		r.liveSince = time.Now()
+		p.liveRecords.Store(r)
+	}
+}
+
+// flowRecorder is shared by capture, TCP workers and the live expiry ticker.
 type flowRecorder struct {
 	mu             sync.Mutex
+	liveSince      time.Time
+	onPanic        func(any)
 	handlers       []func(*FlowRecord)
 	limits         FlowRecordLimits
 	flows          map[datagramKey]*datagramFlow
@@ -108,9 +125,32 @@ func (r *flowRecorder) emit(rec *FlowRecord) {
 }
 
 func (r *flowRecorder) deliver(rec *FlowRecord) {
-	for _, h := range r.handlers {
-		h(rec)
+	for i, h := range r.handlers {
+		if i == len(r.handlers)-1 {
+			r.call(h, rec)
+		} else {
+			owned := *rec
+			r.call(h, &owned)
+		}
 	}
+}
+
+func (r *flowRecorder) call(h func(*FlowRecord), rec *FlowRecord) {
+	defer func() {
+		if v := recover(); v != nil {
+			if r.onPanic == nil {
+				panic(v)
+			}
+			r.onPanic(v)
+		}
+	}()
+	h(rec)
+}
+
+func (r *flowRecorder) tick() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.expire(int64(time.Since(r.liveSince)))
 }
 
 type datagramKey struct {
@@ -126,6 +166,7 @@ type datagramFlow struct {
 	prev, next *datagramFlow
 	first      int64
 	last       int64
+	seen       int64 // idle clock, independent of the reported capture timestamps
 	packets    [2]uint64
 	bytes      [2]uint64
 	clientIsA  bool
@@ -138,7 +179,7 @@ type datagramFlow struct {
 // the message type and code. ipBytes is the length declared by the IP header.
 func (c *CaptureConfig) observeDatagram(domain CaptureDomain, vlan uint16, proto layers.IPProtocol, src, dst net.IP, sport, dport uint16, ipBytes int, ts time.Time) {
 	r := c.flowRecords
-	if r == nil || proto == layers.IPProtocolTCP {
+	if r == nil || len(r.handlers) == 0 || proto == layers.IPProtocolTCP {
 		return
 	}
 	s, ok1 := netip.AddrFromSlice(src)
@@ -146,20 +187,25 @@ func (c *CaptureConfig) observeDatagram(domain CaptureDomain, vlan uint16, proto
 	if !ok1 || !ok2 {
 		return
 	}
-	sport, dport, _ = portEquivalents(proto, sport, dport)
+	sport, dport, oneWay := portEquivalents(proto, sport, dport)
 	k := datagramKey{domain: domain, a: s.As16(), b: d.As16(), aPort: sport, bPort: dport, proto: uint8(proto), ipv6: !s.Unmap().Is4()}
 	senderIsA := true
-	if c := bytes.Compare(k.a[:], k.b[:]); c > 0 || c == 0 && k.aPort > k.bPort {
+	if c := bytes.Compare(k.a[:], k.b[:]); !oneWay && (c > 0 || c == 0 && k.aPort > k.bPort) {
 		k.a, k.b, k.aPort, k.bPort = k.b, k.a, k.bPort, k.aPort
 		senderIsA = false
 	}
 	now := ts.UnixNano()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.expire(now)
+	clock := now
+	if !r.liveSince.IsZero() {
+		clock = int64(time.Since(r.liveSince))
+	}
+	r.expire(clock)
 	f := r.flows[k]
 	if f == nil {
 		f = r.open(k, now, senderIsA, vlan)
+		f.seen = clock
 	}
 	dir := 0
 	if senderIsA != f.clientIsA {
@@ -167,9 +213,9 @@ func (c *CaptureConfig) observeDatagram(domain CaptureDomain, vlan uint16, proto
 	}
 	f.packets[dir]++
 	f.bytes[dir] += uint64(ipBytes)
-	if now > f.last {
-		f.last = now
-	}
+	f.first = min(f.first, now)
+	f.last = max(f.last, now)
+	f.seen = max(f.seen, clock)
 	r.touch(f)
 }
 
@@ -245,7 +291,7 @@ func (r *flowRecorder) expire(now int64) {
 	if idle == 0 {
 		idle = time.Minute
 	}
-	for r.oldest != nil && now-r.oldest.last >= int64(idle) {
+	for r.oldest != nil && now-r.oldest.seen >= int64(idle) {
 		r.retire(r.oldest, TrafficFlowCloseReason_INACTIVE)
 	}
 }
@@ -487,9 +533,9 @@ func portEquivalents(proto layers.IPProtocol, sport, dport uint16) (uint16, uint
 	return sport, dport, true
 }
 
-// CommunityID returns the Community ID v1 hash (seed 0) of a flow. Direction
-// does not matter. For ICMP and ICMPv6 pass the type as sport and the code as
-// dport.
+// CommunityID returns the Community ID v1 hash (seed 0) of a flow. Only
+// one-way ICMP messages are directional. For ICMP and ICMPv6 pass the
+// type as sport and the code as dport.
 func CommunityID(proto layers.IPProtocol, src, dst netip.Addr, sport, dport uint16) string {
 	sum := CommunityIDHash(proto, src, dst, sport, dport)
 	return "1:" + base64.StdEncoding.EncodeToString(sum[:])

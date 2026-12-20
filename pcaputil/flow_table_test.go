@@ -2,11 +2,26 @@ package pcaputil
 
 import (
 	"context"
+	"io"
 	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestFlowEarlyStreamReader(t *testing.T) {
+	var reader io.Reader
+	w, _ := recordAnalyzer(t, false, WithOnTrafficFlowCreated(func(f *TrafficFlow) {
+		reader = f.ClientConn.GetBuffer()
+	}))
+	w.tcp("192.0.2.1", "192.0.2.2", 1000, 80, 1, 0, "S", "")
+	w.tcp("192.0.2.1", "192.0.2.2", 1000, 80, 2, 1, "PA", "data")
+	require.NoError(t, w.a.Close())
+	require.NotNil(t, reader)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, "data", string(data))
+}
 
 func TestFlowAddrHashMatchesStringHash(t *testing.T) {
 	p := NewTrafficPool(context.Background())

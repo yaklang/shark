@@ -10,8 +10,8 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/internal/utils"
 	"github.com/yaklang/shark/internal/omap"
+	"github.com/yaklang/shark/internal/utils"
 )
 
 func _open(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper) error {
@@ -225,7 +225,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 		resultErr = errors.Join(resultErr, conf.finishBinParser())
 	}()
 
-	conf.trafficPool.captureConf = conf
+	conf.trafficPool.bindCapture(conf)
 	for _, p := range conf.onPoolCreated {
 		p(conf.trafficPool)
 	}

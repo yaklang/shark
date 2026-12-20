@@ -178,3 +178,70 @@ func TestFlowRecordsWithTCPWorkers(t *testing.T) {
 	}
 	require.Len(t, ports, 64)
 }
+
+func TestFlowRecordHandlerOwnership(t *testing.T) {
+	var first *FlowRecord
+	w, records := recordAnalyzer(t, false, WithOnFlowRecord(func(r *FlowRecord) {
+		first = r
+		r.Transport = "edited"
+	}))
+	w.udp("192.0.2.1", "192.0.2.2", 1000, 53, []byte("x"))
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 1)
+	require.NotSame(t, first, (*records)[0])
+	require.Equal(t, "udp", (*records)[0].Transport)
+}
+
+func TestFlowRecordOneWayICMP(t *testing.T) {
+	w, records := recordAnalyzer(t, false)
+	// Destination unreachable, port unreachable. Equal type and code
+	// must not make two opposite one-way errors a request/reply pair.
+	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.2"}, {"192.0.2.2", "192.0.2.1"}} {
+		w.send(pair[0], pair[1], &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(3, 3)}, layers.IPProtocolICMPv4, nil)
+	}
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 2)
+	require.NotEqual(t, (*records)[0].CommunityID, (*records)[1].CommunityID)
+}
+
+func TestFlowRecordCallbackPanic(t *testing.T) {
+	w, records := recordAnalyzer(t, false, WithOnFlowRecord(func(*FlowRecord) { panic("observer failed") }))
+	w.udp("192.0.2.1", "192.0.2.2", 1000, 53, []byte("x"))
+	require.ErrorContains(t, w.a.Close(), "observer failed")
+	require.Len(t, *records, 1)
+}
+
+func TestFlowRecordReplayClock(t *testing.T) {
+	w, records := recordAnalyzer(t, false, WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: time.Millisecond}))
+	w.udp("192.0.2.1", "192.0.2.2", 1000, 53, []byte("x"))
+	last := w.now
+	time.Sleep(20 * time.Millisecond)
+	w.now = w.now.Add(-2 * time.Second)
+	w.udp("192.0.2.1", "192.0.2.2", 1000, 53, []byte("x"))
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 1)
+	require.Equal(t, w.now.UnixNano(), (*records)[0].FirstSeenNs)
+	require.Equal(t, last.UnixNano(), (*records)[0].LastSeenNs)
+	require.Equal(t, "ctx-canceled", (*records)[0].CloseReason)
+}
+
+func TestFlowRecordLiveIdle(t *testing.T) {
+	for _, workers := range []int{1, 3} {
+		records := make(chan *FlowRecord, 2)
+		a, err := NewPacketAnalyzer(
+			WithTCPReassemblyOptions(TCPReassemblyOptions{Workers: workers, IdleTimeout: 100 * time.Millisecond}),
+			WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: 150 * time.Millisecond}),
+			WithOnFlowRecord(func(r *FlowRecord) { records <- r }))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, a.Close()) })
+		w := recordWire{t: t, a: a, now: time.Unix(1700000000, 0)}
+		w.udp("192.0.2.1", "192.0.2.2", 1000, 53, []byte("x"))
+		select {
+		case r := <-records:
+			require.Equal(t, "inactive", r.CloseReason)
+			require.Equal(t, w.now.UnixNano(), r.LastSeenNs)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("workers=%d: idle UDP flow was not delivered", workers)
+		}
+	}
+}

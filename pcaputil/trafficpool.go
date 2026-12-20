@@ -60,6 +60,7 @@ type TrafficPool struct {
 	ctx             context.Context
 	done            <-chan struct{}
 	captureConf     *CaptureConfig
+	liveRecords     atomic.Pointer[flowRecorder]
 	flowCache       *trafficFlowCache
 	evidence        captureEvidence // the packet being fed
 	macNames        map[[6]byte]string
@@ -124,6 +125,9 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 					pool.retireFlows()
 				}
 				pool.mu.Unlock()
+				if r := pool.liveRecords.Load(); r != nil {
+					r.tick()
+				}
 			}
 		}
 	}()
@@ -339,6 +343,10 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if opening != nil && opening.hardwareKnown {
 			flow.IsEthernetLinkLayer = true
 			flow.HardwareSrcMac, flow.HardwareDstMac = opening.hardwareSrc, opening.hardwareDst
+		}
+		// These callbacks can take a reader before the first payload arrives.
+		if !p.options.Stream && (p.onFlowCreated != nil || p.captureConf != nil && len(p.captureConf.onFlowPacket) != 0) {
+			flow.openStreams()
 		}
 		flow.init(p.onFlowCreated, p.onFlowFrameDataFrameReassembled, p.onFlowFrameDataFrameArrived, p.onFlowClosed)
 		if opening != nil {
