@@ -296,6 +296,12 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		return fallback()
 	}
 	evidence.Ref.Domain = domain
+	var outerVLAN uint16
+	if vlan != "" {
+		outerVLAN = d.vlanIDs[0]
+	}
+	src, dst, size := ipEndpoints(network, len(d.udp.Contents)+len(d.udp.Payload))
+	d.conf.observeDatagram(evidence.Ref.Domain, outerVLAN, layers.IPProtocolUDP, src, dst, uint16(d.udp.SrcPort), uint16(d.udp.DstPort), size, ci.Timestamp)
 	feeding = true
 	// Account for fast-path UDP flows here, even without a protocol subscriber.
 	if len(d.conf.onUDPDatagram) > 0 {

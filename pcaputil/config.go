@@ -71,6 +71,7 @@ type CaptureConfig struct {
 	onEveryPacket               []func(packet gopacket.Packet)
 	beforeTransportPacket       []func(gopacket.Packet)
 	onUDPDatagram               []func(UDPDatagramObservation)
+	flowRecords                 *flowRecorder
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool
@@ -459,7 +460,7 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 
 			if !conn.IsMarkedAsHttpPacket() {
 				if _, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(frame.Payload))); err == nil {
-					flow.httpflowWg.Add(2)
+					flow.httpState().wg.Add(2)
 					if flow.ClientConn == conn {
 						flow.ClientConn.MarkAsHttpRequestConn(true)
 						flow.ServerConn.MarkAsHttpRequestConn(false)
@@ -468,7 +469,7 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 						flow.ServerConn.MarkAsHttpRequestConn(true)
 					}
 				} else if rsp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(frame.Payload)), nil); err == nil && strings.HasPrefix(rsp.Proto, "HTTP/") {
-					flow.httpflowWg.Add(2)
+					flow.httpState().wg.Add(2)
 					if flow.ClientConn == conn {
 						flow.ClientConn.MarkAsHttpRequestConn(false)
 						flow.ServerConn.MarkAsHttpRequestConn(true)
@@ -481,11 +482,11 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 
 			if conn.IsMarkedAsHttpPacket() {
 				// recognized http packet direction
-				flow.httpStarted.Do(func() {
+				flow.httpState().started.Do(func() {
 					requestConn := flow.GetHTTPRequestConnection()
 					responseConn := flow.GetHTTPResponseConnection()
 					go func() {
-						defer flow.httpflowWg.Done()
+						defer flow.httpState().wg.Done()
 						defer func() {
 							if flow.pool.parallel != nil {
 								if err := recover(); err != nil {
@@ -493,33 +494,33 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 								}
 							}
 						}()
-						reader := bufio.NewReader(requestConn.reader)
+						reader := bufio.NewReader(requestConn.stream)
 						for {
 							req, err := readRequest(reader)
 							if err != nil {
 								return
 							}
-							offset := requestConn.reader.Count() - reader.Buffered()
+							offset := requestConn.stream.Count() - reader.Buffered()
 							*req = *req.WithContext(context.WithValue(req.Context(), requestOffsetKey{}, offset))
 							flow.StashHTTPRequest(req)
 							flow.AutoTriggerHTTPFlow(h)
 						}
 					}()
 					go func() {
-						defer flow.httpflowWg.Done()
+						defer flow.httpState().wg.Done()
 						defer func() {
 							if err := recover(); err != nil {
 								log.Errorf("http flow panic with: %v", err)
 								flow.pool.notePanic(err)
 							}
 						}()
-						reader := bufio.NewReader(responseConn.reader)
+						reader := bufio.NewReader(responseConn.stream)
 						for {
 							rsp, err := readResponse(reader)
 							if err != nil {
 								return
 							}
-							offset := responseConn.reader.Count() - reader.Buffered()
+							offset := responseConn.stream.Count() - reader.Buffered()
 							rsp.Header.Set(tsconst, fmt.Sprint(offset))
 							flow.StashHTTPResponse(rsp)
 							flow.AutoTriggerHTTPFlow(h)
@@ -589,11 +590,11 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	if packet == nil {
 		return
 	}
+	c.observePacketDatagram(packet)
 	if normalizer := c.normalizer(); normalizer != nil {
 		if !native {
 			packet = protocolAnalysisPacket(packet, normalizer.datagramDecodeAs)
 		}
-		// Account for fallback UDP/ICMP flows here, before networkPacket consumes ICMP.
 		var rejectedVersion *ipVersionError
 		if failure := packet.ErrorLayer(); failure != nil {
 			errors.As(failure.Error(), &rejectedVersion)

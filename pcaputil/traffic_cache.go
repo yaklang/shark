@@ -1,18 +1,20 @@
 package pcaputil
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
+// flowEntry is embedded in TrafficFlow: the cache links flows directly and
+// keeps one key copy, in its map, besides the flow's own.
 type flowEntry struct {
-	key           flowKey
-	flow          *TrafficFlow
 	seen          time.Time
-	prev, next    *flowEntry
+	prev, next    *TrafficFlow
 	captureDomain *flowCaptureClock
 	expiryIndex   int
 }
@@ -27,11 +29,11 @@ type retiredFlow struct {
 // during a connection flood those goroutines can retain an unbounded backlog.
 type trafficFlowCache struct {
 	mu             sync.Mutex
-	items          map[flowKey]*flowEntry
-	oldest, newest *flowEntry
+	items          map[flowKey]*TrafficFlow
+	oldest, newest *TrafficFlow
 	retired        []retiredFlow
 	hasRetired     atomic.Bool
-	recent         *flowEntry
+	recent         *TrafficFlow
 	capacity       int
 	ttl            time.Duration
 	stop, done     chan struct{}
@@ -44,10 +46,10 @@ type trafficFlowCache struct {
 }
 
 func newTrafficFlowCache(options TCPReassemblyOptions) *trafficFlowCache {
-	return &trafficFlowCache{items: make(map[flowKey]*flowEntry), capacity: options.MaxFlows, ttl: options.IdleTimeout, stop: make(chan struct{}), done: make(chan struct{}), checkExpiry: true, captureReplay: options.captureReplay, disableIdle: options.disableIdleExpiry}
+	return &trafficFlowCache{items: make(map[flowKey]*TrafficFlow), capacity: options.MaxFlows, ttl: options.IdleTimeout, stop: make(chan struct{}), done: make(chan struct{}), checkExpiry: true, captureReplay: options.captureReplay, disableIdle: options.disableIdleExpiry}
 }
 
-func (c *trafficFlowCache) unlink(e *flowEntry) {
+func (c *trafficFlowCache) unlink(e *TrafficFlow) {
 	if e.prev != nil {
 		e.prev.next = e.next
 	} else {
@@ -61,7 +63,7 @@ func (c *trafficFlowCache) unlink(e *flowEntry) {
 	e.prev, e.next = nil, nil
 }
 
-func (c *trafficFlowCache) touch(e *flowEntry, now time.Time) {
+func (c *trafficFlowCache) touch(e *TrafficFlow, now time.Time) {
 	if c.captureReplay && !c.disableIdle {
 		c.touchCaptureEntry(e, now)
 	} else if !c.captureReplay || now.After(e.seen) {
@@ -83,14 +85,14 @@ func (c *trafficFlowCache) touch(e *flowEntry, now time.Time) {
 	c.newest = e
 }
 
-func (c *trafficFlowCache) retire(e *flowEntry, reason TrafficFlowCloseReason) {
+func (c *trafficFlowCache) retire(e *TrafficFlow, reason TrafficFlowCloseReason) {
 	c.removeCaptureEntry(e)
 	c.unlink(e)
 	delete(c.items, e.key)
 	if c.budget != nil {
 		c.budget.releaseFlows(1)
 	}
-	c.retired = append(c.retired, retiredFlow{e.flow, reason})
+	c.retired = append(c.retired, retiredFlow{e, reason})
 	c.hasRetired.Store(true)
 	if c.recent == e {
 		c.recent = nil
@@ -123,7 +125,7 @@ func (c *trafficFlowCache) GetAt(key flowKey, captured time.Time) (*TrafficFlow,
 		return nil, false
 	}
 	c.touch(e, now)
-	return e.flow, true
+	return e, true
 }
 
 func (c *trafficFlowCache) Set(key flowKey, flow *TrafficFlow) bool {
@@ -140,7 +142,7 @@ func (c *trafficFlowCache) SetAt(key flowKey, flow *TrafficFlow, captured time.T
 		c.expireCaptureDomain(key.domain, captured)
 	}
 	if old := c.items[key]; old != nil {
-		if old.flow == flow {
+		if old == flow {
 			c.touch(old, now)
 			return true
 		}
@@ -159,9 +161,9 @@ func (c *trafficFlowCache) SetAt(key flowKey, flow *TrafficFlow, captured time.T
 			c.retire(c.oldest, TrafficFlowCloseReason_RESOURCE_LIMIT)
 		}
 	}
-	e := &flowEntry{key: key, flow: flow}
-	c.items[key] = e
-	c.touch(e, now)
+	flow.key = key
+	c.items[key] = flow
+	c.touch(flow, now)
 	return true
 }
 
@@ -191,19 +193,16 @@ func (c *trafficFlowCache) ForEach(h func(string, *TrafficFlow)) {
 	c.mu.Lock()
 	flows := make([]*TrafficFlow, 0, len(c.items))
 	for _, e := range c.items {
-		flows = append(flows, e.flow)
+		flows = append(flows, e)
 	}
 	c.mu.Unlock()
 	// Stable close order also makes the first reported trailing sequence gap
 	// deterministic when several captured flows end incomplete.
-	sort.Slice(flows, func(i, j int) bool {
-		if flows[i].Hash == flows[j].Hash {
-			// Endpoint hashes are deliberately independent of capture domains.
-			// Distinct interfaces/generations can therefore have the same hash;
-			// the capture-local allocation sequence supplies a stable tie break.
-			return flows[i].Index < flows[j].Index
-		}
-		return flows[i].Hash < flows[j].Hash
+	slices.SortFunc(flows, func(a, b *TrafficFlow) int {
+		// Endpoint hashes are deliberately independent of capture domains.
+		// Distinct interfaces/generations can therefore have the same hash;
+		// the capture-local allocation sequence supplies a stable tie break.
+		return cmp.Or(strings.Compare(a.Hash, b.Hash), cmp.Compare(a.Index, b.Index))
 	})
 	for _, f := range flows {
 		h(f.Hash, f)

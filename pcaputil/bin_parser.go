@@ -772,6 +772,7 @@ type binSpec struct {
 }
 type binParser struct {
 	view                                                                       bool
+	flowRecords                                                                *flowRecorder
 	l2tp3Mu                                                                    sync.Mutex
 	l2tp3                                                                      *l2tp3Store
 	extendedTunnels                                                            bool
@@ -951,6 +952,7 @@ func (c *CaptureConfig) prepareBinParser() error {
 	for k, v := range c.canDecodeAs {
 		a.canDecodeAs[k] = v
 	}
+	a.flowRecords = c.flowRecords
 	c.binParser = a
 	c.reassemblyOptions.Stream = true
 	return nil
@@ -1035,6 +1037,7 @@ func (a *binParser) emit(e *BinParserEvent) {
 	if e.Protocol == "rtsp" {
 		a.observeRTSPMedia(e)
 	}
+	a.flowRecords.noteDatagramProtocol(e)
 	if a.config.OnEvent == nil {
 		return
 	}

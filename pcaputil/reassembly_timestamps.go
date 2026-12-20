@@ -29,6 +29,9 @@ func (s *streamTimestamps) add(size int, ts time.Time) {
 }
 
 func (s *streamTimestamps) at(offset int) time.Time {
+	if s == nil {
+		return time.Time{}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if offset <= 0 {
@@ -42,6 +45,9 @@ func (s *streamTimestamps) at(offset int) time.Time {
 }
 
 func (s *streamTimestamps) clear() {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	s.items = nil
 	s.mu.Unlock()
