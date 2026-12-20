@@ -13,6 +13,7 @@ func TestModbusDataFields(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 16, out["Address"])
 	require.Equal(t, 2, out["Quantity"])
+	require.Equal(t, 4, out["Byte Count"])
 	require.Equal(t, []int{10, 258}, out["Register Values"])
 
 	out, err = s.consume(1, []byte{0, 7, 0, 0, 0, 6, 1, 16, 0, 0x10, 0, 2})
@@ -20,6 +21,13 @@ func TestModbusDataFields(t *testing.T) {
 	require.Equal(t, "response", out["Role"])
 	require.Equal(t, 16, out["Address"])
 	require.Equal(t, 2, out["Quantity"])
+	require.NotContains(t, out, "Register Values")
+	require.NotContains(t, out, "Byte Count")
+
+	// Write Multiple Coils carries a byte count but no register values.
+	out, err = s.consume(0, []byte{0, 9, 0, 0, 0, 9, 1, 15, 0, 0, 0, 9, 2, 0xff, 1})
+	require.NoError(t, err)
+	require.Equal(t, 2, out["Byte Count"])
 	require.NotContains(t, out, "Register Values")
 
 	// Read Coils keeps the bitmap in Function Data.
