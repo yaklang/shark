@@ -16,10 +16,10 @@ permission to read the device. Offline analysis works without device access.
 
 ```sh
 # Install the CLI
-go install github.com/yaklang/shark/cmd/shark@v0.1.0
+go install github.com/yaklang/shark/cmd/shark@v0.2.0
 
 # Add the SDK to your Go module
-go get github.com/yaklang/shark@v0.1.0
+go get github.com/yaklang/shark@v0.2.0
 
 # From a source checkout
 go build -o shark ./cmd/shark
@@ -110,6 +110,31 @@ error stops delivery. A nil callback requests statistics only. To interrupt a
 blocked read, also unblock the underlying reader. Check `Status` and diagnostic
 events before consuming fields. To delay field decoding, pass
 `pcaputil.WithProtocolDeferred(true)` and call `event.GetFields()` on demand.
+
+For read-only access, use `event.VisitFields(func(fields map[string]any) error { ... })`.
+It borrows an existing field tree without copying it. Deferred decoding may
+still allocate. Treat the entire tree as read-only. The map and all nested
+maps and slices are valid only inside the callback. Use `GetFields()`
+for fields you need to keep.
+
+### Collect flow records
+
+Pass `pcaputil.WithOnFlowRecord` to `Analyze`, `Scan` or `NewPacketAnalyzer`.
+Each handler receives its own record when a flow closes, including at EOF.
+
+```go
+stats, err := shark.Analyze(ctx, r, nil, pcaputil.WithOnFlowRecord(func(f *shark.FlowRecord) {
+    fmt.Println(f.CommunityID, f.Transport, f.Packets, f.Bytes, f.CloseReason)
+}))
+```
+
+Index 0 counts client-to-server traffic and index 1 counts the reverse.
+Bytes include IP headers. TCP records follow the reassembly table, report
+VLAN 0 and omit the final ACK after both FINs. TCP packets that never open
+a flow and non-first IP fragments are excluded. For other IP protocols,
+`pcaputil.WithFlowRecordLimits` sets the table size and idle timeout.
+The defaults are 65,536 flows and one minute. Live capture uses elapsed
+time and replay uses packet timestamps.
 
 ### Scan with a lightweight callback
 
