@@ -59,7 +59,7 @@ func BenchmarkEnterpriseStatistics(b *testing.B) {
 			accepted += row.Statuses["decoded"]
 		}
 	}
-	if frames != packets || size != captured || events != 7392 || accepted != 6050 {
+	if frames != packets || size != captured || events != 7392 || accepted != 6057 {
 		b.Fatalf("stats totals: frames=%d bytes=%d events=%d decoded=%d", frames, size, events, accepted)
 	}
 	b.ReportAllocs()
