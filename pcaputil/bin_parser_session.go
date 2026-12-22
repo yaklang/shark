@@ -458,6 +458,9 @@ func (f *binFlow) detectDirection(dir int, wire []byte) {
 	case "mysql":
 		f.protocol, f.mysql = "mysql", &binMySQL{server: dir, phase: "greeting"}
 	case "postgresql":
+		if f.postgresRejectNativeAdmission(dir, wire) {
+			return
+		}
 		f.protocol, f.pg = "postgresql", &binPostgres{frontend: -1}
 	case "ldap":
 		f.protocol, f.ldap = "ldap", &binLDAP{pending: map[ldapPendingKey]ldapRequest{}}
