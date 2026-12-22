@@ -409,17 +409,18 @@ func (d *tcpWorkers) submit(packet workerPacket) {
 			}
 			isCtrl = true
 		}
-		if !isCtrl && len(payload) > 0 && d.ftpControlDirty {
+		hasEffect := len(payload) > 0 || pktFlags&(1|4) != 0
+		if !isCtrl && hasEffect && d.ftpControlDirty {
 			d.drainLocked()
-		} else if isCtrl && len(payload) > 0 && d.ftpDataDirty {
+		} else if isCtrl && hasEffect && d.ftpDataDirty {
 			d.drainLocked()
 		}
 		if isCtrl {
 			d.ftpSeen = true
-			if len(payload) > 0 || pktFlags&(1|4) != 0 {
+			if hasEffect {
 				d.ftpControlDirty = true
 			}
-		} else if d.ftpSeen && len(payload) > 0 {
+		} else if d.ftpSeen && hasEffect {
 			d.ftpDataDirty = true
 		}
 	}

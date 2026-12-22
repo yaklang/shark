@@ -60,6 +60,23 @@ func (a *binParser) expireFTPData(now time.Time) {
 	}
 	for k, b := range a.ftpEndpoints {
 		if a.ftpClock.Sub(b.touched) > 2*time.Minute {
+			if b.transfer != 0 && !b.ambiguous {
+				if state := a.ftpFiles[b.transfer]; state != nil && !state.dataBound {
+					a.abortFTPFileLocked(b.transfer)
+				}
+			}
+			a.buffered.Add(-b.charge)
+			delete(a.ftpEndpoints, k)
+		}
+	}
+}
+
+func (a *binParser) discardPendingFTPTransferLocked(transfer uint64) {
+	if transfer == 0 {
+		return
+	}
+	for k, b := range a.ftpEndpoints {
+		if b.transfer == transfer && !b.ambiguous {
 			a.buffered.Add(-b.charge)
 			delete(a.ftpEndpoints, k)
 		}
@@ -102,14 +119,16 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 	a.expireFTPData(e.Timestamp)
 	if role == "reply" && s.transferID != 0 && replyTo == s.transferCommand && code >= 200 {
 		if code == 226 || code == 250 {
-			a.finishFTPFileLocked(s.transferID, e, code)
+			a.onFTPControlCompletionLocked(f, dir, s.transferID, e, code)
 		} else {
 			a.abortFTPFileLocked(s.transferID)
+			a.discardPendingFTPTransferLocked(s.transferID)
 		}
 		s.transferID, s.transferCommand = 0, ""
 	}
 	if role == "command" && name == "ABOR" && s.transferID != 0 {
 		a.abortFTPFileLocked(s.transferID)
+		a.discardPendingFTPTransferLocked(s.transferID)
 		s.transferID, s.transferCommand = 0, ""
 	}
 	if role == "reply" && ((replyTo == "PASV" && code == 227) || (replyTo == "EPSV" && code == 229)) {
@@ -128,6 +147,11 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 		key := ftpDataKey{f.domain, net.JoinHostPort(server, strconv.Itoa(p)), client}
 		for k, b := range a.ftpEndpoints {
 			if b.control == f.id && !b.ambiguous {
+				if b.transfer != 0 {
+					if state := a.ftpFiles[b.transfer]; state != nil && !state.dataBound {
+						a.abortFTPFileLocked(b.transfer)
+					}
+				}
 				a.buffered.Add(-b.charge)
 				delete(a.ftpEndpoints, k)
 			}
@@ -136,6 +160,11 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 			a.ftpEndpoints = map[ftpDataKey]ftpDataBinding{}
 		}
 		if old, exists := a.ftpEndpoints[key]; exists && (old.control != f.id || old.ambiguous) {
+			if old.transfer != 0 && !old.ambiguous {
+				if state := a.ftpFiles[old.transfer]; state != nil && !state.dataBound {
+					a.abortFTPFileLocked(old.transfer)
+				}
+			}
 			old.ambiguous = true
 			old.touched = a.ftpClock
 			a.ftpEndpoints[key] = old
@@ -154,6 +183,12 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 	if role == "command" && (name == "RETR" || name == "STOR" || name == "APPE" || name == "LIST" || name == "NLST" || name == "MLSD") {
 		if e.ID == 0 {
 			e.ID = a.ids.Add(1)
+		}
+		if s.transferID != 0 && s.transferID != e.ID {
+			if old := a.ftpFiles[s.transferID]; old != nil && !old.controlDone {
+				a.abortFTPFileLocked(s.transferID)
+			}
+			s.transferID, s.transferCommand = 0, ""
 		}
 		resumed := s.resumePending
 		s.resumePending = false
@@ -201,7 +236,15 @@ func (a *binParser) matchFTPData(f *binFlow, ts time.Time) *ftpDataBinding {
 				a.buffered.Add(-b.charge)
 				delete(a.ftpEndpoints, key)
 				if f.reserveSession(b.charge) != nil {
+					if b.transfer != 0 {
+						a.abortFTPFileLocked(b.transfer)
+					}
 					return nil
+				}
+				if b.transfer != 0 {
+					if state := a.ftpFiles[b.transfer]; state != nil {
+						state.dataBound = true
+					}
 				}
 				copy := b
 				return &copy

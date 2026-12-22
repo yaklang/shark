@@ -40,7 +40,18 @@ type objectObservation struct {
 	refs                                            []pcaputil.PacketReference
 	bytes                                           pcaputil.ByteSource
 	httpStream                                      *httpStreamFragment
+	ftpTransfer                                     *ftpTransferFragment
 	streamID                                        uint64
+}
+
+type ftpTransferKey struct {
+	domain     pcaputil.CaptureDomain
+	transferID uint64
+}
+
+type ftpTransferFragment struct {
+	key      ftpTransferKey
+	complete bool
 }
 
 type httpStreamKey struct {
@@ -397,12 +408,17 @@ func objectInt(value any) (int, bool) {
 	return int(number), ok
 }
 
+const maxTrackedFTPTransfers = 4096
+
 type objectExporter struct {
 	directory       string
 	requests        map[uint64]*objectObservation
 	requestBytes    int
 	httpStream      map[httpStreamKey]*httpStreamState
 	httpStreamBytes int
+	ftpSelected     map[ftpTransferKey]bool
+	ftpOrder        []ftpTransferKey
+	ftpCursor       int
 }
 
 type httpStreamDirection struct {
@@ -432,7 +448,7 @@ func newObjectExporter(directory string) (*objectExporter, error) {
 
 func (x *objectExporter) observe(observations []*objectObservation) error {
 	for _, observation := range observations {
-		if observation.httpStream != nil {
+		if observation.httpStream != nil || observation.ftpTransfer != nil {
 			continue
 		}
 		if !observation.request {
@@ -457,7 +473,7 @@ func (x *objectExporter) observe(observations []*objectObservation) error {
 }
 
 func (x *objectExporter) forget(observation *objectObservation) {
-	if observation.httpStream != nil {
+	if observation.httpStream != nil || observation.ftpTransfer != nil {
 		return
 	}
 	if request := x.requests[observation.responseTo]; request != nil {
@@ -559,7 +575,44 @@ func (x *objectExporter) process(o *objectObservation, matched bool) (*objectMan
 	if o.httpStream != nil {
 		return x.processHTTPStream(o, matched)
 	}
+	if o.ftpTransfer != nil {
+		return x.processFTPTransfer(o, matched)
+	}
 	if !matched {
+		return nil, nil
+	}
+	return x.export(o)
+}
+
+func (x *objectExporter) processFTPTransfer(o *objectObservation, matched bool) (*objectManifest, error) {
+	key := o.ftpTransfer.key
+	if !o.ftpTransfer.complete {
+		if matched && key.transferID != 0 {
+			if x.ftpSelected == nil {
+				x.ftpSelected = make(map[ftpTransferKey]bool)
+			}
+			if !x.ftpSelected[key] {
+				if len(x.ftpOrder) < maxTrackedFTPTransfers {
+					x.ftpOrder = append(x.ftpOrder, key)
+				} else {
+					old := x.ftpOrder[x.ftpCursor]
+					delete(x.ftpSelected, old)
+					x.ftpOrder[x.ftpCursor] = key
+					x.ftpCursor = (x.ftpCursor + 1) % maxTrackedFTPTransfers
+				}
+				x.ftpSelected[key] = true
+			}
+		}
+		return nil, nil
+	}
+	selected := matched
+	if key.transferID != 0 && x.ftpSelected != nil {
+		if x.ftpSelected[key] {
+			selected = true
+		}
+		delete(x.ftpSelected, key)
+	}
+	if !selected {
 		return nil, nil
 	}
 	return x.export(o)
