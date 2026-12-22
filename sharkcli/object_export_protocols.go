@@ -110,12 +110,42 @@ func observedWebSocketObjects(e *pcaputil.ProtocolEvent) []*objectObservation {
 }
 
 func observedFTPObject(e *pcaputil.ProtocolEvent) *objectObservation {
-	if e == nil || e.Protocol != "ftp" || e.Session == nil || e.Status == "malformed" {
+	if e == nil || e.Session == nil || e.Status == "malformed" {
+		return nil
+	}
+	if e.Protocol == "ftp-data" {
+		cmd, _ := e.Session["Transfer Command"].(string)
+		transferID, ok := objectUint64(e.Session["Data Transfer ID"])
+		if !ok || transferID == 0 || (cmd != "RETR" && cmd != "STOR") {
+			return nil
+		}
+		return &objectObservation{
+			id: e.ID, protocol: "ftp", transferID: transferID,
+			ftpTransfer: &ftpTransferFragment{
+				key: ftpTransferKey{domain: e.Domain, transferID: transferID},
+			},
+		}
+	}
+	if e.Protocol != "ftp" {
 		return nil
 	}
 	payload, ok := e.Session["File Bytes"].([]byte)
 	if !ok {
-		return nil
+		transferID, hasID := objectUint64(e.Session["Data Transfer ID"])
+		if !hasID || transferID == 0 {
+			return nil
+		}
+		name, _ := e.Session["Packet Name"].(string)
+		deferred, _ := e.Session["File Completion Deferred"].(bool)
+		if name != "RETR" && name != "STOR" && !deferred {
+			return nil
+		}
+		return &objectObservation{
+			id: e.ID, protocol: e.Protocol, transferID: transferID,
+			ftpTransfer: &ftpTransferFragment{
+				key: ftpTransferKey{domain: e.Domain, transferID: transferID},
+			},
+		}
 	}
 	payload = bytes.Clone(payload)
 	filename, _ := e.Session["Filename"].(string)
@@ -148,6 +178,10 @@ func observedFTPObject(e *pcaputil.ProtocolEvent) *objectObservation {
 		contentType: contentType, suggestedFilename: safeObjectName(filename, contentType),
 		transferID: transferID, allowEmpty: true, body: bytes.NewReader(payload), declared: &declared,
 		refs: refs, bytes: byteSource,
+		ftpTransfer: &ftpTransferFragment{
+			key:      ftpTransferKey{domain: e.Domain, transferID: transferID},
+			complete: true,
+		},
 	}
 }
 

@@ -1666,7 +1666,21 @@ func (f *binFlow) closeSession() {
 	f.routing = nil
 	f.mms = nil
 	f.a.forgetFTPControl(f.id)
-	f.ftpData = nil
+	if f.ftpData != nil {
+		b := f.ftpData
+		f.ftpData = nil
+		clean := f.transportFlow == nil && !f.directions[0].stopped && !f.directions[1].stopped &&
+			len(f.directions[0].buffer) == 0 && len(f.directions[1].buffer) == 0
+		ts := f.directions[0].ts
+		if f.directions[1].ts.After(ts) {
+			ts = f.directions[1].ts
+		}
+		if ev := f.a.completeFTPDataFlow(b.transfer, clean, ts); ev != nil {
+			f.a.messages.Add(1)
+			f.a.decoded.Add(1)
+			f.a.emit(ev)
+		}
+	}
 	f.releaseDoH()
 	if f.protocol == "dns" || f.protocol == "dot" {
 		f.a.closeDNSFlow(f.id)
