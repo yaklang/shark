@@ -39,6 +39,10 @@ func TestCaptureStructuredHTTPParity(t *testing.T) {
 		{"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n", "CONNECT", false},
 		{"HTTP/1.1 204 No Content\r\n\r\n", "GET", false},
 		{"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n 3 \r\nabc\r\n0\r\n\r\n", "", false},
+		{"HTTP/1.1 200\r\nDate: Thu, 23 Dec 2026 00:00:00 GMT\r\nContent-Length: 2\r\n\r\nok", "GET", false},
+		{"HTTP/1.1 204\nX-Device: GoAhead-Webs\n\r\n", "GET", false},
+		{"HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; path=/\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello", "GET", false},
+		{"GET /ics/status HTTP/1.1\nHost: 192.168.88.115\n\r\n", "", false},
 	}
 	for _, tc := range cases {
 		cfg := map[string]any{"httpResponseToMethod": tc.method, "httpCloseDelimited": tc.close}
@@ -64,6 +68,7 @@ func TestCaptureStructuredHTTPParity(t *testing.T) {
 		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n",
 		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 5\r\n\r\n",
 		"GET / HTTP/2.0\r\n\r\n", "GET / HTTP/1.1\r\n\r\nextra",
+		"HTTP/1.1 200 OK\r\n: empty-name\r\n\r\n",
 	} {
 		_, _, err := captureHTTPStructured([]byte(w), nil)
 		require.Error(t, err, w)
