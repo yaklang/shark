@@ -15,6 +15,7 @@ import (
 	"hash"
 	"maps"
 	"strings"
+	"sync/atomic"
 )
 
 // TLSSecretProvider supplies authorized NSS key-log secrets. Returned bytes are
@@ -100,6 +101,8 @@ func WithTLSSecrets(provider TLSSecretProvider) CaptureOption {
 }
 
 type binTLS struct {
+	viewStatus                             map[string]any
+	certs                                  *tlsCertificateCache
 	protectedRecordObserved                [2]bool
 	serverHelloDirectionKnown              bool
 	serverHelloDirection                   int8
@@ -184,6 +187,7 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	t := f.tls
 	if t == nil {
 		t = newBinTLS()
+		t.certs = &f.a.tlsCerts
 		if f.ftpData != nil {
 			t.extraStorage = f.ftpData.charge
 		}
@@ -203,8 +207,14 @@ func (f *binFlow) consumeTLS(dir int, e *ProtocolEvent) (map[string]any, error) 
 	view := f.a != nil && f.a.view
 	var info map[string]any
 	if view && typ == 23 && f.wcfTLS == nil && f.a.tlsSecrets == nil && t.keys[dir] == nil && !t.earlyEligible(dir) {
+		// A synchronous opaque view copies these statuses into Fields on
+		// demand. No owned event or retained early record uses this map.
 		e.viewTLS = t
-		info = make(map[string]any, 2)
+		if t.viewStatus == nil {
+			t.viewStatus = make(map[string]any, 2)
+		}
+		clear(t.viewStatus)
+		info = t.viewStatus
 	} else {
 		info = make(map[string]any, 12)
 		t.projectHeader(info, w)
@@ -609,7 +619,7 @@ func (t *binTLS) applyHandshakeMessage(dir int, b []byte, authenticated bool, li
 		if err = t.observeResumptionHello(dir, typ, body, h, m, limits...); err != nil {
 			return nil, err
 		}
-		retry, err := t.observeHello(dir, typ, body, limits...)
+		retry, err := t.observeHello(dir, typ, body, h, limits...)
 		if err != nil {
 			return nil, err
 		}
@@ -892,7 +902,7 @@ func (t *binTLS) applyHandshakeMessage(dir int, b []byte, authenticated bool, li
 				t.clientCertificateEmpty = len(view.Certificates) == 0
 			}
 		} else {
-			certs, err := tlsCertificates(body, false, limits...)
+			certs, err := t.certs.decode(body, false, limits...)
 			if err != nil {
 				return nil, err
 			}
@@ -1235,7 +1245,47 @@ func (f *binFlow) deliverTLS(dir int, parent *ProtocolEvent) {
 	t.child.feed(dir, plain, parent.Timestamp)
 }
 
+// Cache only small, exact DER matches within one capture. Parallel TCP workers
+// publish immutable entries. Each event owns its map and editable DNS names.
+type tlsCertificateCache [64]atomic.Pointer[tlsCertificateSummary]
+
+type tlsCertificateSummary struct {
+	der    []byte
+	fields map[string]any
+}
+
+func (cache *tlsCertificateCache) summary(der []byte) map[string]any {
+	sum := sha256.Sum256(der)
+	var slot *atomic.Pointer[tlsCertificateSummary]
+	if cache != nil && len(der) <= 4096 {
+		slot = &cache[int(sum[0])%len(cache)]
+		if hit := slot.Load(); hit != nil && bytes.Equal(hit.der, der) {
+			return cloneSession(hit.fields)
+		}
+	}
+	row := map[string]any{"SHA256": hex.EncodeToString(sum[:]), "DER Length": len(der), "Trust": "not-evaluated"}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		row["Parse Error"] = "invalid X.509"
+	} else {
+		row["Subject"] = cert.Subject.String()
+		row["Issuer"] = cert.Issuer.String()
+		row["DNS Names"] = cert.DNSNames
+		row["Not Before"] = cert.NotBefore
+		row["Not After"] = cert.NotAfter
+		row["Serial"] = cert.SerialNumber.String()
+		if slot != nil && cert.SerialNumber.Sign() >= 0 {
+			slot.Store(&tlsCertificateSummary{bytes.Clone(der), cloneSession(row)})
+		}
+	}
+	return row
+}
+
 func tlsCertificates(b []byte, tls13 bool, limits ...int) ([]map[string]any, error) {
+	return (*tlsCertificateCache)(nil).decode(b, tls13, limits...)
+}
+
+func (cache *tlsCertificateCache) decode(b []byte, tls13 bool, limits ...int) ([]map[string]any, error) {
 	bad := func() error { return protocolError(ErrMalformedMessage, "TLS certificate vector") }
 	if tls13 {
 		if len(b) < 1 || int(b[0]) > len(b)-1 {
@@ -1314,20 +1364,7 @@ func tlsCertificates(b []byte, tls13 bool, limits ...int) ([]map[string]any, err
 		}
 		der := b[:n]
 		b = b[n:]
-		sum := sha256.Sum256(der)
-		row := map[string]any{"SHA256": hex.EncodeToString(sum[:]), "DER Length": n, "Trust": "not-evaluated"}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			row["Parse Error"] = "invalid X.509"
-		} else {
-			row["Subject"] = cert.Subject.String()
-			row["Issuer"] = cert.Issuer.String()
-			row["DNS Names"] = cert.DNSNames
-			row["Not Before"] = cert.NotBefore
-			row["Not After"] = cert.NotAfter
-			row["Serial"] = cert.SerialNumber.String()
-		}
-		out = append(out, row)
+		out = append(out, cache.summary(der))
 		if tls13 {
 			if len(b) < 2 {
 				return nil, bad()

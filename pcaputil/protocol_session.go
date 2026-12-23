@@ -862,6 +862,9 @@ func protocolError(kind ProtocolErrorKind, format string, args ...any) error {
 }
 
 func classifySessionError(err error) (string, *ProtocolError) {
+	if typed, ok := err.(*ProtocolError); ok {
+		return protocolErrorStatus(typed), typed
+	}
 	var kerberosContext *stream_parser.KerberosContextRequired
 	if errors.As(err, &kerberosContext) {
 		return "context-required", &ProtocolError{Kind: ErrContextRequired, Message: kerberosContext.Error()}
@@ -872,19 +875,23 @@ func classifySessionError(err error) (string, *ProtocolError) {
 		if errors.Is(err, errBinContext) {
 			return "context-required", typed
 		}
-		switch typed.Kind {
-		case ErrResourceExceeded:
-			return "limited", typed
-		case ErrContextRequired, ErrEncrypted, ErrUnsupportedFeature, ErrUnsupportedVersion:
-			return "context-required", typed
-		case ErrNeedMore:
-			return "incomplete", typed
-		default:
-			return "malformed", typed
-		}
+		return protocolErrorStatus(typed), typed
 	}
 	if errors.Is(err, errBinContext) {
 		return "context-required", nil
 	}
 	return "malformed", nil
+}
+
+func protocolErrorStatus(typed *ProtocolError) string {
+	switch typed.Kind {
+	case ErrResourceExceeded:
+		return "limited"
+	case ErrContextRequired, ErrEncrypted, ErrUnsupportedFeature, ErrUnsupportedVersion:
+		return "context-required"
+	case ErrNeedMore:
+		return "incomplete"
+	default:
+		return "malformed"
+	}
 }
