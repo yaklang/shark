@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
@@ -38,4 +39,10 @@ func TestFlowAddrHashMatchesStringHash(t *testing.T) {
 		require.Equal(t, p.flowhash(c.network, c.src.String(), c.dst.String()), p.addrHash(c.network, c.src, c.dst))
 		require.Equal(t, p.addrHash(c.network, c.src, c.dst), p.addrHash(c.network, c.dst, c.src))
 	}
+}
+
+// With its 8-byte malloc header a flow must fit the 768-byte size class; the
+// next class costs 128 more bytes per flow.
+func TestTrafficFlowSizeClass(t *testing.T) {
+	require.LessOrEqual(t, unsafe.Sizeof(TrafficFlow{}), uintptr(760))
 }
