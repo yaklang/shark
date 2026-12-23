@@ -175,6 +175,9 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 					add := map[string]any{}
 					if b[0] == 1 || b[0] == 2 {
 						projectTLSFingerprints(fingerprints, b[0], b[4:size], 't')
+						if b[0] == 1 {
+							projectOfferedALPN(fingerprints, b[4:size])
+						}
 						h := tlsFrozenHelloMetadata(t, b[4:size], b[0] == 1)
 						add = h.metadata
 						if b[0] == 1 {
@@ -215,11 +218,12 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 	return nil
 }
 
-func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) {
+// tlsFrozenQUICMetadata returns the SNI of a frozen ClientHello, or "".
+func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) string {
 	t.Helper()
 	rows := tlsFrozenRows(t, session["TLS Handshakes"])
 	if len(rows) == 0 {
-		return
+		return ""
 	}
 	var data []byte
 	for _, frame := range tlsFrozenRows(t, session["Frames"]) {
@@ -242,6 +246,7 @@ func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) {
 		data = append(data, value...)
 	}
 	var metadata []map[string]any
+	sni := ""
 	for _, row := range rows {
 		require.GreaterOrEqual(t, len(data), 4)
 		size := 4 + (int(data[1]) << 16) + (int(data[2]) << 8) + int(data[3])
@@ -255,8 +260,20 @@ func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) {
 			projectTLSFingerprints(session, byte(kind), data[4:size], 'q')
 			add = tlsFrozenHelloMetadata(t, data[4:size], kind == 1).metadata
 		}
+		if kind == 1 {
+			require.NotContains(t, session, "Offered ALPN")
+			projectOfferedALPN(session, data[4:size])
+			h, err := tlsHello(data[4:size], true)
+			require.NoError(t, err)
+			if v, ok := h.ext[0]; ok {
+				name, err := tlsSNIName(v)
+				require.NoError(t, err)
+				sni = string(name)
+			}
+		}
 		metadata = append(metadata, add)
 		data = data[size:]
 	}
 	tlsFrozenApplyMetadata(t, rows, metadata)
+	return sni
 }

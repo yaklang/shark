@@ -3,6 +3,9 @@ package shark_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -111,6 +114,7 @@ func TestCoreContractTLS(t *testing.T) {
 	require.Equal(t, "37f463bf4616ecd445d4a1937da06e19", contractAt[string](t, client.Fields, "JA3"))
 	require.True(t, strings.HasPrefix(contractAt[string](t, client.Fields, "JA3 String"), "771,49196-49195-"))
 	require.Equal(t, "t12d190700_d83cc789557e_2dae41c691ec", contractAt[string](t, client.Fields, "JA4"))
+	require.NotContains(t, client.Fields, "Offered ALPN", "no ALPN extension")
 	require.Equal(t, uint16(0x303), contractAt[uint16](t, client.Fields, "Record Version"))
 	require.Equal(t, uint8(22), contractAt[uint8](t, client.Fields, "Record Type"))
 	messages := contractAt[[]map[string]any](t, client.Fields, "Handshake Messages")
@@ -126,6 +130,8 @@ func TestCoreContractTLS(t *testing.T) {
 	client = hello(contractEvents(t, contractHosts, "tls"), "apps.mzstatic.com")
 	require.Equal(t, "773906b0efdefa24a7f2b8eb6985bf37", client.Fields["JA3"])
 	require.Equal(t, "t13d2014h2_a09f3c656075_14788d8d241b", client.Fields["JA4"])
+	// Offered ALPN matches TShark 4.4.19 tls.handshake.extensions_alpn_str.
+	require.Equal(t, []string{"h2", "http/1.1"}, contractAt[[]string](t, client.Fields, "Offered ALPN"))
 }
 
 func TestCoreContractTLSScanView(t *testing.T) {
@@ -161,6 +167,76 @@ func TestCoreContractQUICJA4(t *testing.T) {
 	require.Equal(t, "fba031624cba821977f6958075edb4fa", contractAt[string](t, client.Session, "JA3"))
 	server := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "JA3S") })
 	require.Equal(t, "f4febc55ea12b31ae17cfb7e614afda8", contractAt[string](t, server.Session, "JA3S"))
+}
+
+// Without TLS secrets, QUIC Initial packets still expose the ClientHello and
+// ServerHello. Expected values are TShark 4.4.19 output for the same captures.
+func TestCoreContractQUICInitial(t *testing.T) {
+	raw, err := trafficfixture.ReadFile("testdata/quic-initial/tshark-hellos.json")
+	require.NoError(t, err)
+	var expected struct {
+		Captures map[string]struct {
+			ClientHellos []struct {
+				ClientRandom string   `json:"client_random"`
+				SNI          string   `json:"sni"`
+				ALPN         []string `json:"alpn"`
+				JA4          string   `json:"ja4"`
+				JA3          string   `json:"ja3"`
+			} `json:"client_hellos"`
+			ServerHellos []struct {
+				ClientPort int    `json:"client_port"`
+				JA3S       string `json:"ja3s"`
+			} `json:"server_hellos"`
+		} `json:"captures"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &expected))
+	require.Len(t, expected.Captures, 3)
+	for name, want := range expected.Captures {
+		t.Run(name, func(t *testing.T) {
+			events := contractEvents(t, "testdata/quic-initial/"+name, "quic")
+			clients := map[string]*shark.Event{}
+			servers := map[string]string{}
+			for _, e := range events {
+				if contractHas(e.Session, "JA4") {
+					clients[contractAt[string](t, e.Session, "Client Random")] = e
+				}
+				if contractHas(e.Session, "JA3S") {
+					port := e.Destination[strings.LastIndexByte(e.Destination, ':')+1:]
+					servers[port] = contractAt[string](t, e.Session, "JA3S")
+				}
+			}
+			require.Len(t, clients, len(want.ClientHellos))
+			for _, hello := range want.ClientHellos {
+				e := clients[hello.ClientRandom]
+				require.NotNil(t, e, hello.ClientRandom)
+				require.Equal(t, "decoded", e.Status)
+				require.Equal(t, hello.SNI, contractAt[string](t, e.Session, "SNI"))
+				require.Equal(t, hello.ALPN, contractAt[[]string](t, e.Session, "Offered ALPN"))
+				require.Equal(t, hello.JA4, contractAt[string](t, e.Session, "JA4"))
+				require.Equal(t, hello.JA3, contractAt[string](t, e.Session, "JA3"))
+			}
+			require.Len(t, servers, len(want.ServerHellos))
+			for _, hello := range want.ServerHellos {
+				require.Equal(t, hello.JA3S, servers[fmt.Sprint(hello.ClientPort)])
+			}
+		})
+	}
+
+	// RFC 9000 6.2: a Version Negotiation without the attempted version ends
+	// that attempt; the client's v1 restart is a separate connection.
+	events := contractEvents(t, "testdata/quic-initial/quic-go-handshakes.pcap", "quic")
+	vn := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "Version Negotiation" })
+	require.True(t, contractAt[bool](t, vn.Session, "Attempt Abandoned"))
+	versions := contractAt[[]uint32](t, vn.Session, "Supported Versions")
+	require.Contains(t, versions, uint32(1))
+	require.NotContains(t, versions, uint32(0x6b3343cf))
+	restart := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["SNI"] == "vn.omniel.test" && e.Session["Version"] == uint32(1) && contractHas(e.Session, "JA3S")
+	})
+	require.NotEqual(t, vn.FlowID, restart.FlowID)
+	retry := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Retry Integrity Verified"] == true })
+	server := contractFind(t, events, func(e *shark.Event) bool { return e.FlowID == retry.FlowID && contractHas(e.Session, "JA3S") })
+	require.Equal(t, "omniel.test", contractAt[string](t, server.Session, "SNI"))
 }
 
 func TestCoreContractDNS(t *testing.T) {
@@ -298,6 +374,28 @@ func TestCoreContractSSH(t *testing.T) {
 	for _, key := range []string{"Kex Algorithms", "Host Key Algorithms", "Encryption C2S", "Encryption S2C", "MAC C2S", "MAC S2C", "Compression C2S", "Compression S2C"} {
 		require.NotEmpty(t, contractAt[string](t, payload, key), key)
 	}
+
+	// HASSH of the client KEXINIT, HASSHServer of the server's. Ports 58395
+	// and 58496 match TShark 4.4.19 ssh.kex.hassh/hasshserver; TShark does
+	// not dissect the 1240 handshake; its values come from an independent
+	// parse of the raw KEXINIT payloads.
+	hassh := map[string]string{}
+	for _, e := range events {
+		for _, key := range []string{"HASSH", "HASSHServer"} {
+			if contractHas(e.Session, key) {
+				hassh[e.Source+" "+key] = contractAt[string](t, e.Session, key)
+				require.Equal(t, hassh[e.Source+" "+key], fmt.Sprintf("%x", md5.Sum([]byte(contractAt[string](t, e.Session, key+" String")))))
+			}
+		}
+	}
+	require.Equal(t, map[string]string{
+		"172.16.238.1:58395 HASSH":      "21b457a327ce7a2d4fce5ef2c42400bd",
+		"172.16.238.168:22 HASSHServer": "b1c6c0d56317555b85c7005a3de29325",
+		"127.0.0.1:58496 HASSH":         "c11b200866cf918393e62ea25d851d90",
+		"127.0.0.1:8000 HASSHServer":    "ca6dd86b2d9a44e4a3f1a55c53e6b0fa",
+		"177.225.151.243:1240 HASSH":    "94d49941162efe05e0c8e3126b963e4e",
+		"147.83.42.187:22 HASSHServer":  "ce3c327f37ea2ec21f317fbc3fd1ea43",
+	}, hassh)
 }
 
 func TestCoreContractMySQL(t *testing.T) {
