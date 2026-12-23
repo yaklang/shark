@@ -930,6 +930,25 @@ func smb2TreeConnectFields(info map[string]any, pdu []byte, response bool) error
 func smb2ReadFields(info map[string]any, pdu []byte, response bool) error {
 	status, _ := info["Status"].(uint32)
 	if smb2StatusUsesErrorBody(8, status, response) {
+		if len(pdu) == smb2HeaderSize+16 && binary.LittleEndian.Uint16(pdu[64:66]) == 17 {
+			dataLength := binary.LittleEndian.Uint32(pdu[68:72])
+			if dataLength != 0 {
+				return fmt.Errorf("smb2: failed READ with StructureSize 17 cannot carry nonzero data")
+			}
+			body, err := smb2Body(pdu, 16, 17)
+			if err != nil {
+				return err
+			}
+			info["Body"] = body
+			info["Error Response"] = true
+			info["Error Body Layout"] = "read-empty"
+			smb2Literal(body, "Data Offset", 66, 67, pdu[66])
+			smb2Literal(body, "Reserved", 67, 68, pdu[67])
+			smb2Literal(body, "Data Length", 68, 72, dataLength)
+			smb2Literal(body, "Data Remaining", 72, 76, binary.LittleEndian.Uint32(pdu[72:76]))
+			smb2Literal(body, "Reserved2", 76, 80, binary.LittleEndian.Uint32(pdu[76:80]))
+			return nil
+		}
 		return smb2ErrorFields(info, pdu)
 	}
 	if !response {
