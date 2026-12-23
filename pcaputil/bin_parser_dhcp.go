@@ -97,7 +97,7 @@ func dhcpMsgName(t byte) string {
 	}
 }
 
-func (s *binDHCP) consume(raw []byte) (map[string]any, error) {
+func (s *binDHCP) consume(raw []byte, limit int) (map[string]any, error) {
 	if len(raw) < 240 {
 		return nil, fmt.Errorf("dhcp: truncated BOOTP header")
 	}
@@ -107,37 +107,20 @@ func (s *binDHCP) consume(raw []byte) (map[string]any, error) {
 	op := raw[0]
 	xid := binary.BigEndian.Uint32(raw[4:8])
 	chaddr := append([]byte(nil), raw[28:34]...)
-	msgType := byte(0)
-	at := 240
-	for at < len(raw) {
-		code := raw[at]
-		if code == 255 {
-			break
-		}
-		if code == 0 {
-			at++
-			continue
-		}
-		if at+1 >= len(raw) {
-			return nil, fmt.Errorf("dhcp: truncated option header")
-		}
-		ln := int(raw[at+1])
-		if at+2+ln > len(raw) {
-			return nil, fmt.Errorf("dhcp: truncated option")
-		}
-		if code == 53 && ln == 1 {
-			msgType = raw[at+2]
-		}
-		at += 2 + ln
+	opts, _, _, err := dhcp4Options(raw, limit)
+	if err != nil {
+		return nil, err
 	}
-	if msgType == 0 {
+	if len(opts[53]) != 1 || opts[53][0] == 0 {
 		return nil, fmt.Errorf("dhcp: missing message-type option")
 	}
+	msgType := opts[53][0]
 	name := dhcpMsgName(msgType)
 	out := map[string]any{
 		"Packet Name": name, "Operation": int(op), "Xid": xid, "CHADDR": chaddr,
 		"Magic Cookie": "99.130.83.99", "Message Type": int(msgType),
 	}
+	dhcp4ClientFields(out, opts, limit)
 	if s.pending == nil {
 		s.pending = map[uint32]string{}
 	}

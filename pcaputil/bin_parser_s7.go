@@ -18,6 +18,7 @@ type binS7 struct {
 	pending   map[s7Key]s7Request
 	fragments [2][]byte
 	pdu       uint16
+	szl       [2]s7SZLFragment
 }
 
 // RFC 1006/COTP is shared by S7 and MMS. A connection TPDU, including its
@@ -97,7 +98,7 @@ func needsMoreS7Prefix(w []byte, limit int) bool {
 }
 func (f *binFlow) frameS7(w []byte) (int, *binSpec, error) {
 	s := f.s7
-	reserve := 512 + int64(len(s.pending)+1)*64 + 2*int64(cap(s.fragments[0])+cap(s.fragments[1])+len(w))
+	reserve := 512 + int64(len(s.pending)+1)*64 + 2*int64(cap(s.fragments[0])+cap(s.fragments[1])+len(w)) + int64(cap(s.szl[0].data)+cap(s.szl[1].data))
 	if err := f.reserveSession(reserve); err != nil {
 		return 0, nil, err
 	}
@@ -255,6 +256,7 @@ func (s *binS7) consume(dir int, w []byte, max, bytesMax int) (map[string]any, e
 		out["Semantic Status"] = "unsupported-userdata-service"
 		out["Parameter"] = append([]byte(nil), p...)
 		out["Data"] = append([]byte(nil), data...)
+		s.userdata(dir, p, data, out, bytesMax)
 		return out, nil
 	}
 	if kind != 1 && kind != 2 && kind != 3 {
