@@ -108,6 +108,10 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 			return nil
 		}
 		if err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) && conf.reassemblyOptions.AllowIncomplete {
+				pool.noteTruncatedRecord("capture ended mid-record (unexpected EOF)")
+				return nil
+			}
 			return err
 		}
 		if ng != nil {
