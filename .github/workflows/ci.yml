@@ -47,6 +47,7 @@ jobs:
           go build -o "$RUNNER_TEMP/shark" ./cmd/shark
           go build -o "$RUNNER_TEMP/pcap-inspect" ./cmd/pcap-inspect
           go build -o "$RUNNER_TEMP/pcap-load" ./cmd/pcap-load
+          go build -o "$RUNNER_TEMP/ga-verify" ./cmd/ga-verify
           "$RUNNER_TEMP/shark" decode --rule application-layer.dns --entry DNS --hex 123401000001000000000000076578616d706c6503636f6d0000010001 | grep -F example
       - name: Test parser, fixtures, oracle, enterprise manifests, SDK and CLI
         run: |
@@ -129,4 +130,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ConfigCopy.*|StatisticsCountOnly|StatisticsStreamWindow|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/base ./bin-parser/parser/stream_parser ./pcaputil ./sharkcli
+      - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ConfigCopy.*|StatisticsCountOnly|StatisticsStreamWindow|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings|MultiWorker.*|FTPFileExportEarly226MultiWorkerParity|HTTPExactEagerDeferredScanParity|ReplayPcapTrailingUnexpectedEOFAllowIncomplete|GAVerify.*)$' . ./match ./ruleexpr ./bin-parser/parser/base ./bin-parser/parser/stream_parser ./pcaputil ./sharkcli ./cmd/ga-verify

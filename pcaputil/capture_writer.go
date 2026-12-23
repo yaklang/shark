@@ -18,6 +18,15 @@ func (p *TrafficPool) observeCapture(size int) {
 	p.capturedBytes.Add(uint64(size))
 }
 
+func (p *TrafficPool) noteTruncatedRecord(reason string) {
+	if p.parallel != nil {
+		p.parallel.stats.truncated.Add(1)
+	} else {
+		p.singleDiagnostics.truncated.Add(1)
+	}
+	p.reassemblyFailure(reason)
+}
+
 // Capture loss is a reader fact, independent of TCP, worker count or observers.
 // Account for it once at ingress, before packet normalization or dispatch.
 func (p *TrafficPool) observeCaptureInfo(size int, ci gopacket.CaptureInfo) {
@@ -28,8 +37,7 @@ func (p *TrafficPool) observeCaptureInfo(size int, ci gopacket.CaptureInfo) {
 	if p.parallel != nil {
 		p.parallel.checkTruncation(ci)
 	} else {
-		p.singleDiagnostics.truncated.Add(1)
-		p.reassemblyFailure(fmt.Sprintf("capture contains truncated packets (captured %d of %d bytes)", ci.CaptureLength, ci.Length))
+		p.noteTruncatedRecord(fmt.Sprintf("capture contains truncated packets (captured %d of %d bytes)", ci.CaptureLength, ci.Length))
 	}
 }
 
