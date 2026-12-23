@@ -40,6 +40,7 @@ type cliOptions struct {
 	baseline       string
 	updateBaseline bool
 	parity         bool
+	strictWire     bool
 	maxFileBytes   int64
 }
 
@@ -107,6 +108,7 @@ type FileRunResult struct {
 	AllocsPerPkt     float64                     `json:"allocs_per_pkt"`
 	ProtocolStats    shark.Stats                 `json:"protocol_stats"`
 	ReassemblyStats  pcaputil.TCPReassemblyStats `json:"reassembly_stats"`
+	WireWarnings     []string                    `json:"wire_warnings,omitempty"`
 	ReplayError      string                      `json:"replay_error,omitempty"`
 }
 
@@ -168,6 +170,7 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	fs.StringVar(&o.baseline, "baseline", "", "Optional path to locked golden_digest.json for regression diffing")
 	fs.BoolVar(&o.updateBaseline, "update-baseline", false, "Write/overwrite -baseline with current Golden Digest when verification passes")
 	fs.BoolVar(&o.parity, "parity", true, "Run 4-way internal self-parity and borrowed-memory safety checks")
+	fs.BoolVar(&o.strictWire, "strict-wire", false, "Fail verification on wire-level capture truncation, TCP sequence gaps, or invalid segments")
 	fs.Int64Var(&o.maxFileBytes, "max-file-mib", 2048, "Maximum single capture size in MiB to load in-memory")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -372,9 +375,32 @@ func flowMultisetSignature(f *shark.FlowRecord) string {
 		f.Packets[0], f.Packets[1], f.Bytes[0], f.Bytes[1], f.ApplicationProtocol)
 }
 
+func collectWireWarnings(prof DatasetProfile, stats pcaputil.TCPReassemblyStats) []string {
+	var warnings []string
+	if prof.TruncatedPackets > 0 {
+		warnings = append(warnings, fmt.Sprintf("truncated_packets=%d", prof.TruncatedPackets))
+	}
+	if stats.TruncatedCaptures > 0 {
+		warnings = append(warnings, fmt.Sprintf("truncated_captures=%d", stats.TruncatedCaptures))
+	}
+	if stats.InvalidSegments > 0 {
+		warnings = append(warnings, fmt.Sprintf("invalid_tcp_segments=%d", stats.InvalidSegments))
+	}
+	if stats.DecodeErrors > 0 {
+		warnings = append(warnings, fmt.Sprintf("decode_errors=%d", stats.DecodeErrors))
+	}
+	if stats.UnreassembledSegments > 0 {
+		warnings = append(warnings, fmt.Sprintf("unreassembled_tcp_segments=%d", stats.UnreassembledSegments))
+	}
+	if stats.ResourceLimitEvents > 0 {
+		warnings = append(warnings, fmt.Sprintf("resource_limit_events=%d", stats.ResourceLimitEvents))
+	}
+	return warnings
+}
+
 // verifyCapture executes primary analysis, flow extraction, memory measurement,
 // and optional 4-way self-parity checks on one capture byte slice.
-func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath string, keyOpt pcaputil.CaptureOption, runParity bool) (FileRunResult, []FlowLedgerEntry) {
+func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath string, keyOpt pcaputil.CaptureOption, runParity, strictWire bool) (FileRunResult, []FlowLedgerEntry) {
 	prof := profileCaptureBytes(path, raw)
 	if keyLogPath != "" {
 		prof.KeyLogUsed = filepath.Base(keyLogPath)
@@ -383,7 +409,12 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 	res.Profile = prof
 
 	baseOpts := func(workers int) []shark.CaptureOption {
-		opts := []shark.CaptureOption{pcaputil.WithTCPReassemblyWorkers(workers)}
+		opts := []shark.CaptureOption{
+			pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{
+				Workers:         workers,
+				AllowIncomplete: !strictWire,
+			}),
+		}
 		if keyOpt != nil {
 			opts = append(opts, keyOpt)
 		}
@@ -417,8 +448,17 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 	res.ElapsedSeconds = elapsed
 	res.ProtocolStats = pStats1
 	res.ReassemblyStats = reasmStats
+	res.WireWarnings = collectWireWarnings(prof, reasmStats)
 	if err1 != nil {
 		res.ReplayError = err1.Error()
+	}
+	corruptOrEmpty := prof.Eligibility == "corrupt-or-empty"
+	if corruptOrEmpty && res.ReplayError == "" {
+		if prof.ProfileWarning != "" {
+			res.ReplayError = prof.ProfileWarning
+		} else {
+			res.ReplayError = "corrupt or empty capture"
+		}
 	}
 
 	pktDenom := reasmStats.CapturedPackets
@@ -510,7 +550,7 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 	}
 
 	if !runParity {
-		res.Parity = ParityReport{Checked: false, Passed: err1 == nil && res.Digest.CallbackPanics == 0}
+		res.Parity = ParityReport{Checked: false, Passed: !corruptOrEmpty && err1 == nil && res.Digest.CallbackPanics == 0}
 		return res, ledger
 	}
 
@@ -647,7 +687,8 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 		addMismatch(&parity.MultiWorkerFlowMatch, fmt.Sprintf("workers=4 vs workers=1 FlowRecord multiset mismatch: %d vs %d flows", len(sigs4), len(sigs1)))
 	}
 
-	parity.Passed = err1 == nil &&
+	parity.Passed = !corruptOrEmpty &&
+		err1 == nil &&
 		res.Digest.CallbackPanics == 0 &&
 		parity.EagerVsDeferredMatch &&
 		parity.BorrowedLifetimeSafe &&
@@ -784,15 +825,15 @@ func executeVerify(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if err != nil {
 			return err
 		}
-		res, flows := verifyCapture(ctx, path, raw, keyPath, keyOpt, opts.parity)
+		res, flows := verifyCapture(ctx, path, raw, keyPath, keyOpt, opts.parity, opts.strictWire)
 		if res.Parity.Passed && res.ReplayError == "" && res.Digest.CallbackPanics == 0 {
 			passedCount++
 		}
 		results = append(results, res)
 		allFlows = append(allFlows, flows...)
-		fmt.Fprintf(stderr, "[ga-verify] %s | fmt=%s pkts=%d flows=%d decoded=%d parity=%v rate=%.1f Mbps alloc=%.0f B/pkt\n",
+		fmt.Fprintf(stderr, "[ga-verify] %s | fmt=%s pkts=%d flows=%d decoded=%d parity=%v rate=%.1f Mbps alloc=%.0f B/pkt wire_warn=%d\n",
 			res.Profile.Name, res.Profile.Format, res.Digest.CapturedPackets, res.Digest.TotalFlows,
-			res.Digest.DecodedMessages, res.Parity.Passed, res.CapturedMbps, res.AllocBytesPerPkt)
+			res.Digest.DecodedMessages, res.Parity.Passed, res.CapturedMbps, res.AllocBytesPerPkt, len(res.WireWarnings))
 	}
 
 	summary := SuiteSummary{
