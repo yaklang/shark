@@ -1,7 +1,9 @@
 package pcaputil
 
 import (
+	"bytes"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -83,6 +85,31 @@ func TestVisitFieldsRefusal(t *testing.T) {
 		return nil
 	})
 	require.Equal(t, want, err)
+}
+
+func TestVisitFieldsDeferredQUIC(t *testing.T) {
+	capture := t20UDPCapture(t, net.IPv4(192, 0, 2, 1), net.IPv4(192, 0, 2, 2), 40000, 443, rfc9001ClientInitial())
+	var events []*ProtocolEvent
+	require.NoError(t, ReplayPcap(bytes.NewReader(capture), WithProtocolDeferred(true),
+		WithOnProtocolMessage(func(e *ProtocolEvent) { events = append(events, e) })))
+	require.Len(t, events, 1)
+	e := events[0]
+	require.Equal(t, "deferred", e.Status)
+	require.Nil(t, e.Fields)
+	clear(e.Raw)
+	clear(e.Session)
+	want, err := e.GetFields()
+	require.NoError(t, err)
+	require.Equal(t, rfcHex("8394c8f03e515708"), want["DCID"])
+	require.NoError(t, e.VisitFields(func(fields map[string]any) error {
+		require.Equal(t, want, fields)
+		return nil
+	}))
+	clear(want["DCID"].([]byte))
+	decoded, err := e.Decode()
+	require.NoError(t, err)
+	require.Equal(t, rfcHex("8394c8f03e515708"), protocolFields(decoded)["DCID"])
+	require.Equal(t, true, decoded["session"].(map[string]any)["Authentication Verified"])
 }
 
 func TestVisitFieldsTLSContext(t *testing.T) {

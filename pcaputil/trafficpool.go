@@ -61,6 +61,7 @@ type TrafficPool struct {
 	ctx             context.Context
 	done            <-chan struct{}
 	captureConf     *CaptureConfig
+	liveRecords     atomic.Pointer[flowRecorder]
 	flowCache       *trafficFlowCache
 	evidence        captureEvidence // the packet being fed
 	macNames        map[[6]byte]string
@@ -71,9 +72,8 @@ type TrafficPool struct {
 	onFlowFrameDataFrameArrived     []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	onFlowFrameDataFrameReassembled []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	currentStreamIndex              uint64
-	openFlows                       atomic.Int64                 // see liveFlows
-	lingering                       []lingeringRecord            // FIN records awaiting the final ACK, by deadline
-	records                         atomic.Pointer[flowRecorder] // live non-TCP flows the ticker ages; see bindCapture
+	openFlows                       atomic.Int64      // see liveFlows
+	lingering                       []lingeringRecord // FIN records awaiting the final ACK, by deadline
 	parallel                        *tcpWorkers
 	owner                           *TrafficPool
 	counters                        *reassemblyCounters
@@ -129,9 +129,7 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 					pool.flushRecords(time.Now().UnixNano())
 				}
 				pool.mu.Unlock()
-				// The datagram table has its own lock, and Close empties it
-				// before stopping this ticker.
-				if r := pool.records.Load(); r != nil {
+				if r := pool.liveRecords.Load(); r != nil {
 					r.tick()
 				}
 			}
@@ -359,6 +357,10 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		if opening != nil && opening.hardwareKnown {
 			flow.IsEthernetLinkLayer = true
 			flow.HardwareSrcMac, flow.HardwareDstMac = opening.hardwareSrc, opening.hardwareDst
+		}
+		// These callbacks can take a reader before the first payload arrives.
+		if !p.options.Stream && (p.onFlowCreated != nil || p.captureConf != nil && len(p.captureConf.onFlowPacket) != 0) {
+			flow.openStreams()
 		}
 		flow.init(p.onFlowCreated, p.onFlowFrameDataFrameReassembled, p.onFlowFrameDataFrameArrived, p.onFlowClosed)
 		if opening != nil {

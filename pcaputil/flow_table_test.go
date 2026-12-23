@@ -2,11 +2,27 @@ package pcaputil
 
 import (
 	"context"
+	"io"
 	"net"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestFlowEarlyStreamReader(t *testing.T) {
+	var reader io.Reader
+	w, _ := recordAnalyzer(t, false, WithOnTrafficFlowCreated(func(f *TrafficFlow) {
+		reader = f.ClientConn.GetBuffer()
+	}))
+	w.tcp("192.0.2.1", "192.0.2.2", 1000, 80, 1, 0, "S", "")
+	w.tcp("192.0.2.1", "192.0.2.2", 1000, 80, 2, 1, "PA", "data")
+	require.NoError(t, w.a.Close())
+	require.NotNil(t, reader)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, "data", string(data))
+}
 
 func TestFlowAddrHashMatchesStringHash(t *testing.T) {
 	p := NewTrafficPool(context.Background())
@@ -23,4 +39,10 @@ func TestFlowAddrHashMatchesStringHash(t *testing.T) {
 		require.Equal(t, p.flowhash(c.network, c.src.String(), c.dst.String()), p.addrHash(c.network, c.src, c.dst))
 		require.Equal(t, p.addrHash(c.network, c.src, c.dst), p.addrHash(c.network, c.dst, c.src))
 	}
+}
+
+// With its 8-byte malloc header a flow must fit the 768-byte size class; the
+// next class costs 128 more bytes per flow.
+func TestTrafficFlowSizeClass(t *testing.T) {
+	require.LessOrEqual(t, unsafe.Sizeof(TrafficFlow{}), uintptr(760))
 }

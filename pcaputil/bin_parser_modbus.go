@@ -372,8 +372,11 @@ func projectModbusData(out map[string]any, fc byte, body []byte, response bool) 
 		return
 	}
 	out["Quantity"] = int(binary.BigEndian.Uint16(body[2:]))
-	if fc == 16 && !response {
-		out["Register Values"] = modbusRegisters(body[5:])
+	if !response && (fc == 15 || fc == 16) {
+		out["Byte Count"] = int(body[4])
+		if fc == 16 {
+			out["Register Values"] = modbusRegisters(body[5:])
+		}
 	}
 }
 

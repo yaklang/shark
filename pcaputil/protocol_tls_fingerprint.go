@@ -20,13 +20,14 @@ func projectTLSFingerprints(info map[string]any, typ byte, body []byte, network 
 		return
 	}
 	version := binary.BigEndian.Uint16(body)
+	// This hello owns the extension order, so we can filter it in place.
+	exts := slices.DeleteFunc(h.order, tlsGREASE)
 	if typ == 2 {
-		ja3s := fmt.Sprintf("%d,%d,%s", version, h.suite, tlsJoin(h.order, 10, "-"))
+		ja3s := fmt.Sprintf("%d,%d,%s", version, h.suite, tlsJoin(exts, 10, "-"))
 		info["JA3S"], info["JA3S String"] = tlsMD5(ja3s), ja3s
 		return
 	}
 	suites := tlsU16List(h.suites)
-	exts := tlsWithoutGREASE(h.order)
 	groups := tlsU16List(tlsVector16(h.ext[10]))
 	var formats []uint16
 	if v := h.ext[11]; len(v) > 0 && int(v[0]) == len(v)-1 {
@@ -142,16 +143,6 @@ func tlsU16List(b []byte) []uint16 {
 	var out []uint16
 	for ; len(b) >= 2; b = b[2:] {
 		if v := binary.BigEndian.Uint16(b); !tlsGREASE(v) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func tlsWithoutGREASE(values []uint16) []uint16 {
-	var out []uint16
-	for _, v := range values {
-		if !tlsGREASE(v) {
 			out = append(out, v)
 		}
 	}

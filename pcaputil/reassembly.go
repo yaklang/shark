@@ -31,7 +31,7 @@ type TrafficConnection struct {
 	timestamps   *streamTimestamps // byte offsets of stream, same lifetime
 	Flow         *TrafficFlow
 	waitGroup    []*futureFrame
-	hash         string // computed on first use
+	hash         atomic.Pointer[string] // computed on first use
 	pendingBytes int
 	packets      uint64 // captured packets sent by this endpoint
 	bytes        uint64 // their IP bytes, as declared by the IP header
@@ -118,10 +118,12 @@ func (t *TrafficConnection) SequenceObservation() TCPSequenceObservation {
 }
 
 func (t *TrafficConnection) Hash() string {
-	if t.hash == "" {
-		t.hash = sha256Hex(t.local.String() + " -> " + t.remote.String())
+	if h := t.hash.Load(); h != nil {
+		return *h
 	}
-	return t.hash
+	h := sha256Hex(t.local.String() + " -> " + t.remote.String())
+	t.hash.Store(&h) // concurrent callers store the same value
+	return h
 }
 
 func (t *TrafficConnection) IsClosed() bool {
@@ -531,12 +533,14 @@ func (p *TrafficPool) newFlowWithAddrsAt(netType string, src, dst *net.TCPAddr, 
 	return flow
 }
 
-// openStreams gives both directions a readable stream with the flow's first
-// data. Readers start from data callbacks, so they always see the buffers.
+// openStreams makes both buffers available before the first possible reader.
 func (t *TrafficFlow) openStreams() {
 	for i := range t.conns {
 		if c := &t.conns[i]; c.stream == nil {
 			c.stream, c.timestamps = newTCPStreamBuffer(), &streamTimestamps{}
+			if c.IsClosed() {
+				c.stream.Close()
+			}
 		}
 	}
 }

@@ -16,10 +16,10 @@ permission to read the device. Offline analysis works without device access.
 
 ```sh
 # Install the CLI
-go install github.com/yaklang/shark/cmd/shark@v0.1.0
+go install github.com/yaklang/shark/cmd/shark@v0.2.0
 
 # Add the SDK to your Go module
-go get github.com/yaklang/shark@v0.1.0
+go get github.com/yaklang/shark@v0.2.0
 
 # From a source checkout
 go build -o shark ./cmd/shark
@@ -116,6 +116,26 @@ It borrows an existing field tree without copying it. Deferred decoding may
 still allocate. Treat the entire tree as read-only. The map and all nested
 maps and slices are valid only inside the callback. Use `GetFields()`
 for fields you need to keep.
+
+### Collect flow records
+
+Pass `pcaputil.WithOnFlowRecord` to `Analyze`, `Scan` or `NewPacketAnalyzer`.
+Each handler receives its own record when a flow closes, including at EOF.
+
+```go
+stats, err := shark.Analyze(ctx, r, nil, pcaputil.WithOnFlowRecord(func(f *shark.FlowRecord) {
+    fmt.Println(f.CommunityID, f.Transport, f.Packets, f.Bytes, f.CloseReason)
+}))
+```
+
+Index 0 counts client-to-server traffic and index 1 counts the reverse.
+Bytes include IP headers. TCP records follow the reassembly table. After
+both FINs a record waits up to one second for the final ACK, so that ACK is
+counted. TCP packets that never open a flow and non-first IP fragments are
+excluded. For other IP protocols,
+`pcaputil.WithFlowRecordLimits` sets the table size and idle timeout.
+The defaults are 65,536 flows and one minute. Live capture uses elapsed
+time and replay uses packet timestamps.
 
 ### Scan with a lightweight callback
 
@@ -224,12 +244,6 @@ numbers, so raw out-of-order segments belong in the packet analyzer.
   8 MiB / 8,192 pending segments per direction, 64 MiB / 65,536 pending segments
   globally and 65,536 flows. The live idle timeout defaults to 30 seconds.
   Offline replay normally retires flows at EOF, on control packets or at a limit.
-- `pcaputil.WithOnFlowRecord` delivers one record per closed TCP, UDP, ICMP or
-  other IP flow; `WithFlowRecordLimits` bounds the non-TCP table (one-minute
-  idle timeout). On live capture a background expiry goroutine closes idle
-  flows without further packets, so the callback may run there; calls stay
-  serialized. Live idle time is monotonic, unaffected by system clock steps.
-  Replay ages flows on packet timestamps.
 - A resource limit can close a flow. Strict offline replay can fail on missing
   data. With `AllowIncomplete`, inspect diagnostics and reassembly statistics
   before treating any partial result as complete. Configure message buffering
