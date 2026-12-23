@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,8 +31,7 @@ type TrafficConnection struct {
 	timestamps   *streamTimestamps // byte offsets of stream, same lifetime
 	Flow         *TrafficFlow
 	waitGroup    []*futureFrame
-	hash         string // computed on first use
-	hashOnce     sync.Once
+	hash         atomic.Pointer[string] // computed on first use
 	pendingBytes int
 	packets      uint64 // captured packets sent by this endpoint
 	bytes        uint64 // their IP bytes, as declared by the IP header
@@ -120,10 +118,12 @@ func (t *TrafficConnection) SequenceObservation() TCPSequenceObservation {
 }
 
 func (t *TrafficConnection) Hash() string {
-	t.hashOnce.Do(func() {
-		t.hash = sha256Hex(t.local.String() + " -> " + t.remote.String())
-	})
-	return t.hash
+	if h := t.hash.Load(); h != nil {
+		return *h
+	}
+	h := sha256Hex(t.local.String() + " -> " + t.remote.String())
+	t.hash.Store(&h) // concurrent callers store the same value
+	return h
 }
 
 func (t *TrafficConnection) IsClosed() bool {
