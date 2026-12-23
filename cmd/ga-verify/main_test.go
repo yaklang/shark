@@ -107,3 +107,60 @@ func TestGAVerifyEnterpriseMultiProtocolSuite(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ga-verify failed")
 }
+
+func TestGAVerifyDecouplesWireTruncationFromEngineParityUnlessStrict(t *testing.T) {
+	// Build a 2-packet classic PCAP in pure Go where packet #1 is valid HTTP/TCP
+	// and packet #2 has incl_len=58 < orig_len=62 (reproducing sv-enip-cip.pcap truncation).
+	validPkts := buildSyntheticClassicPCAP(t, []syntheticIPv4TCPPacket{
+		{srcIP: "10.0.0.1", srcPort: 50123, dstIP: "10.0.0.2", dstPort: 80, payload: []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")},
+	})
+	var raw bytes.Buffer
+	raw.Write(validPkts)
+
+	// Append one truncated Ethernet+IPv4+TCP frame record: incl_len=58, orig_len=62.
+	truncFrame := make([]byte, 62)
+	copy(truncFrame, validPkts[24+16:24+16+54]) // copy valid L2/L3/L4 header prefix
+	var recHdr [16]byte
+	recHdr[0] = 2 // ts_sec = 2
+	recHdr[8] = 58
+	recHdr[12] = 62
+	raw.Write(recHdr[:])
+	raw.Write(truncFrame[:58])
+
+	dir := t.TempDir()
+	pcapPath := filepath.Join(dir, "truncated-tail.pcap")
+	require.NoError(t, os.WriteFile(pcapPath, raw.Bytes(), 0600))
+
+	// 1) Default mode (-strict-wire=false): 4-way parity passes and wire_warnings records truncation.
+	outDefault := filepath.Join(t.TempDir(), "out-default")
+	var stdout, stderr bytes.Buffer
+	err := execute(context.Background(), []string{
+		"verify", "-input", pcapPath, "-out-dir", outDefault, "-parity=true",
+	}, &stdout, &stderr)
+	require.NoError(t, err, "default verify must pass when 4-way parity holds: %s", stderr.String())
+
+	sumRaw, err := os.ReadFile(filepath.Join(outDefault, "summary_report.json"))
+	require.NoError(t, err)
+	var sum SuiteSummary
+	require.NoError(t, json.Unmarshal(sumRaw, &sum))
+	require.True(t, sum.OverallPassed)
+	require.Len(t, sum.Results, 1)
+	require.True(t, sum.Results[0].Parity.Passed)
+	require.Empty(t, sum.Results[0].ReplayError)
+	require.NotEmpty(t, sum.Results[0].WireWarnings, "truncation must still be surfaced in wire_warnings")
+
+	// 2) Strict wire mode (-strict-wire=true): truncation must fail verification.
+	outStrict := filepath.Join(t.TempDir(), "out-strict")
+	err = execute(context.Background(), []string{
+		"verify", "-input", pcapPath, "-out-dir", outStrict, "-parity=true", "-strict-wire=true",
+	}, &stdout, &stderr)
+	require.Error(t, err)
+
+	// 3) Corrupt / Git LFS pointer file MUST always fail even when -strict-wire=false.
+	lfsPath := filepath.Join(t.TempDir(), "pointer.pcap")
+	require.NoError(t, os.WriteFile(lfsPath, []byte("version https://git-lfs.github.com/spec/v1\noid sha256:deadbeef\nsize 1024\n"), 0600))
+	err = execute(context.Background(), []string{
+		"verify", "-input", lfsPath, "-parity=true",
+	}, &stdout, &stderr)
+	require.Error(t, err)
+}
