@@ -29,6 +29,12 @@ HTTPMessage:
     }
   HTTP Request:
     operator: |
+      probe, op = this.TryProcessByType("HTTPLineLF")
+      op.Recovery()
+      if !op.OK { panic("http: incomplete request line") }
+      if !string(probe.Value).HasSuffix("\r") {
+        this.GetSubNode("FirstLine").GetSubNode("Version").SetCfg("delimiter", "\n")
+      }
       this.ProcessSubNode("FirstLine")
       version = string(getNodeResult("Version").Value)
       if version != "HTTP/1.0" && version != "HTTP/1.1" { panic("http: unsupported request version") }
@@ -52,6 +58,28 @@ HTTPMessage:
     Body: Body
   HTTP Response:
     operator: |
+      probe, op = this.TryProcessByType("HTTPLineLF")
+      op.Recovery()
+      if !op.OK { panic("http: incomplete status line") }
+      rawLine = string(probe.Value)
+      eol = "\r\n"
+      lineText = rawLine
+      if rawLine.HasSuffix("\r") {
+        lineText = rawLine[:len(rawLine)-1]
+      } else {
+        eol = "\n"
+      }
+      parts = lineText.SplitN(" ", 3)
+      if len(parts) < 2 { panic("http: invalid status line") }
+      fl = this.GetSubNode("FirstLine")
+      if len(parts) == 2 {
+        fl.GetSubNode("Status").SetCfg("delimiter", eol)
+        msg = fl.GetSubNode("Message")
+        msg.SetCfg("delimiter-optional", true)
+        msg.SetMaxLength(0)
+      } else if eol == "\n" {
+        fl.GetSubNode("Message").SetCfg("delimiter", "\n")
+      }
       this.ProcessSubNode("FirstLine")
       version = string(getNodeResult("Version").Value)
       if version != "HTTP/1.0" && version != "HTTP/1.1" { panic("http: unsupported response version") }
@@ -76,6 +104,7 @@ HTTPMessage:
     Headers: Headers
     Body: Body
 FirstWorld: "del: ;type:string"
+HTTPLineLF: "del:\n;type:string"
 Body:
   operator: |
     if getCtx("httpNoBody") { return }
@@ -160,7 +189,14 @@ Headers:
     setCtx("httpEffectiveBodyLimit", limit)
     seenTransfer = false
     for {
-      line = string(this.NewElement().Process().Value)
+      probe, op = this.TryProcessByType("HTTPLineLF")
+      op.Recovery()
+      if !op.OK { panic("http: incomplete header line") }
+      ele = this.NewElement()
+      if !string(probe.Value).HasSuffix("\r") {
+        ele.SetCfg("delimiter", "\n")
+      }
+      line = string(ele.Process().Value)
       if len(line) == 0 { break }
       parts = line.SplitN(":", 2)
       if len(parts) != 2 || len(parts[0]) == 0 { panic("http: invalid header field") }
