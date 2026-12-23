@@ -129,9 +129,10 @@ stats, err := shark.Analyze(ctx, r, nil, pcaputil.WithOnFlowRecord(func(f *shark
 ```
 
 Index 0 counts client-to-server traffic and index 1 counts the reverse.
-Bytes include IP headers. TCP records follow the reassembly table, report
-VLAN 0 and omit the final ACK after both FINs. TCP packets that never open
-a flow and non-first IP fragments are excluded. For other IP protocols,
+Bytes include IP headers. TCP records follow the reassembly table. After
+both FINs a record waits up to one second for the final ACK, so that ACK is
+counted. TCP packets that never open a flow and non-first IP fragments are
+excluded. For other IP protocols,
 `pcaputil.WithFlowRecordLimits` sets the table size and idle timeout.
 The defaults are 65,536 flows and one minute. Live capture uses elapsed
 time and replay uses packet timestamps.
