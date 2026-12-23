@@ -595,6 +595,12 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 			addMismatch(&parity.EagerVsDeferredMatch, fmt.Sprintf("event %d metadata drift: %s/%d vs %s/%d", i, eg.Protocol, eg.ID, df.Protocol, df.ID))
 			continue
 		}
+		egOK := eg.Status == "decoded"
+		dfOK := df.Status == "decoded" || df.Status == "deferred"
+		if egOK != dfOK || (!egOK && (eg.Status != df.Status || eg.Error != df.Error)) {
+			addMismatch(&parity.EagerVsDeferredMatch, fmt.Sprintf("event %d (%s) status drift: eager=%s(%s) deferred=%s(%s)", i, eg.Protocol, eg.Status, eg.Error, df.Status, df.Error))
+			continue
+		}
 		if df.Status == "decoded" || df.Status == "deferred" {
 			fOwned, fErr := df.GetFields()
 			if fErr != nil {

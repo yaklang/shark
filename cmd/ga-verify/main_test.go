@@ -164,3 +164,38 @@ func TestGAVerifyDecouplesWireTruncationFromEngineParityUnlessStrict(t *testing.
 	}, &stdout, &stderr)
 	require.Error(t, err)
 }
+
+func TestGAVerifyTrailingEOFAndHTTPExactParity(t *testing.T) {
+	// Build a multi-flow classic PCAP covering:
+	// - Status line without trailing space ("HTTP/1.1 200\r\n")
+	// - Single-byte LF header terminator ("Set-Cookie: ...\n")
+	// - Empty header name (": \r\n") uniformly rejected across Eager/Deferred/Scan
+	// - Trailing mid-record unexpected EOF at file end
+	pkts := buildSyntheticClassicPCAP(t, []syntheticIPv4TCPPacket{
+		{srcIP: "10.0.1.1", srcPort: 50001, dstIP: "10.0.1.2", dstPort: 80, payload: []byte("GET /ats HTTP/1.1\r\nHost: ats.example\r\n\r\n")},
+		{srcIP: "10.0.1.2", srcPort: 80, dstIP: "10.0.1.1", dstPort: 50001, payload: []byte("HTTP/1.1 200\r\nSet-Cookie: sid=1; path=/\nContent-Length: 2\r\n\r\nOK")},
+		{srcIP: "10.0.2.1", srcPort: 50002, dstIP: "10.0.2.2", dstPort: 80, payload: []byte("GET /bad HTTP/1.1\r\nHost: bad.example\r\n\r\n")},
+		{srcIP: "10.0.2.2", srcPort: 80, dstIP: "10.0.2.1", dstPort: 50002, payload: []byte("HTTP/1.1 200 OK\r\n: \r\nContent-Length: 0\r\n\r\n")},
+	})
+
+	// Append a trailing incomplete PCAP record header (8 bytes instead of 16) to trigger io.ErrUnexpectedEOF.
+	truncated := append(bytes.Clone(pkts), []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}...)
+
+	// 1) Default -strict-wire=false: 4-way parity passes and wire_warnings records truncated_captures=1.
+	resRelaxed, _ := verifyCapture(context.Background(), "http-exact-trailing-eof.pcap", truncated, "", nil, true, false)
+	require.True(t, resRelaxed.Parity.Passed, "mismatches: %v replayErr=%q", resRelaxed.Parity.Mismatches, resRelaxed.ReplayError)
+	require.Empty(t, resRelaxed.ReplayError)
+	require.True(t, resRelaxed.Parity.EagerVsDeferredMatch)
+	require.True(t, resRelaxed.Parity.BorrowedLifetimeSafe)
+	require.True(t, resRelaxed.Parity.ScanParityMatch)
+	require.True(t, resRelaxed.Parity.MultiWorkerCountMatch)
+	require.True(t, resRelaxed.Parity.MultiWorkerFlowMatch)
+	require.Contains(t, resRelaxed.WireWarnings, "truncated_captures=1")
+	require.Equal(t, uint64(3), resRelaxed.Digest.DecodedByProtocol["http"])
+	require.Equal(t, uint64(1), resRelaxed.Digest.DiagnosticsByKind["http:malformed"])
+
+	// 2) Strict -strict-wire=true: trailing io.ErrUnexpectedEOF fails verification.
+	resStrict, _ := verifyCapture(context.Background(), "http-exact-trailing-eof.pcap", truncated, "", nil, true, true)
+	require.False(t, resStrict.Parity.Passed)
+	require.NotEmpty(t, resStrict.ReplayError)
+}

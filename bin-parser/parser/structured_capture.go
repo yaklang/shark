@@ -20,7 +20,7 @@ import (
 var captureStructuredRules = sync.OnceValue(func() map[string]bool {
 	eligible := make(map[string]bool)
 	for name, want := range map[string]string{
-		"http":      "091a812c4d4a84f3d0d02493df439c9dac4fdd88588d8eeee5bbc702f0f8aabe",
+		"http":      "df0022305f3f7425968c426880669182a9c9780cb57578f1d7254df2733dcbb3",
 		"tls":       "be13dbbbb55ff16bd7127c680e4f7cae22a7e826465390051b5a22e55c982bd2",
 		"tls_hello": "f9809596ebeddc2ef3d1c8272aee12fbf202918bc73d46ade66b3df5f92be9d9",
 		"dns":       "9e1938283598174a4e90ee852cf54ff09606a919af539831ab1b13e3ca7b8d95",
@@ -159,12 +159,22 @@ func captureHTTPStructured(data []byte, config map[string]any) (map[string]any, 
 	}
 	// A single owned string backs immutable string leaves; input is never retained.
 	w := string(data)
-	lineEnd := strings.Index(w, "\r\n")
-	if lineEnd < 0 {
+	nextHTTPLine := func(s string) (string, int, bool) {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			return "", 0, false
+		}
+		if nl > 0 && s[nl-1] == '\r' {
+			return s[:nl-1], nl + 1, true
+		}
+		return s[:nl], nl + 1, true
+	}
+	startLine, pos, ok := nextHTTPLine(w)
+	if !ok {
 		return fail()
 	}
-	first := strings.SplitN(w[:lineEnd], " ", 3)
-	if len(first) != 3 {
+	first := strings.SplitN(startLine, " ", 3)
+	if len(first) < 2 {
 		return fail()
 	}
 	response := strings.HasPrefix(first[0], "HTTP/")
@@ -173,7 +183,11 @@ func captureHTTPStructured(data []byte, config map[string]any) (map[string]any, 
 	name := "HTTP Request"
 	if response {
 		name = "HTTP Response"
-		if (first[0] != "HTTP/1.0" && first[0] != "HTTP/1.1") || len(first[1]) != 3 || !captureHTTPValue(first[2]) {
+		reason := ""
+		if len(first) == 3 {
+			reason = first[2]
+		}
+		if (first[0] != "HTTP/1.0" && first[0] != "HTTP/1.1") || len(first[1]) != 3 || !captureHTTPValue(reason) {
 			return fail()
 		}
 		for _, b := range []byte(first[1]) {
@@ -186,9 +200,9 @@ func captureHTTPStructured(data []byte, config map[string]any) (map[string]any, 
 			return fail()
 		}
 		noBody = status < 200 || status == 204 || status == 304 || method == "HEAD" || (method == "CONNECT" && status >= 200 && status < 300)
-		firstLine = map[string]any{"Version": first[0], "Status": first[1], "Message": first[2]}
+		firstLine = map[string]any{"Version": first[0], "Status": first[1], "Message": reason}
 	} else {
-		if !captureHTTPToken(first[0]) || first[1] == "" || (first[2] != "HTTP/1.0" && first[2] != "HTTP/1.1") {
+		if len(first) != 3 || !captureHTTPToken(first[0]) || first[1] == "" || (first[2] != "HTTP/1.0" && first[2] != "HTTP/1.1") {
 			return fail()
 		}
 		for _, b := range []byte(first[1]) {
@@ -198,17 +212,15 @@ func captureHTTPStructured(data []byte, config map[string]any) (map[string]any, 
 		}
 		firstLine = map[string]any{"Method": first[0], "Path": first[1], "Version": first[2]}
 	}
-	pos := lineEnd + 2
 	var headers []any
 	hasLength, chunked := false, false
 	length := 0
 	for {
-		end := strings.Index(w[pos:], "\r\n")
-		if end < 0 {
+		line, adv, ok := nextHTTPLine(w[pos:])
+		if !ok {
 			return fail()
 		}
-		line := w[pos : pos+end]
-		pos += end + 2
+		pos += adv
 		headers = append(headers, line)
 		if line == "" {
 			break
