@@ -15,6 +15,7 @@ import (
 
 	"github.com/yaklang/shark"
 	"github.com/yaklang/shark/match"
+	"github.com/yaklang/shark/pcaputil"
 )
 
 var commands = []cli.Command{
@@ -32,10 +33,12 @@ var commands = []cli.Command{
 	{Name: "scan", Usage: "Count protocol events and diagnostics in pcap or pcapng as JSON", Flags: []cli.Flag{
 		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
 		cli.BoolFlag{Name: "eager", Usage: "Decode owned events before counting them"},
+		cli.BoolFlag{Name: "strict", Usage: "Fail on truncated capture records, TCP sequence gaps, or malformed frames"},
 	}, Action: scan},
 	{Name: "events", Usage: "Stream protocol events from pcap or pcapng as JSON Lines", Flags: []cli.Flag{
 		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
 		cli.StringSliceFlag{Name: "match", Usage: "Keep payloads matching any pattern (repeatable)"},
+		cli.BoolFlag{Name: "strict", Usage: "Fail on truncated capture records, TCP sequence gaps, or malformed frames"},
 	}, Action: events},
 }
 
@@ -105,6 +108,6 @@ func events(c *cli.Context) error {
 			*shark.Event
 			Matches []int `json:"matches,omitempty"`
 		}{e, hits})
-	})
+	}, pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: 1, AllowIncomplete: !c.Bool("strict")}))
 	return err
 }
