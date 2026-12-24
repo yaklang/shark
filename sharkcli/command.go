@@ -283,7 +283,16 @@ func runPlainAnalysis(ctx context.Context, s *captureSession, out io.Writer, asJ
 		return options.statistics.write(out, asJSON)
 	}
 	unknownIsMissing := func(result pcaputil.DisplayFilterResult) bool {
-		return result.Reason == "predicate requires an unobserved field or content" || result.Reason == "content evidence unavailable or discontinuous"
+		if result.Reason == "predicate requires an unobserved field or content" || result.Reason == "content evidence unavailable or discontinuous" {
+			return true
+		}
+		if !filter.HasNegation() {
+			switch result.Reason {
+			case "protocol field coverage limited", "protocol detail unavailable in retained history", "field projection budget exceeded", "packet field union budget exceeded":
+				return true
+			}
+		}
+		return false
 	}
 	exportObjects := func(packet *capturedPacket, matched bool) error {
 		if options.exporter == nil {
