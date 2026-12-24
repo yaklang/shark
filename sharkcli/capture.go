@@ -25,6 +25,7 @@ type captureConfig struct {
 	duration                      time.Duration
 	promisc                       bool
 	ignoreEmbeddedSecrets         bool
+	strict                        bool
 	maxStreams, streamBytes       int
 	tlsSecrets                    pcaputil.TLSSecretProvider
 	decodeAs                      []pcaputil.CaptureOption
@@ -270,7 +271,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			current.observeTransportHeader(packet)
 		}
 	}))
-	options = append(options, pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{AllowIncomplete: true, Stream: true}), pcaputil.WithTLSSecrets(cfg.tlsSecrets), pcaputil.WithOnTrafficFlowCreated(func(flow *pcaputil.TrafficFlow) {
+	options = append(options, pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{AllowIncomplete: !cfg.strict, Stream: true}), pcaputil.WithTLSSecrets(cfg.tlsSecrets), pcaputil.WithOnTrafficFlowCreated(func(flow *pcaputil.TrafficFlow) {
 		if s.streams != nil {
 			s.streams.nativeCreated(flow)
 		}
@@ -441,6 +442,9 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			return nil
 		}
 		if err != nil {
+			if src.offline && !cfg.strict && errors.Is(err, io.ErrUnexpectedEOF) && s.captured.Load() > 0 {
+				return nil
+			}
 			return fmt.Errorf("read capture: %w", err)
 		}
 		link := src.link
