@@ -52,6 +52,7 @@ func (t *discardedTrial) save() {
 func (t *discardedTrial) recovery() {
 	if t.installed {
 		t.finish(true)
+		nodeChanging(t.parent)
 		t.parent.Children = t.parent.Children[:len(t.parent.Children)-1]
 	}
 }

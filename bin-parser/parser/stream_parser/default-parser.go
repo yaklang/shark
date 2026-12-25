@@ -60,6 +60,9 @@ type DefParser struct {
 	cfg   base.Config
 	bpPos []uint64
 	bpOut []base.BitWriterState
+	// bpDrained holds parseState.drained for each backup.
+	bpDrained []bool
+	state     *parseState
 }
 type Operator struct {
 	ParseStruct   func(node *base.Node) (bool, error)
@@ -108,9 +111,12 @@ func (d *DefParser) OnRoot(node *base.Node) error {
 	buffer := &bytes.Buffer{}
 	node.Ctx.SetItem("buffer", buffer)
 	node.Ctx.SetItem("writer", base.NewBitWriter(buffer))
+	d.state = &parseState{active: make([]*base.Node, 0, 16)}
+	node.Ctx.SetItem(ctxParseState, d.state)
 	d.ctx = node.Ctx
 	d.bpPos = nil
 	d.bpOut = nil
+	d.bpDrained = nil
 	if d.ctx.Has("writer") {
 		d.write = func(bytes []byte, u uint64) ([2]uint64, error) {
 			writer := d.ctx.GetItem("writer").(*base.BitWriter)
@@ -196,7 +202,7 @@ func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
 		if inputConfig, ok := node.Ctx.GetItem(base.CtxInputConfig).(map[string]any); ok {
 			for key, value := range inputConfig {
 				switch key {
-				case CfgRootMap, "root", "path", "writer", "buffer", "def_writer", CfgInList, CtxGenReaders, base.CtxInputConfig:
+				case CfgRootMap, "root", "path", "writer", "buffer", "def_writer", ctxParseState, CfgInList, CtxGenReaders, base.CtxInputConfig:
 					continue
 				}
 				rootNode.Ctx.SetItem(key, value)
@@ -205,6 +211,7 @@ func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
 		}
 		rootNode.Ctx.SetItem("writer", node.Ctx.GetItem("writer"))
 		rootNode.Ctx.SetItem("buffer", node.Ctx.GetItem("buffer"))
+		rootNode.Ctx.SetItem(ctxParseState, node.Ctx.GetItem(ctxParseState))
 		// 补充runtime cfg
 		rootNode.Cfg = base.AppendConfig(node.Cfg, rootNode.Cfg)
 		rootNode.Cfg.SetItem(CfgParent, node.Cfg.GetItem(CfgParent))
@@ -236,6 +243,7 @@ func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
 					}
 				}
 			}
+			nodeChanging(node)
 			err := operator.backup()
 			if err != nil {
 				return op, err
@@ -524,6 +532,12 @@ func (d *DefParser) Generate(data any, node *base.Node) error {
 	return d.Operate(operator, node)
 }
 func (d *DefParser) Parse(data *base.BitReader, node *base.Node) error {
+	if d.state != nil {
+		if err := d.state.enter(node); err != nil {
+			return err
+		}
+		defer d.state.leave()
+	}
 	return d.operate(&parseExecution{parser: d, reader: data, origin: node}, node)
 }
 
