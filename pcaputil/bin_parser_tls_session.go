@@ -1215,6 +1215,9 @@ func (f *binFlow) deliverTLS(dir int, parent *ProtocolEvent) {
 			t.child.protocol, t.child.ftp = "ftp", &binFTP{}
 			f.ftp = nil
 		}
+		if t.child.protocol == "" && t.alpn == "h2" && t.client >= 0 {
+			t.child.protocol, t.child.h2 = "http2", newBinHTTP2(t.client)
+		}
 
 	}
 	t.child.parentID = parent.ID
