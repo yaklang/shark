@@ -261,7 +261,7 @@ func analysisDisplayBindings() []displayFieldBinding {
 		{"http.host", "Host", false, DisplayString, 0, false, false}, {"http.request.uri", "Request URI", false, DisplayString, 0, true, false}, {"http.request.version", "Protocol", false, DisplayString, 0, true, false},
 		{"http.user_agent", "User-Agent", true, DisplayString, 0, false, false}, {"http.response.location", "Location", true, DisplayString, 0, false, true}, {"http.response.content_type", "Content-Type", true, DisplayString, 0, false, true},
 		{"http.request.content_type", "Content-Type", true, DisplayString, 0, true, false},
-		{"http.request.header.length", "Content-Length", true, DisplayUnsigned, 16, true, false}, {"http.cookie", "Cookie", true, DisplayString, 0, true, false}, {"http.request.authorization", "Authorization", true, DisplayString, 0, true, false},
+		{"http.request.header.length", "Content-Length", true, DisplayUnsigned, 64, true, false}, {"http.cookie", "Cookie", true, DisplayString, 0, true, false}, {"http.request.authorization", "Authorization", true, DisplayString, 0, true, false},
 	} {
 		b := displayCustom("http", f.name, "Literal HTTP "+f.key, f.typ, f.bits, "pdu", func(e *ProtocolEvent, emit func(any), p *displayProjection) {
 			if e.nativeDiagnosticError != "" {
@@ -398,9 +398,8 @@ func kerberosAnalysisDisplayBindings() []displayFieldBinding {
 }
 
 func httpDisplayDirection(e *ProtocolEvent) (request, response bool) {
-	p := &displayProjection{snapshot: &DisplayFieldSnapshot{}, remaining: 8}
-	displayHTTPValues(e, true, func(any) { request = true }, p)
-	displayHTTPValues(e, false, func(any) { response = true }, p)
+	displayHTTPValues(e, true, func(any) { request = true }, &displayProjection{snapshot: &DisplayFieldSnapshot{}, remaining: maxDisplayFieldValues * 4})
+	displayHTTPValues(e, false, func(any) { response = true }, &displayProjection{snapshot: &DisplayFieldSnapshot{}, remaining: maxDisplayFieldValues * 4})
 	return
 }
 
