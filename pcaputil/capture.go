@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/gopacket/gopacket"
@@ -59,52 +58,17 @@ func _open(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper)
 		}
 		return nil
 	}
-	return readLivePackets(innerCtx, packetSource.NextPacket, func(packet gopacket.Packet) {
-		conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
-		conf.packetHandlerWithLink(innerCtx, packet, handler.LinkType())
-	})
-}
-
-// readLivePackets reads on its own goroutine so that cancellation does not wait
-// for a blocked native read. Packets read before an error are still delivered.
-func readLivePackets(ctx context.Context, next func() (gopacket.Packet, error), handle func(gopacket.Packet)) error {
-	packets := make(chan gopacket.Packet, 1000)
-	var readErr error // published by closing packets
-	go func() {
-		defer close(packets)
-		for ctx.Err() == nil {
-			packet, err := next()
-			if errors.Is(err, pcap.NextErrorTimeoutExpired) {
-				time.Sleep(5 * time.Millisecond)
-				continue
-			}
-			if errors.Is(err, io.EOF) {
-				return
-			}
-			if err != nil {
-				readErr = err
-				return
-			}
-			select {
-			case packets <- packet:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	packets := packetSource.PacketsCtx(innerCtx)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case packet, ok := <-packets:
-			if ok {
-				handle(packet)
-				continue
-			}
-			if ctx.Err() != nil {
+		case packet := <-packets:
+			if packet == nil {
 				return nil
 			}
-			return readErr
+			conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
+			conf.packetHandlerWithLink(innerCtx, packet, handler.LinkType())
 		}
 	}
 }
@@ -322,12 +286,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 				handler.close()
 			}()
 			if err := _open(conf, ctx, handler); err != nil {
-				if conf.Filename != "" || conf.requiresExclusiveHandle() {
-					cancel()
-				} else {
-					// Other devices keep capturing; Start reports the error when they finish.
-					log.Errorf("read device (%v) failed: %s", handler.device, err)
-				}
+				cancel()
 				captureErrMu.Lock()
 				captureErr = errors.Join(captureErr, err)
 				captureErrMu.Unlock()
