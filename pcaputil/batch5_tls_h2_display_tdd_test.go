@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -208,4 +209,75 @@ func TestTLS12ALPNH2ServerFirstSettingsAndWindowUpdateDecodesAndExports(t *testi
 	require.NoError(t, err)
 	_, err = h2Only.consume(1, buildH2RawFrame(1, 0x04, 1, respHpack))
 	require.ErrorContains(t, err, "HTTP/2 missing client SETTINGS")
+}
+
+func TestHTTPDisplayDirectionBudgetAnd64BitContentLength(t *testing.T) {
+	desc, ok := LookupDisplayField("http.request.header.length")
+	require.True(t, ok)
+	require.Equal(t, 64, desc.Bits)
+
+	// Build an HTTP/2 & HTTP/3 response with 13 headers (>= 8, previously exhausting remaining=8) and content-length: 100000 (> 65535).
+	respHeaders := []map[string]any{{"Name": ":status", "Value": "200"}}
+	for i := 0; i < 10; i++ {
+		respHeaders = append(respHeaders, map[string]any{"Name": fmt.Sprintf("x-extra-%d", i), "Value": "v"})
+	}
+	respHeaders = append(respHeaders,
+		map[string]any{"Name": "content-type", "Value": "application/octet-stream"},
+		map[string]any{"Name": "content-length", "Value": "100000"},
+	)
+
+	for _, proto := range []string{"http2", "http3"} {
+		respEvent := &ProtocolEvent{
+			Protocol: proto,
+			Status:   "decoded",
+			Session:  map[string]any{"Stream ID": uint32(1), "Headers": respHeaders},
+		}
+		if proto == "http3" {
+			respEvent.Session = map[string]any{
+				"HTTP3 Frames": []map[string]any{{"Frame Type": "HEADERS", "Headers": respHeaders}},
+			}
+		}
+		snap := respEvent.DisplayFieldValues()
+		require.False(t, snap.Incomplete, "%s response with content-length 100000 and 13 headers must not mark snapshot Incomplete", proto)
+		fm := snap.FieldMap()
+		require.Equal(t, []any{"application/octet-stream"}, fm["http.response.content_type"], proto)
+		require.NotContains(t, fm, "http.request.content_type", proto)
+		require.NotContains(t, fm, "http.request.header.length", proto)
+
+		uriFilter, err := CompileDisplayFilter(`http.request.uri == "/index.html"`)
+		require.NoError(t, err)
+		res := uriFilter.EvaluateSnapshots([]DisplayFieldSnapshot{snap})
+		require.False(t, res.Matched)
+		require.NotEqual(t, "field projection incomplete or value not representable by its registered type", res.Reason)
+	}
+
+	// HTTP/1.1 complete 70000-byte (> 65535) request body + HTTP/2 5 GiB Content-Length header projection.
+	body70k := bytes.Repeat([]byte("a"), 70000)
+	req1 := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n%s", len(body70k), body70k)
+	s, err := NewProtocolSession(DefaultParserBudget())
+	require.NoError(t, err)
+	evts := append(s.Feed(0, time.Unix(1, 0), []byte(req1)).Events, s.Close("eof")...)
+	require.NotEmpty(t, evts)
+	snap1 := evts[0].DisplayFieldValues()
+	require.False(t, snap1.Incomplete)
+	require.Equal(t, []any{uint64(70000)}, snap1.FieldMap()["http.request.header.length"])
+	flt1, err := CompileDisplayFilter("http.request.header.length == 70000")
+	require.NoError(t, err)
+	require.True(t, flt1.Match(evts[0]))
+
+	h2Req5G := &ProtocolEvent{
+		Protocol: "http2",
+		Status:   "decoded",
+		Session: map[string]any{
+			"Stream ID": uint32(1),
+			"Headers": []map[string]any{
+				{"Name": ":method", "Value": "PUT"},
+				{"Name": ":path", "Value": "/big.bin"},
+				{"Name": "content-length", "Value": "5000000000"},
+			},
+		},
+	}
+	snap5G := h2Req5G.DisplayFieldValues()
+	require.False(t, snap5G.Incomplete)
+	require.Equal(t, []any{uint64(5_000_000_000)}, snap5G.FieldMap()["http.request.header.length"])
 }
