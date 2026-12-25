@@ -530,7 +530,9 @@ func (d *DefParser) Generate(data any, node *base.Node) error {
 }
 func (d *DefParser) Parse(data *base.BitReader, node *base.Node) error {
 	if d.state != nil {
-		d.state.enter(node)
+		if err := d.state.enter(node); err != nil {
+			return err
+		}
 		defer d.state.leave()
 	}
 	return d.operate(&parseExecution{parser: d, reader: data, origin: node}, node)
