@@ -214,7 +214,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 		return ConvertToYakNode(target, operator).Process()
 	}
 	yakNode.SetChildren = func(nodes []*YakNode) {
-		nodeChanging(yakNode.origin)
+		readLive(yakNode.origin)
 		yakNode.origin.Children = nil
 		for _, node := range nodes {
 			yakNode.origin.Children = append(yakNode.origin.Children, node.origin)
@@ -228,7 +228,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 		return res
 	}
 	yakNode.GetCfg = func(k string) any {
-		return node.Cfg.GetItem(k)
+		return exposeNode(node, node.Cfg.GetItem(k))
 	}
 	yakNode.Result = func() any {
 		res, err := node.Result()

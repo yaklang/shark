@@ -198,7 +198,7 @@ func (yakNode *operatorNode) Skip(count uint64, name string) {
 }
 
 func (yakNode *operatorNode) SetChildren(nodes []*operatorNode) {
-	nodeChanging(yakNode.origin)
+	readLive(yakNode.origin)
 	yakNode.origin.Children = nil
 	for _, node := range nodes {
 		yakNode.origin.Children = append(yakNode.origin.Children, node.origin)
