@@ -41,6 +41,7 @@ type cliOptions struct {
 	updateBaseline bool
 	parity         bool
 	strictWire     bool
+	ignoreEmbedded bool
 	maxFileBytes   int64
 }
 
@@ -171,6 +172,7 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	fs.BoolVar(&o.updateBaseline, "update-baseline", false, "Write/overwrite -baseline with current Golden Digest when verification passes")
 	fs.BoolVar(&o.parity, "parity", true, "Run 4-way internal self-parity and borrowed-memory safety checks")
 	fs.BoolVar(&o.strictWire, "strict-wire", false, "Fail verification on wire-level capture truncation, TCP sequence gaps, or invalid segments")
+	fs.BoolVar(&o.ignoreEmbedded, "ignore-embedded-secrets", false, "Validate and discard PCAPNG embedded secret blocks (auto-enabled when a keylog is resolved)")
 	fs.Int64Var(&o.maxFileBytes, "max-file-mib", 2048, "Maximum single capture size in MiB to load in-memory")
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -400,7 +402,7 @@ func collectWireWarnings(prof DatasetProfile, stats pcaputil.TCPReassemblyStats)
 
 // verifyCapture executes primary analysis, flow extraction, memory measurement,
 // and optional 4-way self-parity checks on one capture byte slice.
-func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath string, keyOpt pcaputil.CaptureOption, runParity, strictWire bool) (FileRunResult, []FlowLedgerEntry) {
+func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath string, keyOpt pcaputil.CaptureOption, runParity, strictWire bool, extraOpts ...shark.CaptureOption) (FileRunResult, []FlowLedgerEntry) {
 	prof := profileCaptureBytes(path, raw)
 	if keyLogPath != "" {
 		prof.KeyLogUsed = filepath.Base(keyLogPath)
@@ -416,8 +418,9 @@ func verifyCapture(ctx context.Context, path string, raw []byte, keyLogPath stri
 			}),
 		}
 		if keyOpt != nil {
-			opts = append(opts, keyOpt)
+			opts = append(opts, pcaputil.WithIgnoreEmbeddedSecrets(true), keyOpt)
 		}
+		opts = append(opts, extraOpts...)
 		return opts
 	}
 
@@ -831,7 +834,11 @@ func executeVerify(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if err != nil {
 			return err
 		}
-		res, flows := verifyCapture(ctx, path, raw, keyPath, keyOpt, opts.parity, opts.strictWire)
+		var extraOpts []shark.CaptureOption
+		if opts.ignoreEmbedded {
+			extraOpts = append(extraOpts, pcaputil.WithIgnoreEmbeddedSecrets(true))
+		}
+		res, flows := verifyCapture(ctx, path, raw, keyPath, keyOpt, opts.parity, opts.strictWire, extraOpts...)
 		if res.Parity.Passed && res.ReplayError == "" && res.Digest.CallbackPanics == 0 {
 			passedCount++
 		}
