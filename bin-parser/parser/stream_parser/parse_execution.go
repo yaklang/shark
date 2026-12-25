@@ -185,6 +185,7 @@ func (p *parseExecution) backup() error {
 	d.bpPos = append(d.bpPos, d.ctx.GetUint64("pointer"))
 	writer := d.ctx.GetItem("writer").(*base.BitWriter)
 	d.bpOut = append(d.bpOut, writer.Snapshot())
+	d.bpDrained = append(d.bpDrained, d.state != nil && d.state.drained)
 	return data.Backup()
 }
 
@@ -202,8 +203,12 @@ func (p *parseExecution) recovery() error {
 	if err := writer.Restore(writerState); err != nil {
 		return fmt.Errorf("restore output writer: %w", err)
 	}
+	if d.state != nil {
+		d.state.drained = d.bpDrained[len(d.bpDrained)-1]
+	}
 	d.bpPos = d.bpPos[:len(d.bpPos)-1]
 	d.bpOut = d.bpOut[:len(d.bpOut)-1]
+	d.bpDrained = d.bpDrained[:len(d.bpDrained)-1]
 	return data.Recovery()
 }
 
@@ -214,5 +219,6 @@ func (p *parseExecution) popBackup() error {
 	}
 	d.bpPos = d.bpPos[:len(d.bpPos)-1]
 	d.bpOut = d.bpOut[:len(d.bpOut)-1]
+	d.bpDrained = d.bpDrained[:len(d.bpDrained)-1]
 	return data.PopBackup()
 }

@@ -60,7 +60,9 @@ type DefParser struct {
 	cfg   base.Config
 	bpPos []uint64
 	bpOut []base.BitWriterState
-	state *parseState
+	// bpDrained holds parseState.drained for each backup.
+	bpDrained []bool
+	state     *parseState
 }
 type Operator struct {
 	ParseStruct   func(node *base.Node) (bool, error)
@@ -114,6 +116,7 @@ func (d *DefParser) OnRoot(node *base.Node) error {
 	d.ctx = node.Ctx
 	d.bpPos = nil
 	d.bpOut = nil
+	d.bpDrained = nil
 	if d.ctx.Has("writer") {
 		d.write = func(bytes []byte, u uint64) ([2]uint64, error) {
 			writer := d.ctx.GetItem("writer").(*base.BitWriter)
