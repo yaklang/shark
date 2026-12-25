@@ -199,3 +199,68 @@ func TestGAVerifyTrailingEOFAndHTTPExactParity(t *testing.T) {
 	require.False(t, resStrict.Parity.Passed)
 	require.NotEmpty(t, resStrict.ReplayError)
 }
+
+func TestGAVerifyEmbeddedDSBWithSidecarKeylogAndFlag(t *testing.T) {
+	baseClassic := buildSyntheticClassicPCAP(t, []syntheticIPv4TCPPacket{
+		{srcIP: "10.0.0.1", srcPort: 51000, dstIP: "10.0.0.2", dstPort: 80, payload: []byte("GET / HTTP/1.1\r\nHost: dsb.example\r\n\r\n")},
+	})
+	pkt := baseClassic[40:]
+
+	var ng bytes.Buffer
+	writeU32 := func(v uint32) {
+		var b [4]byte
+		b[0], b[1], b[2], b[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
+		ng.Write(b[:])
+	}
+	writeU32(0x0a0d0d0a)
+	writeU32(28)
+	writeU32(0x1a2b3c4d)
+	writeU32(0x00000001)
+	writeU32(0xffffffff)
+	writeU32(0xffffffff)
+	writeU32(28)
+	writeU32(0x0000000a) // DSB
+	writeU32(24)
+	writeU32(0x544c534b)
+	writeU32(4)
+	ng.WriteString("test")
+	writeU32(24)
+	writeU32(0x00000001) // IDB
+	writeU32(20)
+	writeU32(0x00000001)
+	writeU32(65535)
+	writeU32(20)
+	padLen := (4 - (len(pkt) % 4)) % 4
+	epbLen := uint32(32 + len(pkt) + padLen)
+	writeU32(0x00000006) // EPB
+	writeU32(epbLen)
+	writeU32(0)
+	writeU32(0)
+	writeU32(1)
+	writeU32(uint32(len(pkt)))
+	writeU32(uint32(len(pkt)))
+	ng.Write(pkt)
+	ng.Write(make([]byte, padLen))
+	writeU32(epbLen)
+
+	dir := t.TempDir()
+	ngPath := filepath.Join(dir, "sample.pcapng")
+	require.NoError(t, os.WriteFile(ngPath, ng.Bytes(), 0600))
+
+	var stdout, stderr bytes.Buffer
+	err := execute(context.Background(), []string{"verify", "-input", ngPath}, &stdout, &stderr)
+	require.Error(t, err)
+
+	stdout.Reset()
+	stderr.Reset()
+	err = execute(context.Background(), []string{"verify", "-input", ngPath, "-ignore-embedded-secrets"}, &stdout, &stderr)
+	require.NoError(t, err, stderr.String())
+
+	keyPath := filepath.Join(dir, "sample.keys")
+	keyText := "CLIENT_RANDOM " + string(bytes.Repeat([]byte("aa"), 32)) + " " + string(bytes.Repeat([]byte("bb"), 48)) + "\\\n"
+	require.NoError(t, os.WriteFile(keyPath, []byte(keyText), 0600))
+	stdout.Reset()
+	stderr.Reset()
+	err = execute(context.Background(), []string{"verify", "-input", ngPath}, &stdout, &stderr)
+	require.NoError(t, err, stderr.String())
+}

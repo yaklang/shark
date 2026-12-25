@@ -31,13 +31,14 @@ type options struct {
 	captureBuffer, gomaxprocs                  int
 	flow, detail                               uint64
 	list, full, deferred, follow, quiet        bool
-	strict                                     bool
+	strict, ignoreEmbeddedSecrets              bool
 }
 
 func parseOptions(args []string, stderr io.Writer) (o options, err error) {
 	f := flag.NewFlagSet("pcap-inspect", flag.ContinueOnError)
 	f.SetOutput(stderr)
-	f.StringVar(&o.tlsKeyLog, "tls-keylog", "", "authorized NSS key log; AES-128-GCM TLS profiles only")
+	f.StringVar(&o.tlsKeyLog, "tls-keylog", "", "authorized NSS key log (bounded TLS/QUIC AEAD profiles; never exported)")
+	f.BoolVar(&o.ignoreEmbeddedSecrets, "ignore-embedded-secrets", false, "validate and discard PCAPNG secret blocks; supply authorized keys separately with -tls-keylog")
 	f.StringVar(&o.read, "read", "", "pcap/pcapng input file")
 	f.StringVar(&o.device, "interface", "", "capture device name or index from -list")
 	f.BoolVar(&o.list, "list", false, "list interfaces and exit")
@@ -174,6 +175,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 	var counts liveCounts
 	opts := []pcaputil.CaptureOption{
 		pcaputil.WithContext(ctx),
+		pcaputil.WithIgnoreEmbeddedSecrets(o.ignoreEmbeddedSecrets),
 		pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: o.workers, AllowIncomplete: !o.strict}),
 		pcaputil.WithBinParserDeferred(metrics.Mode == "deferred"),
 		pcaputil.WithBinParser(func(e *pcaputil.BinParserEvent) {

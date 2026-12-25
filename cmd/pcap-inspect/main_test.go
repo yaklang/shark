@@ -188,3 +188,10 @@ func TestInspectTrailingUnexpectedEOFAndStrictMode(t *testing.T) {
 
 	require.Error(t, run(context.Background(), []string{"-read", path, "-quiet", "-strict"}, io.Discard, io.Discard))
 }
+
+func TestInspectIgnoreEmbeddedSecretsFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	o, err := parseOptions([]string{"-read", "in.pcapng", "-ignore-embedded-secrets"}, &stderr)
+	require.NoError(t, err)
+	require.True(t, o.ignoreEmbeddedSecrets)
+}

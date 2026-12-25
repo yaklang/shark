@@ -34,11 +34,15 @@ var commands = []cli.Command{
 		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
 		cli.BoolFlag{Name: "eager", Usage: "Decode owned events before counting them"},
 		cli.BoolFlag{Name: "strict", Usage: "Fail on truncated capture records, TCP sequence gaps, or malformed frames"},
+		cli.BoolFlag{Name: "ignore-embedded-secrets", Usage: "Validate and discard PCAPNG secret blocks; supply authorized keys separately with --tls-keylog"},
+		cli.StringFlag{Name: "tls-keylog", Usage: "Authorized NSS key log (bounded TLS/QUIC AEAD profiles; never exported)"},
 	}, Action: scan},
 	{Name: "events", Usage: "Stream protocol events from pcap or pcapng as JSON Lines", Flags: []cli.Flag{
 		cli.StringFlag{Name: "read,r", Value: "-", Usage: "Capture path or - for stdin"},
 		cli.StringSliceFlag{Name: "match", Usage: "Keep payloads matching any pattern (repeatable)"},
 		cli.BoolFlag{Name: "strict", Usage: "Fail on truncated capture records, TCP sequence gaps, or malformed frames"},
+		cli.BoolFlag{Name: "ignore-embedded-secrets", Usage: "Validate and discard PCAPNG secret blocks; supply authorized keys separately with --tls-keylog"},
+		cli.StringFlag{Name: "tls-keylog", Usage: "Authorized NSS key log (bounded TLS/QUIC AEAD profiles; never exported)"},
 	}, Action: events},
 }
 
@@ -92,6 +96,11 @@ func events(c *cli.Context) error {
 		}
 		defer patterns.Close()
 	}
+	opts, err := captureSecretOptions(c)
+	if err != nil {
+		return err
+	}
+	opts = append(opts, pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: 1, AllowIncomplete: !c.Bool("strict")}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	out := json.NewEncoder(c.App.Writer)
@@ -108,6 +117,30 @@ func events(c *cli.Context) error {
 			*shark.Event
 			Matches []int `json:"matches,omitempty"`
 		}{e, hits})
-	}, pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: 1, AllowIncomplete: !c.Bool("strict")}))
+	}, opts...)
 	return err
+}
+
+func captureSecretOptions(c *cli.Context) ([]shark.CaptureOption, error) {
+	var opts []shark.CaptureOption
+	if c.Bool("ignore-embedded-secrets") {
+		opts = append(opts, pcaputil.WithIgnoreEmbeddedSecrets(true))
+	}
+	if path := c.String("tls-keylog"); path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		keys, err := pcaputil.ParseTLSKeyLog(string(data))
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, pcaputil.WithTLSSecrets(keys))
+	}
+	return opts, nil
 }
