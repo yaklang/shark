@@ -51,9 +51,18 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 		}
 		typeName := utils.InterfaceToString(itypeName)
 		if utils.StringArrayContains(baseType, typeName) {
-			length, err := getNodeLength(node)
+			length, bounded, err := parseLengthByLengthConfig(node)
 			if err != nil {
 				return fmt.Errorf("get node length error: %w", err)
+			}
+			var buf []byte
+			if bounded {
+				buf, err = data.ReadBits(length)
+			} else {
+				buf, length, err = p.readUnbounded()
+			}
+			if err != nil {
+				return fmt.Errorf("read bits error: %w", err)
 			}
 			if length == 0 {
 				return nil
@@ -65,10 +74,6 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 				typeName = "raw"
 			case "utf16le", "utf16lez":
 				typeName = "raw"
-			}
-			buf, err := data.ReadBits(length)
-			if err != nil {
-				return fmt.Errorf("read bits error: %w", err)
 			}
 			rawRes, err := d.write(buf, length)
 			if err != nil {
@@ -157,6 +162,22 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 		}
 		return nil
 	}
+}
+
+// readUnbounded gives a field that no length limits the rest of the input. Only
+// the first such field may be empty: a rule repeating it would never finish.
+func (p *parseExecution) readUnbounded() ([]byte, uint64, error) {
+	data, bits, err := p.reader.ReadRemaining()
+	if err != nil {
+		return nil, 0, err
+	}
+	if s := p.parser.state; s != nil {
+		if bits == 0 && s.drained {
+			return nil, 0, io.EOF
+		}
+		s.drained = true
+	}
+	return data, bits, nil
 }
 
 func (p *parseExecution) backup() error {

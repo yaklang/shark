@@ -25,6 +25,8 @@ type parseState struct {
 	// live is set once rule code holds a raw *base.Node. Its writes cannot be
 	// observed, so every length is then read from the tree again.
 	live bool
+	// drained is set once a field without any boundary has read to the end.
+	drained bool
 }
 
 // listProgress is the consumed length of a list's leading, finished elements.
@@ -51,6 +53,7 @@ func (s *parseState) leave() {
 	s.active = s.active[:len(s.active)-1]
 	if len(s.active) == 0 {
 		s.lists = nil
+		s.drained = false
 	}
 }
 
