@@ -6,6 +6,13 @@ import (
 	"time"
 )
 
+const (
+	// Message ends are resolved by a bufio.Reader of the default size, so they
+	// trail the stream's read count by at most its buffer.
+	streamTimestampLookback = 4096
+	maxStreamTimestamps     = 16 << 10
+)
+
 type streamTimestamp struct {
 	end  uint64
 	time time.Time
@@ -18,14 +25,37 @@ type streamTimestamps struct {
 	items []streamTimestamp
 }
 
-func (s *streamTimestamps) add(size int, ts time.Time) {
+// add records size bytes captured at ts. consumed is the number of stream bytes
+// already read; offsets no reader can ask about any more are dropped.
+func (s *streamTimestamps) add(size int, ts time.Time, consumed int) {
 	s.mu.Lock()
-	var end uint64
-	if len(s.items) > 0 {
-		end = s.items[len(s.items)-1].end
+	defer s.mu.Unlock()
+	end := uint64(size)
+	if n := len(s.items); n > 0 {
+		last := &s.items[n-1]
+		if last.time == ts {
+			last.end += end
+			return
+		}
+		end += last.end
 	}
-	s.items = append(s.items, streamTimestamp{end: end + uint64(size), time: ts})
-	s.mu.Unlock()
+	for len(s.items) > 1 && s.items[0].end+streamTimestampLookback < uint64(consumed) {
+		s.items = s.items[1:]
+	}
+	if len(s.items) == maxStreamTimestamps {
+		s.thin()
+	}
+	s.items = append(s.items, streamTimestamp{end: end, time: ts})
+}
+
+// thin halves the table when unread data exceeds it. Each pair keeps its later
+// entry, so a byte is never reported as captured before it was.
+func (s *streamTimestamps) thin() {
+	n := len(s.items) / 2
+	for i := range n {
+		s.items[i] = s.items[2*i+1]
+	}
+	s.items = s.items[:n]
 }
 
 func (s *streamTimestamps) at(offset int) time.Time {
