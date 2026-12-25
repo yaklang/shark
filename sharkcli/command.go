@@ -70,6 +70,7 @@ var Command = &cli.Command{
 		cli.IntFlag{Name: "stream-bytes", Value: defaultStreamBytes, Usage: "Recent reassembled bytes retained per TCP stream (global history limit: 32 MiB)"},
 		cli.IntFlag{Name: "snaplen,s", Value: 65535, Usage: "Maximum bytes captured per packet"},
 		cli.BoolFlag{Name: "promisc", Usage: "Enable promiscuous capture"},
+		cli.BoolFlag{Name: "strict", Usage: "Fail on truncated capture records, TCP sequence gaps, or malformed frames"},
 	},
 	Action: run,
 }
@@ -185,7 +186,7 @@ func run(c *cli.Context) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	cfg := captureConfig{device: c.String("interface"), input: c.String("pcap-file"), output: c.String("output-file"), filter: filter, snaplen: c.Int("snaplen"), count: c.Int("count"), duration: c.Duration("duration"), promisc: c.Bool("promisc"), ignoreEmbeddedSecrets: c.Bool("ignore-embedded-secrets")}
+	cfg := captureConfig{device: c.String("interface"), input: c.String("pcap-file"), output: c.String("output-file"), filter: filter, snaplen: c.Int("snaplen"), count: c.Int("count"), duration: c.Duration("duration"), promisc: c.Bool("promisc"), ignoreEmbeddedSecrets: c.Bool("ignore-embedded-secrets"), strict: c.Bool("strict")}
 	cfg.initialDisplayFilter = c.String("display-filter")
 	cfg.retentionPackets = c.Int("max-packets")
 	cfg.protocolHistoryMiB = c.Int("protocol-history-mib")
@@ -283,7 +284,16 @@ func runPlainAnalysis(ctx context.Context, s *captureSession, out io.Writer, asJ
 		return options.statistics.write(out, asJSON)
 	}
 	unknownIsMissing := func(result pcaputil.DisplayFilterResult) bool {
-		return result.Reason == "predicate requires an unobserved field or content" || result.Reason == "content evidence unavailable or discontinuous"
+		if result.Reason == "predicate requires an unobserved field or content" || result.Reason == "content evidence unavailable or discontinuous" {
+			return true
+		}
+		if !filter.HasNegation() {
+			switch result.Reason {
+			case "protocol field coverage limited", "protocol detail unavailable in retained history", "field projection budget exceeded", "packet field union budget exceeded":
+				return true
+			}
+		}
+		return false
 	}
 	exportObjects := func(packet *capturedPacket, matched bool) error {
 		if options.exporter == nil {

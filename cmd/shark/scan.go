@@ -51,9 +51,12 @@ func scan(c *cli.Context) error {
 		report.Events++
 		return nil
 	}
-	opts := []shark.CaptureOption{pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(func(s pcaputil.TCPReassemblyStats) {
-		report.Packets, report.Captured = s.CapturedPackets, s.CapturedBytes
-	})}
+	opts := []shark.CaptureOption{
+		pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: 1, AllowIncomplete: !c.Bool("strict")}),
+		pcaputil.WithOnTCPReassemblyStats(func(s pcaputil.TCPReassemblyStats) {
+			report.Packets, report.Captured = s.CapturedPackets, s.CapturedBytes
+		}),
+	}
 	var stats shark.Stats
 	var err error
 	if c.Bool("eager") {

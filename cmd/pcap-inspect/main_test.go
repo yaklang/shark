@@ -3,10 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
-
 	"io"
-
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -162,4 +162,29 @@ func TestFirstBatchT05Inspect(t *testing.T) {
 			require.Equal(t, expected, got.Analysis)
 		})
 	}
+}
+
+func TestInspectTrailingUnexpectedEOFAndStrictMode(t *testing.T) {
+	const query = "123401000001000000000000076578616d706c6503636f6d0000010001"
+	const ethernet = "060708090a0b000102030405080045000039000000004011f6b0c0000201c0000202afc8003500250000"
+	const header = "d4c3b2a1020004000000000000000000ffff0000010000002a000000000000004700000047000000"
+	baseCapture, err := hex.DecodeString(header + ethernet + query)
+	require.NoError(t, err)
+
+	truncated := append(bytes.Clone(baseCapture), 0x2b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+	path := filepath.Join(t.TempDir(), "trailing-eof.pcap")
+	require.NoError(t, os.WriteFile(path, truncated, 0600))
+
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+	var out bytes.Buffer
+	require.NoError(t, run(context.Background(), []string{"-read", path, "-quiet", "-report", reportPath}, &out, io.Discard))
+	require.Contains(t, out.String(), "dns")
+	raw, err := os.ReadFile(reportPath)
+	require.NoError(t, err)
+	var got report
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.EqualValues(t, 1, got.Analysis.Decoded)
+	require.EqualValues(t, 1, got.Reassembly.TruncatedCaptures)
+
+	require.Error(t, run(context.Background(), []string{"-read", path, "-quiet", "-strict"}, io.Discard, io.Discard))
 }
