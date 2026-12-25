@@ -78,7 +78,7 @@ func TestTLS12ALPNH2ServerFirstSettingsAndWindowUpdateDecodesAndExports(t *testi
 		master[i] = byte(0x80 + i)
 	}
 	const suite = uint16(0xc02f) // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-	provider, err := ParseTLSKeyLog(fmt.Sprintf("CLIENT_RANDOM %x %x\n", clientRand, master))
+	provider, err := ParseTLSKeyLog(fmt.Sprintf("CLIENT_RANDOM %x %x \\\n", clientRand, master))
 	require.NoError(t, err)
 
 	sealer := newBinTLS()
@@ -280,4 +280,34 @@ func TestHTTPDisplayDirectionBudgetAnd64BitContentLength(t *testing.T) {
 	snap5G := h2Req5G.DisplayFieldValues()
 	require.False(t, snap5G.Incomplete)
 	require.Equal(t, []any{uint64(5_000_000_000)}, snap5G.FieldMap()["http.request.header.length"])
+}
+
+func TestParseTLSKeyLogLineContinuationBackslash(t *testing.T) {
+	randHex := bytes.Repeat([]byte("a1"), 32)
+	sec32 := bytes.Repeat([]byte("b2"), 32)
+	sec48 := bytes.Repeat([]byte("c3"), 48)
+	logText := fmt.Sprintf(
+		"# NSS keylog with trailing backslash continuations \\\n"+
+			"CLIENT_HANDSHAKE_TRAFFIC_SECRET %s %s\\\n"+
+			"SERVER_HANDSHAKE_TRAFFIC_SECRET %s %s \\\r\n"+
+			"CLIENT_RANDOM %s %s\\\n",
+		randHex, sec32, randHex, sec32, randHex, sec48,
+	)
+	kl, err := ParseTLSKeyLog(logText)
+	require.NoError(t, err)
+	var rawRand [32]byte
+	for i := range rawRand {
+		rawRand[i] = 0xa1
+	}
+	got, ok := kl.LookupTLSSecret("CLIENT_HANDSHAKE_TRAFFIC_SECRET", rawRand[:])
+	require.True(t, ok)
+	require.Len(t, got, 32)
+	got48, ok := kl.LookupTLSSecret("CLIENT_RANDOM", rawRand[:])
+	require.True(t, ok)
+	require.Len(t, got48, 48)
+
+	// Double trailing backslash or malformed hex remains rejected without leaking secrets.
+	_, err = ParseTLSKeyLog(fmt.Sprintf("CLIENT_RANDOM %s %s\\\\\n", randHex, sec48))
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "c3c3c3")
 }
