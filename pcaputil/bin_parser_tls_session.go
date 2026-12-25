@@ -49,6 +49,12 @@ func ParseTLSKeyLog(text string) (*TLSKeyLog, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		if strings.HasSuffix(line, `\`) {
+			line = strings.TrimSpace(strings.TrimSuffix(line, `\`))
+			if line == "" {
+				continue
+			}
+		}
 		f := strings.Fields(line)
 		if len(f) != 3 {
 			return nil, fmt.Errorf("invalid TLS key log entry")
