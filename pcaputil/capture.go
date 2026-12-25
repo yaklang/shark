@@ -58,19 +58,10 @@ func _open(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper)
 		}
 		return nil
 	}
-	packets := packetSource.PacketsCtx(innerCtx)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case packet := <-packets:
-			if packet == nil {
-				return nil
-			}
-			conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
-			conf.packetHandlerWithLink(innerCtx, packet, handler.LinkType())
-		}
-	}
+	return newLivePacketReader(packetSource, handler).run(innerCtx, func(packet gopacket.Packet) {
+		conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
+		conf.packetHandlerWithLink(innerCtx, packet, handler.LinkType())
+	})
 }
 
 func Start(opt ...CaptureOption) (resultErr error) {
@@ -266,6 +257,9 @@ func Start(opt ...CaptureOption) (resultErr error) {
 	} else {
 		var captureErr error
 		var captureErrMu sync.Mutex
+		// Shared live devices stop independently, as they open independently.
+		independent := conf.Filename == "" && !conf.requiresExclusiveHandle()
+		failed := 0
 		utils.WaitRoutinesFromSlice(handlers.Values(), func(origin PcapHandleOperation) {
 			handler, ok := origin.(*PcapHandleWrapper)
 			if !ok {
@@ -279,13 +273,18 @@ func Start(opt ...CaptureOption) (resultErr error) {
 				handler.close()
 			}()
 			if err := _open(conf, ctx, handler); err != nil {
-				cancel()
+				if independent {
+					log.Errorf("capture on device (%v) stopped: %s", handler.device, err)
+				} else {
+					cancel()
+				}
 				captureErrMu.Lock()
+				failed++
 				captureErr = errors.Join(captureErr, err)
 				captureErrMu.Unlock()
 			}
 		})
-		if captureErr != nil {
+		if captureErr != nil && (!independent || failed == len(handlers.Keys())) {
 			return captureErr
 		}
 	}
