@@ -9,8 +9,15 @@ import (
 )
 
 type DisplayFilter struct {
-	match    fieldPredicate
-	contents []contentPredicate
+	match       fieldPredicate
+	contents    []contentPredicate
+	hasNegation bool
+}
+
+// HasNegation reports whether the compiled filter contains a logical negation
+// ("not") or inequality ("!=") operator that requires proving field absence.
+func (f *DisplayFilter) HasNegation() bool {
+	return f != nil && f.hasNegation
 }
 
 type DisplayFilterResult struct {
@@ -203,13 +210,14 @@ func CompileDisplayFilter(expr string) (*DisplayFilter, error) {
 	if p.pos != len(tokens) {
 		return nil, fmt.Errorf("unexpected filter token")
 	}
-	return &DisplayFilter{match: fn, contents: p.contents}, nil
+	return &DisplayFilter{match: fn, contents: p.contents, hasNegation: p.hasNegation}, nil
 }
 
 type filterParser struct {
-	contents []contentPredicate
-	tokens   []filterToken
-	pos      int
+	contents    []contentPredicate
+	tokens      []filterToken
+	pos         int
+	hasNegation bool
 }
 type fieldTruth uint8
 
@@ -292,6 +300,7 @@ func (p *filterParser) parse(level, depth int) (fieldPredicate, error) {
 		return left, nil
 	}
 	if p.take("not") {
+		p.hasNegation = true
 		f, err := p.parse(2, depth+1)
 		return func(m fieldObservation) fieldTruth { return fieldNot(f(m)) }, err
 	}
@@ -322,6 +331,9 @@ func (p *filterParser) parse(level, depth int) (fieldPredicate, error) {
 	for _, candidate := range []string{"==", "!=", ">=", "<=", ">", "<", "contains", "in"} {
 		if p.take(candidate) {
 			op = candidate
+			if op == "!=" {
+				p.hasNegation = true
+			}
 			break
 		}
 	}
@@ -401,7 +413,7 @@ func (p *filterParser) parse(level, depth int) (fieldPredicate, error) {
 				}
 			}
 		}
-		if !m.exhaustive {
+		if !m.exhaustive && !isFrameDisplayField(descriptor) {
 			return fieldUnknown
 		}
 		if op == "!=" && !equal {
@@ -409,6 +421,10 @@ func (p *filterParser) parse(level, depth int) (fieldPredicate, error) {
 		}
 		return fieldFalse
 	}, nil
+}
+
+func isFrameDisplayField(d DisplayFieldDescriptor) bool {
+	return d.Origin == "frame" || strings.HasPrefix(d.Name, "frame.")
 }
 
 func compareDisplayValue(actual, literal any, descriptor DisplayFieldDescriptor) (int, bool) {

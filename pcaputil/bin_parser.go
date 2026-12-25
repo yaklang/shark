@@ -2377,6 +2377,7 @@ func (f *binFlow) close(reason TrafficFlowCloseReason) {
 		if (!hadBuffered || f.rocplus != nil && f.rocplus.pending != nil) && !f.directions[0].stopped && !f.directions[1].stopped {
 			f.finishSession(reason)
 		}
+		f.finishFTPDataClose(reason)
 		f.closeSession()
 	}()
 	for dir := range f.directions {

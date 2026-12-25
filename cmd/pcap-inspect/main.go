@@ -31,6 +31,7 @@ type options struct {
 	captureBuffer, gomaxprocs                  int
 	flow, detail                               uint64
 	list, full, deferred, follow, quiet        bool
+	strict                                     bool
 }
 
 func parseOptions(args []string, stderr io.Writer) (o options, err error) {
@@ -60,6 +61,7 @@ func parseOptions(args []string, stderr io.Writer) (o options, err error) {
 	f.BoolVar(&o.deferred, "deferred", false, "retain raw messages; decode requested details (sessions still validate)")
 	f.BoolVar(&o.follow, "follow", false, "show new messages in bounded refresh batches")
 	f.BoolVar(&o.quiet, "quiet", false, "disable periodic console output")
+	f.BoolVar(&o.strict, "strict", false, "fail on truncated capture records, TCP sequence gaps, or malformed frames")
 	if err = f.Parse(args); err != nil {
 		return
 	}
@@ -171,7 +173,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 	}
 	var counts liveCounts
 	opts := []pcaputil.CaptureOption{
-		pcaputil.WithContext(ctx), pcaputil.WithTCPReassemblyWorkers(o.workers),
+		pcaputil.WithContext(ctx),
+		pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: o.workers, AllowIncomplete: !o.strict}),
 		pcaputil.WithBinParserDeferred(metrics.Mode == "deferred"),
 		pcaputil.WithBinParser(func(e *pcaputil.BinParserEvent) {
 			counts.events.Add(1)

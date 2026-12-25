@@ -292,3 +292,165 @@ func TestObjectExporterGRPCCompressedPackedAndEmptyMessages(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, wire)
 }
+
+type ftpObjectExportConn struct {
+	clientIP, serverIP     net.IP
+	clientPort, serverPort uint16
+	cSeq, sSeq             uint32
+}
+
+func appendFTPTCPFrame(t *testing.T, frames *[][]byte, conn *ftpObjectExportConn, fromClient, syn, ack, fin, rst bool, payload []byte) {
+	t.Helper()
+	eth := &layers.Ethernet{
+		SrcMAC:       net.HardwareAddr{0, 1, 2, 3, 4, 5},
+		DstMAC:       net.HardwareAddr{6, 7, 8, 9, 10, 11},
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	srcIP, dstIP := conn.clientIP, conn.serverIP
+	sport, dport := conn.clientPort, conn.serverPort
+	seq, ackNum := conn.cSeq, conn.sSeq
+	if !fromClient {
+		eth.SrcMAC, eth.DstMAC = eth.DstMAC, eth.SrcMAC
+		srcIP, dstIP = conn.serverIP, conn.clientIP
+		sport, dport = conn.serverPort, conn.clientPort
+		seq, ackNum = conn.sSeq, conn.cSeq
+	}
+	if !ack {
+		ackNum = 0
+	}
+	ip := &layers.IPv4{Version: 4, IHL: 5, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: srcIP, DstIP: dstIP}
+	tcp := &layers.TCP{
+		SrcPort: layers.TCPPort(sport),
+		DstPort: layers.TCPPort(dport),
+		Seq:     seq,
+		Ack:     ackNum,
+		SYN:     syn,
+		ACK:     ack,
+		FIN:     fin,
+		RST:     rst,
+		PSH:     len(payload) > 0,
+		Window:  65535,
+	}
+	require.NoError(t, tcp.SetNetworkLayerForChecksum(ip))
+	buf := gopacket.NewSerializeBuffer()
+	require.NoError(t, gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, tcp, gopacket.Payload(payload)))
+	adv := uint32(len(payload))
+	if syn || fin {
+		adv++
+	}
+	if fromClient {
+		conn.cSeq += adv
+	} else {
+		conn.sSeq += adv
+	}
+	*frames = append(*frames, buf.Bytes())
+}
+
+func TestAnalysisCLIObjectExportFTPEarly226AndDisplayFilters(t *testing.T) {
+	var packets [][]byte
+	ctrl := &ftpObjectExportConn{
+		clientIP: net.IPv4(10, 6, 13, 102).To4(), serverIP: net.IPv4(216, 55, 163, 106).To4(),
+		clientPort: 49205, serverPort: 21, cSeq: 100, sSeq: 500,
+	}
+	goodData := &ftpObjectExportConn{
+		clientIP: net.IPv4(10, 6, 13, 102).To4(), serverIP: net.IPv4(216, 55, 163, 106).To4(),
+		clientPort: 49206, serverPort: 51089, cSeq: 10000, sSeq: 20000,
+	}
+	rstData := &ftpObjectExportConn{
+		clientIP: net.IPv4(10, 6, 13, 102).To4(), serverIP: net.IPv4(216, 55, 163, 106).To4(),
+		clientPort: 49207, serverPort: 51090, cSeq: 30000, sSeq: 40000,
+	}
+	handshake := func(c *ftpObjectExportConn) {
+		appendFTPTCPFrame(t, &packets, c, true, true, false, false, false, nil)
+		appendFTPTCPFrame(t, &packets, c, false, true, true, false, false, nil)
+		appendFTPTCPFrame(t, &packets, c, true, false, true, false, false, nil)
+	}
+	send := func(c *ftpObjectExportConn, fromClient bool, wire string) {
+		appendFTPTCPFrame(t, &packets, c, fromClient, false, true, false, false, []byte(wire))
+		appendFTPTCPFrame(t, &packets, c, !fromClient, false, true, false, false, nil)
+	}
+	closeFIN := func(c *ftpObjectExportConn) {
+		appendFTPTCPFrame(t, &packets, c, false, false, true, true, false, nil)
+		appendFTPTCPFrame(t, &packets, c, true, false, true, true, false, nil)
+		appendFTPTCPFrame(t, &packets, c, false, false, true, false, false, nil)
+	}
+
+	handshake(ctrl)
+	send(ctrl, false, "220 FTP ready\r\n")
+	send(ctrl, true, "USER u\r\n")
+	send(ctrl, false, "331 Password required\r\n")
+	send(ctrl, true, "PASS p\r\n")
+	send(ctrl, false, "230 Logged in\r\n")
+
+	// Transfer 1: 226 arrives before remaining data segments and FIN.
+	send(ctrl, true, "PASV\r\n")
+	send(ctrl, false, "227 Entering Passive Mode (216,55,163,106,199,145)\r\n")
+	handshake(goodData)
+	send(ctrl, true, "RETR early226.bin\r\n")
+	send(ctrl, false, "150 Opening BINARY mode data connection\r\n")
+	partA := "EARLY-226-PREFIX-"
+	partB := "POST-226-MIDDLE-"
+	partC := "FINAL-TAIL-BYTES"
+	wantBody := []byte(partA + partB + partC)
+	send(goodData, false, partA)
+	send(ctrl, false, "226 Transfer complete.\r\n")
+	send(goodData, false, partB)
+	send(goodData, false, partC)
+	closeFIN(goodData)
+
+	// Transfer 2: early 226 followed by data RST must abort without exporting truncated bytes.
+	send(ctrl, true, "PASV\r\n")
+	send(ctrl, false, "227 Entering Passive Mode (216,55,163,106,199,146)\r\n")
+	handshake(rstData)
+	send(ctrl, true, "RETR truncated.bin\r\n")
+	send(ctrl, false, "150 Opening BINARY mode data connection\r\n")
+	send(rstData, false, "TRUNCATED-PREFIX")
+	send(ctrl, false, "226 Transfer complete.\r\n")
+	appendFTPTCPFrame(t, &packets, rstData, false, false, true, false, true, nil)
+
+	send(ctrl, true, "QUIT\r\n")
+	send(ctrl, false, "221 Goodbye.\r\n")
+	closeFIN(ctrl)
+
+	input := fixture(t, "ftp-early-226.pcap", packets...)
+
+	for _, tc := range []struct {
+		name   string
+		filter string
+		want   int
+	}{
+		{"unfiltered", "", 1},
+		{"filter-ftp", `protocol == "ftp"`, 1},
+		{"filter-ftp-data", `protocol == "ftp-data"`, 1},
+		{"filter-http-excluded", `protocol == "http"`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := filepath.Join(t.TempDir(), "objects")
+			var out bytes.Buffer
+			args := []string{"-r", input, "--json", "--export-objects", directory}
+			if tc.filter != "" {
+				args = append(args, "-Y", tc.filter)
+			}
+			require.NoError(t, invoke(&out, args...))
+			manifests := objectExportManifests(t, out.Bytes())
+			require.Len(t, manifests, tc.want)
+			if tc.want == 0 {
+				entries, err := os.ReadDir(directory)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+				return
+			}
+			manifest := manifests[0]
+			require.Equal(t, "ftp", manifest["protocol"])
+			require.Equal(t, "file", manifest["object_type"])
+			require.Equal(t, "download", manifest["direction"])
+			require.Equal(t, "early226.bin", manifest["suggested_filename"])
+			require.Equal(t, true, manifest["complete"])
+			require.EqualValues(t, len(wantBody), manifest["observed_length"])
+			require.Len(t, manifest["packet_refs"].([]any), 3)
+			wire, err := os.ReadFile(manifest["path"].(string))
+			require.NoError(t, err)
+			require.Equal(t, wantBody, wire)
+		})
+	}
+}
