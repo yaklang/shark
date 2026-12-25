@@ -2,6 +2,7 @@ package parser
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,6 +82,43 @@ Package:
 			_, err := parseUnbounded(t, source, []byte{0xff, 0xff, 0xff, 0xff, 1, 2})
 			require.ErrorContains(t, err, "EOF")
 		})
+	}
+}
+
+// A rolled back probe must not leave its end-of-input state behind.
+func TestUnboundedFieldAfterRolledBackProbe(t *testing.T) {
+	for name, probe := range map[string]string{
+		"by type": `res, op = this.TryProcessByType("Probe")`,
+		"by name": `res, op = this.TryProcessSubNode("Inline")`,
+	} {
+		for _, wire := range [][]byte{{0x42}, {0x42, 0x99}} {
+			t.Run(fmt.Sprintf("%s/%d", name, len(wire)), func(t *testing.T) {
+				root, err := parseUnbounded(t, fmt.Sprintf(`
+Probe:
+  Head: uint8
+  Body: raw
+  Required: uint8
+Actual:
+  Head: "raw,%dbit"
+  Body: raw
+Package:
+  operator: |
+    %s
+    if op.OK { panic("probe matched") }
+    op.Recovery()
+    this.ProcessByType("Actual")
+  Inline:
+    Head: uint8
+    Body: raw
+    Required: uint8
+`, len(wire)*8, probe), wire)
+				require.NoError(t, err)
+				children := root.Children[len(root.Children)-1].Children
+				actual := children[len(children)-1]
+				require.Equal(t, "Actual", actual.Name)
+				require.Equal(t, [2]uint64{0, uint64(len(wire)) * 8}, stream_parser.GetNodeResultPos(actual.Children[0]))
+			})
+		}
 	}
 }
 
