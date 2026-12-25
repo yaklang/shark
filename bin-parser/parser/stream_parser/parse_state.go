@@ -22,10 +22,12 @@ const maxNodeDepth = 64
 type parseState struct {
 	active []*base.Node
 	lists  map[*base.Node]*listProgress
-	// live is set once rule code holds a raw *base.Node. Its writes cannot be
-	// observed, so every length is then read from the tree again.
+	// live is set once rule code holds a raw *base.Node or replaces children.
+	// Later changes may then go unnoticed, so every length is read from the
+	// tree again.
 	live bool
 	// drained is set once a field without any boundary has read to the end.
+	// Recovering a backup restores it together with the input.
 	drained bool
 }
 
@@ -172,6 +174,7 @@ func exposeExpression(node *base.Node, code string, out bool) {
 	}
 }
 
+// readLive ends progress tracking for the rest of the parse.
 func readLive(node *base.Node) {
 	if s := parseStateOf(node); s != nil {
 		s.live = true

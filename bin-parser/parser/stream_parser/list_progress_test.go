@@ -42,6 +42,8 @@ func TestListProgressMatchesReferenceTraversal(t *testing.T) {
         if n == 25 { body = first.GetSubNode("Body"); body.SetMaxLength(3); body.Process() }`},
 		{"earlier element grows", "", `
         if n == 25 { extra = first.NewUnknownNode("Extra"); extra.SetMaxLength(2); extra.Process() }`},
+		{"list element replaced", "", `
+        if n == 25 { kids = this.GetParent().GetChildren(); kids[0] = kids[2]; this.GetParent().SetChildren(kids) }`},
 		{"write through the parent node", "", `
         if n == 25 { this.GetCfg("parent").Children[0].Children[1].Cfg.DeleteItem("node result") }`},
 		{"write through a result origin", "", `
@@ -75,6 +77,41 @@ Package:
 			}
 		})
 	}
+}
+
+// An adopted child still names its previous parent, so a later change to it
+// cannot be traced to the list that now contains it.
+func TestListProgressWithAdoptedChildren(t *testing.T) {
+	const source = `
+Package:
+  Message:
+    Spare:
+      Value: uint8
+    Items:
+      list: true
+      Item:
+        operator: |
+          this.ProcessSubNode("Value")
+          list = this.GetParent()
+          spare = list.GetParent().GetSubNode("Spare")
+          n = len(list.GetChildren())
+          if n == 25 { this.SetChildren(spare.GetChildren()) }
+          if n == 28 { spare.GetSubNode("Value").SetCfg("consumed bits", uint64(32)) }
+          this.AddInfo("list", list.Length("bit"))
+        Value: uint8
+`
+	observed := func(legacy bool) (lengths []any) {
+		run := consumedLengthParse(t, source, make([]byte, 41), legacy, nil)
+		require.NoError(t, run.err)
+		for _, item := range base.GetNodeByPath(run.root, "@Message.Items").Children {
+			lengths = append(lengths, item.Cfg.GetItem("additionInfo").(map[string]any)["list"])
+		}
+		return lengths
+	}
+	reference := observed(true)
+	// The adopted child grows from 8 to 32 bits while element 28 is parsed.
+	require.EqualValues(t, 28*8+24, reference[27])
+	require.Equal(t, reference, observed(false))
 }
 
 func indentRule(code string) string {
