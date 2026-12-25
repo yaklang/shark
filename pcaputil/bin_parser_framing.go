@@ -738,17 +738,20 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 			}
 			return
 		}
-		if events, ok := a.decodeQUICDatagram(e, wire); ok {
-			for _, event := range events {
-				a.emit(event)
+		// An explicit selection is exclusive; signatures apply only without one.
+		if explicit == "" {
+			if events, ok := a.decodeQUICDatagram(e, wire); ok {
+				for _, event := range events {
+					a.emit(event)
+				}
+				return
 			}
-			return
-		}
-		if events, ok := a.decodeRDPUDPDatagram(e, wire); ok {
-			for _, event := range events {
-				a.emit(event)
+			if events, ok := a.decodeRDPUDPDatagram(e, wire); ok {
+				for _, event := range events {
+					a.emit(event)
+				}
+				return
 			}
-			return
 		}
 		if a.decodeNativeDatagram(e, wire, uint16(udp.SrcPort), uint16(udp.DstPort)) {
 			var children []*ProtocolEvent
@@ -768,11 +771,11 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 			return
 		}
 		var spec *binSpec
-		if explicit != "esp-natt" && len(wire) >= 2 && kerberosTag(wire[0]) && ((udp.SrcPort == 88 || udp.DstPort == 88) || kerberosWireEvidence(wire, a.config.MaxMessageBytes)) {
+		if explicit == "" && len(wire) >= 2 && kerberosTag(wire[0]) && ((udp.SrcPort == 88 || udp.DstPort == 88) || kerberosWireEvidence(wire, a.config.MaxMessageBytes)) {
 			e.Protocol = "kerberos"
 			spec = a.specs["application-layer.kerberos_fields/KerberosMessageFields"]
 		}
-		if spec == nil && explicit != "esp-natt" && a.decodeSessionDatagram(e, wire) {
+		if spec == nil && a.decodeSessionDatagram(e, wire, explicit) {
 			var children []*ProtocolEvent
 			if e.Protocol == "radius" {
 				if e.ID == 0 {
