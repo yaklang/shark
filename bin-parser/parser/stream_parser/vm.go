@@ -127,6 +127,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 		}
 		response["Recovery"] = func() {
 			deferFun(true)
+			nodeChanging(yakNode.origin)
 			yakNode.origin.Children = yakNode.origin.Children[:len(yakNode.origin.Children)-1]
 		}
 		if err != nil {
@@ -213,6 +214,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 		return ConvertToYakNode(target, operator).Process()
 	}
 	yakNode.SetChildren = func(nodes []*YakNode) {
+		nodeChanging(yakNode.origin)
 		yakNode.origin.Children = nil
 		for _, node := range nodes {
 			yakNode.origin.Children = append(yakNode.origin.Children, node.origin)
@@ -289,6 +291,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 		}
 		response["Recovery"] = func() {
 			deferFun(true)
+			nodeChanging(yakNode.origin)
 			yakNode.origin.Children = yakNode.origin.Children[:len(yakNode.origin.Children)-1]
 		}
 		if err != nil {
@@ -339,6 +342,7 @@ func ConvertToYakNode(node *base.Node, operator func(node *base.Node) (func(bool
 	}
 	yakNode.Name = node.Name
 	yakNode.SetCfg = func(k string, v any) {
+		cfgChanging(node, k)
 		node.Cfg.SetItem(k, v)
 	}
 	yakNode.NewSubNode = func(datas ...any) *YakNode {
@@ -954,6 +958,7 @@ func (invocation *operatorInvocation) Lookup(name string) (any, bool) {
 			if targetNode == nil {
 				panic("node not found")
 			}
+			cfgChanging(targetNode, key)
 			targetNode.Cfg.SetItem(key, value)
 		}, true
 	case "getCfg":
@@ -962,7 +967,7 @@ func (invocation *operatorInvocation) Lookup(name string) (any, bool) {
 			if targetNode == nil {
 				panic("node not found")
 			}
-			return targetNode.Cfg.GetItem(key)
+			return exposeNode(targetNode, targetNode.Cfg.GetItem(key))
 		}, true
 	case "deleteCfg":
 		return func(key string) {
@@ -970,6 +975,7 @@ func (invocation *operatorInvocation) Lookup(name string) (any, bool) {
 			if targetNode == nil {
 				panic("node not found")
 			}
+			cfgChanging(targetNode, key)
 			targetNode.Cfg.DeleteItem(key)
 		}, true
 	case "setCtx":
@@ -978,7 +984,7 @@ func (invocation *operatorInvocation) Lookup(name string) (any, bool) {
 		}, true
 	case "getCtx":
 		return func(key string) any {
-			return invocation.node.Ctx.GetItem(key)
+			return exposeNode(invocation.node, invocation.node.Ctx.GetItem(key))
 		}, true
 	case "hasCtx":
 		return func(key string) bool {
@@ -1025,6 +1031,7 @@ func ExecOperator(node *base.Node, code string, operator func(node *base.Node) (
 }
 
 func execFreshOperator(node *base.Node, code string, operator func(node *base.Node) (func(bool), error), modes []string) error {
+	exposeExpression(node, code, false)
 	invocation := &operatorInvocation{node: node, operator: operator, modes: modes}
 	p, err := node.Expression(code)
 	if err != nil {
@@ -1165,6 +1172,7 @@ func ExecOut(node *base.Node) (res *base.NodeValue, err error) {
 		"newValue":       newValueAny,
 		"node":           node,
 	}
+	exposeExpression(node, code, true)
 	returnV, err := runExpression(node, code, engineLib)
 	if err != nil {
 		return nil, err

@@ -23,7 +23,13 @@ type parseExecution struct {
 
 func (p *parseExecution) mode() string                         { return ParserMode }
 func (p *parseExecution) parseStruct(*base.Node) (bool, error) { return false, nil }
-func (p *parseExecution) parseNode(n *base.Node) error         { return n.Parse(p.reader) }
+func (p *parseExecution) parseNode(n *base.Node) error {
+	// Another parser receives the raw node, just like exposed rule values.
+	if s := p.parser.state; s != nil && s.lists != nil && n.Cfg.GetString("parser") != "default" {
+		readLive(n)
+	}
+	return n.Parse(p.reader)
+}
 
 func (p *parseExecution) parseTerminal(node *base.Node) error {
 	d, data := p.parser, p.reader
