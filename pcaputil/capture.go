@@ -120,6 +120,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 			return true
 		})
 	}
+	var openErr error
 	if conf.Filename != "" {
 		pcapHandler, err := OpenFile(conf.Filename)
 		if err != nil {
@@ -147,6 +148,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 				if conf.requiresExclusiveHandle() {
 					return err
 				}
+				openErr = errors.Join(openErr, utils.Errorf("open device (%v) failed: %w", pcapIface, err))
 				continue
 			}
 			if cacheId == "" {
@@ -167,6 +169,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 				if conf.requiresExclusiveHandle() {
 					return err
 				}
+				openErr = errors.Join(openErr, utils.Errorf("open device (%v) failed: %w", pcapIface, err))
 				continue
 			}
 			if cacheId == "" {
@@ -199,6 +202,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 				if conf.requiresExclusiveHandle() {
 					return err
 				}
+				openErr = errors.Join(openErr, utils.Errorf("open device (%v) failed: %w", iface.Name, err))
 				continue
 			}
 			if cacheId == "" {
@@ -206,6 +210,9 @@ func Start(opt ...CaptureOption) (resultErr error) {
 			}
 			handlers.Set(cacheId, handler)
 		}
+	}
+	if openErr != nil && len(handlers.Keys()) == 0 {
+		return openErr
 	}
 	if conf.Context == nil {
 		conf.Context = context.Background()

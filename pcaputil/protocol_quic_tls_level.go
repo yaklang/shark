@@ -47,6 +47,9 @@ func quicTLSHelloVersion(encoded []byte, max int) error {
 		if len(versions) < 3 {
 			return protocolError(ErrMalformedMessage, "QUIC ClientHello requires supported_versions")
 		}
+		if int(versions[0]) != len(versions)-1 || versions[0]%2 != 0 {
+			return protocolError(ErrMalformedMessage, "QUIC ClientHello supported_versions length")
+		}
 		for p := 1; p < len(versions); p += 2 {
 			if binary.BigEndian.Uint16(versions[p:]) < 0x304 {
 				return protocolError(ErrMalformedMessage, "QUIC ClientHello offers TLS older than 1.3")
