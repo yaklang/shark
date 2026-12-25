@@ -313,6 +313,7 @@ func OpenIfaceLive(iface string, opts ...LiveConfig) (*pcap.Handle, error) {
 type PcapHandleWrapper struct {
 	packetNumber atomic.Uint64
 	device       string
+	ifIndex      int
 	handle       *pcap.Handle
 	mutex        *sync.RWMutex
 	isClose      bool
