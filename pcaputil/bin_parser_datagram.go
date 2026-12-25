@@ -8,21 +8,21 @@ import (
 // UDP already supplies message boundaries. Do not feed these bytes through TCP
 // framing or keep a process-wide, unbounded map of guessed UDP conversations.
 // Packet fields are decoded here; response association requires a caller session.
-func (a *binParser) decodeSessionDatagram(e *ProtocolEvent, wire []byte) bool {
+func (a *binParser) decodeSessionDatagram(e *ProtocolEvent, wire []byte, explicit string) bool {
 	var spec *binSpec
 	var session map[string]any
 	var err error
 	switch {
-	case a.decodeSTUNDatagram(e, wire):
+	case (explicit == "" || explicit == "stun" || explicit == "turn") && a.decodeSTUNDatagram(e, wire):
 		return true
-	case a.decodeTFTPDatagram(e, wire):
+	case explicit == "" && a.decodeTFTPDatagram(e, wire):
 		return true
-	case a.decodeCoAPDatagram(e, wire):
+	case explicit == "" && a.decodeCoAPDatagram(e, wire):
 		return true
-	case len(wire) >= 240 && (wire[0] == 1 || wire[0] == 2) && binary.BigEndian.Uint32(wire[236:240]) == dhcpCookie:
+	case (explicit == "" || explicit == "dhcp") && len(wire) >= 240 && (wire[0] == 1 || wire[0] == 2) && binary.BigEndian.Uint32(wire[236:240]) == dhcpCookie:
 		e.Protocol, spec = "dhcp", a.specs["application-layer.dhcp/DHCP"]
 		session, err = decodeDHCP4(wire, a.budget.MaxCollectionElements)
-	case a.decodeRADIUSDatagram(e, wire):
+	case explicit == "" && a.decodeRADIUSDatagram(e, wire):
 		return true
 	default:
 		return false
