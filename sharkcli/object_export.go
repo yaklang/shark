@@ -108,6 +108,9 @@ func observedObjects(e *pcaputil.ProtocolEvent) []*objectObservation {
 }
 
 func observedHTTP1Object(e *pcaputil.ProtocolEvent) *objectObservation {
+	if e == nil || (e.Protocol != "http" && e.Protocol != "doh" && e.Protocol != "ipp") {
+		return nil
+	}
 	body, declared, bodyRequest, bodyOK := e.HTTPMessageBody()
 	snapshot := e.DisplayFieldValues()
 	fields := snapshot.FieldMap()
@@ -115,7 +118,16 @@ func observedHTTP1Object(e *pcaputil.ProtocolEvent) *objectObservation {
 	if bodyOK {
 		request = bodyRequest
 	}
+	status := 0
+	if values := fields["http.response.code"]; len(values) > 0 {
+		if value, ok := objectUint64(values[0]); ok {
+			status = int(value)
+		}
+	}
 	if !request && !bodyOK {
+		if e.ResponseTo != 0 && (status == 0 || status == 101 || status >= 200) {
+			return &objectObservation{id: e.ID, responseTo: e.ResponseTo, protocol: e.Protocol}
+		}
 		return nil
 	}
 	if !bodyOK && (!request || e.Completeness != "message" && e.Completeness != "transaction") {
@@ -138,12 +150,6 @@ func observedHTTP1Object(e *pcaputil.ProtocolEvent) *objectObservation {
 			return value
 		}
 		return ""
-	}
-	status := 0
-	if values := fields["http.response.code"]; len(values) > 0 {
-		if value, ok := objectUint64(values[0]); ok {
-			status = int(value)
-		}
 	}
 	observation := &objectObservation{id: e.ID, responseTo: e.ResponseTo, protocol: e.Protocol, objectType: "http_body", source: e.Source, destination: e.Destination, request: request, body: body, declared: declared, method: text("http.request.method"), status: status,
 		uri: text("http.request.uri"), authorization: literal("http.request.authorization"), cookie: literal("http.cookie"), refs: snapshot.Source.PacketRefs, bytes: snapshot.Source}
@@ -413,8 +419,11 @@ const maxTrackedFTPTransfers = 4096
 type objectExporter struct {
 	directory       string
 	requests        map[uint64]*objectObservation
+	requestCosts    map[uint64]int
+	requestOrder    []uint64
 	requestBytes    int
 	httpStream      map[httpStreamKey]*httpStreamState
+	httpStreamOrder []httpStreamKey
 	httpStreamBytes int
 	ftpSelected     map[ftpTransferKey]bool
 	ftpOrder        []ftpTransferKey
@@ -443,7 +452,62 @@ func newObjectExporter(directory string) (*objectExporter, error) {
 	if err = os.MkdirAll(directory, 0700); err != nil {
 		return nil, fmt.Errorf("create object directory: %w", err)
 	}
-	return &objectExporter{directory: directory, requests: make(map[uint64]*objectObservation), httpStream: make(map[httpStreamKey]*httpStreamState)}, nil
+	return &objectExporter{
+		directory:    directory,
+		requests:     make(map[uint64]*objectObservation),
+		requestCosts: make(map[uint64]int),
+		httpStream:   make(map[httpStreamKey]*httpStreamState),
+	}, nil
+}
+
+func (x *objectExporter) evictOldestRequest() bool {
+	for len(x.requestOrder) > 0 {
+		id := x.requestOrder[0]
+		x.requestOrder = x.requestOrder[1:]
+		if _, exists := x.requests[id]; !exists {
+			continue
+		}
+		x.requestBytes -= x.requestCosts[id]
+		delete(x.requests, id)
+		delete(x.requestCosts, id)
+		return true
+	}
+	return false
+}
+
+func (x *objectExporter) compactRequestOrder() {
+	live := make([]uint64, 0, len(x.requests))
+	for _, id := range x.requestOrder {
+		if _, exists := x.requests[id]; exists {
+			live = append(live, id)
+		}
+	}
+	x.requestOrder = live
+}
+
+func (x *objectExporter) evictOldestHTTPStream() bool {
+	for len(x.httpStreamOrder) > 0 {
+		key := x.httpStreamOrder[0]
+		x.httpStreamOrder = x.httpStreamOrder[1:]
+		oldStream, exists := x.httpStream[key]
+		if !exists {
+			continue
+		}
+		x.releaseHTTPStreamBodies(oldStream)
+		delete(x.httpStream, key)
+		return true
+	}
+	return false
+}
+
+func (x *objectExporter) compactHTTPStreamOrder() {
+	live := make([]httpStreamKey, 0, len(x.httpStream))
+	for _, key := range x.httpStreamOrder {
+		if _, exists := x.httpStream[key]; exists {
+			live = append(live, key)
+		}
+	}
+	x.httpStreamOrder = live
 }
 
 func (x *objectExporter) observe(observations []*objectObservation) error {
@@ -458,8 +522,13 @@ func (x *objectExporter) observe(observations []*objectObservation) error {
 			continue
 		}
 		cost := len(observation.uri) + len(fmt.Sprint(observation.authorization)) + len(fmt.Sprint(observation.cookie)) + 256
-		if len(x.requests) >= 4096 || x.requestBytes+cost > 4<<20 {
+		if cost > 4<<20 {
 			return fmt.Errorf("object export request context budget exceeded (4096 pending requests / 4 MiB)")
+		}
+		for len(x.requests) >= 4096 || x.requestBytes+cost > 4<<20 {
+			if !x.evictOldestRequest() {
+				break
+			}
 		}
 		copy := *observation
 		copy.body = nil
@@ -467,7 +536,12 @@ func (x *objectExporter) observe(observations []*objectObservation) error {
 		copy.refs = nil
 		copy.bytes = pcaputil.ByteSource{}
 		x.requests[observation.id] = &copy
+		x.requestCosts[observation.id] = cost
+		x.requestOrder = append(x.requestOrder, observation.id)
 		x.requestBytes += cost
+		if len(x.requestOrder) > 8192 {
+			x.compactRequestOrder()
+		}
 	}
 	return nil
 }
@@ -476,9 +550,10 @@ func (x *objectExporter) forget(observation *objectObservation) {
 	if observation.httpStream != nil || observation.ftpTransfer != nil {
 		return
 	}
-	if request := x.requests[observation.responseTo]; request != nil {
-		x.requestBytes -= len(request.uri) + len(fmt.Sprint(request.authorization)) + len(fmt.Sprint(request.cookie)) + 256
+	if _, exists := x.requests[observation.responseTo]; exists {
+		x.requestBytes -= x.requestCosts[observation.responseTo]
 		delete(x.requests, observation.responseTo)
+		delete(x.requestCosts, observation.responseTo)
 	}
 }
 
@@ -701,11 +776,17 @@ func (x *objectExporter) processHTTPStream(o *objectObservation, matched bool) (
 	}
 	stream := x.httpStream[key]
 	if stream == nil {
-		if len(x.httpStream) >= 4096 {
-			return nil, fmt.Errorf("HTTP object export stream budget exceeded (4096 pending streams)")
+		for len(x.httpStream) >= 4096 {
+			if !x.evictOldestHTTPStream() {
+				break
+			}
 		}
 		stream = &httpStreamState{}
 		x.httpStream[key] = stream
+		x.httpStreamOrder = append(x.httpStreamOrder, key)
+		if len(x.httpStreamOrder) > 8192 {
+			x.compactHTTPStreamOrder()
+		}
 	}
 	direction := stream.directions[fragment.direction]
 	if direction == nil {
