@@ -2,9 +2,12 @@ package stream_parser
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
+	"github.com/yaklang/shark/internal/utils"
+	"github.com/yaklang/shark/ruleexpr"
 )
 
 const ctxParseState = "__bin_parser_parse_state"
@@ -148,8 +151,12 @@ func nodeChanging(node *base.Node) {
 }
 
 func cfgChanging(node *base.Node, key string) {
-	if key == CfgNodeResult || key == CfgConsumedBits {
+	switch key {
+	case CfgNodeResult, CfgConsumedBits:
 		nodeChanging(node)
+	case CfgParent, CfgIsList:
+		// nodeChanging finds the affected lists through these.
+		readLive(node)
 	}
 }
 
@@ -169,9 +176,29 @@ func exposeExpression(node *base.Node, code string, out bool) {
 	if s == nil {
 		return
 	}
-	if strings.Contains(code, ".Origin") || strings.Contains(code, "ext.") || out && strings.Contains(code, "node") {
+	_, ext := node.Extensions()
+	exposed := out && strings.Contains(code, "node")
+	if strings.Contains(code, "Origin") || ext && strings.Contains(code, "ext") {
+		uses := identifierUsesOf(code)
+		exposed = exposed || uses.origin || ext && uses.ext
+	}
+	if exposed {
 		s.live = true
 	}
+}
+
+// identifierUses tells identifiers from quoted field names and longer words,
+// however the expression is spaced.
+type identifierUses struct{ origin, ext bool }
+
+var identifierUsesCache = utils.NewLRUCache[identifierUses](2048)
+
+func identifierUsesOf(code string) identifierUses {
+	uses, _ := identifierUsesCache.GetOrLoad(code, func() (identifierUses, error) {
+		tokens := ruleexpr.Tokens(code)
+		return identifierUses{slices.Contains(tokens, "Origin"), slices.Contains(tokens, "ext")}, nil
+	})
+	return uses
 }
 
 // readLive ends progress tracking for the rest of the parse.

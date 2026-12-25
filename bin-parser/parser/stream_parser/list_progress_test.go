@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/yaklang/shark/bin-parser/parser/base"
+	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
+	"github.com/yaklang/shark/ruleexpr"
 )
 
 // Every element records the lengths it observes, so a stale running total
@@ -48,6 +50,20 @@ func TestListProgressMatchesReferenceTraversal(t *testing.T) {
         if n == 25 { this.GetCfg("parent").Children[0].Children[1].Cfg.DeleteItem("node result") }`},
 		{"write through a result origin", "", `
         if n == 25 { first.Result().Origin.Children[1].Cfg.DeleteItem("node result") }`},
+		{"write through a spaced result origin", "", `
+        if n == 25 { first.Result(). Origin.Children[1].Cfg.DeleteItem("node result") }`},
+		{"write through a result origin on the next line", "", `
+        if n == 25 {
+          first.Result().
+            Origin.Children[1].Cfg.DeleteItem("node result")
+        }`},
+		{"list flag cleared during a change", "", `
+        if n == 25 {
+          list = this.GetParent()
+          list.SetCfg("list", false)
+          first.GetSubNode("Body").SetCfg("consumed bits", uint64(64))
+          list.SetCfg("list", true)
+        }`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := fmt.Sprintf(`
@@ -112,6 +128,103 @@ Package:
 	// The adopted child grows from 8 to 32 bits while element 28 is parsed.
 	require.EqualValues(t, 28*8+24, reference[27])
 	require.Equal(t, reference, observed(false))
+}
+
+// Without its parent, an element cannot be traced to the list holding it.
+func TestListProgressWithDetachedElements(t *testing.T) {
+	for _, tc := range []struct{ name, detach string }{
+		{"SetCfg", `if n == 20 { first.SetCfg("parent", nil) }`},
+		{"setCfg", `if n == 1 { setCfg("Value.parent", nil) }`},
+		{"deleteCfg", `if n == 1 { deleteCfg("Value.parent") }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fmt.Sprintf(`
+Package:
+  Message:
+    Items:
+      list: true
+      Item:
+        operator: |
+          this.ProcessSubNode("Value")
+          list = this.GetParent()
+          n = len(list.GetChildren())
+          first = list.GetChildren()[0]
+          %s
+          if n == 25 { first.GetSubNode("Value").SetCfg("consumed bits", uint64(32)) }
+          this.AddInfo("list", list.Length("bit"))
+        Value: uint8
+`, tc.detach)
+			observed := func(legacy bool) (lengths []any) {
+				run := consumedLengthParse(t, source, make([]byte, 40), legacy, nil)
+				for _, item := range base.GetNodeByPath(run.root, "@Message.Items").Children {
+					if info, ok := item.Cfg.GetItem("additionInfo").(map[string]any); ok {
+						lengths = append(lengths, info["list"])
+					}
+				}
+				return append(lengths, consumedLengthDiagnostic(run.err))
+			}
+			reference := observed(true)
+			// The first element grows from 8 to 32 bits while element 25 is parsed.
+			require.EqualValues(t, 25*8+24, reference[24])
+			require.Equal(t, reference, observed(false))
+		})
+	}
+}
+
+// A caller's Go function receives raw nodes, however the rule spells the call.
+func TestListProgressWithCallerFunctions(t *testing.T) {
+	grow := func(args []any) (any, error) {
+		item := args[0].(*base.NodeValue).Origin.Cfg.GetItem(stream_parser.CfgParent).(*base.Node)
+		list := item.Cfg.GetItem(stream_parser.CfgParent).(*base.Node)
+		if len(list.Children) == 25 {
+			list.Children[0].Children[0].Cfg.SetItem(stream_parser.CfgConsumedBits, uint64(32))
+		}
+		return uint64(0), nil
+	}
+	for _, tc := range []struct{ name, call, out string }{
+		{"member", `ext.grow(value.Result())`, `data`},
+		{"spaced member", `ext . grow(value.Result())`, `data`},
+		{"index", `ext["grow"](value.Result())`, `data`},
+		{"variable", `e = ext; e["grow"](value.Result())`, `data`},
+		{"out expression", `value.Result()`, `ext["grow"](data)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := func(legacy bool) (lengths []any) {
+				rule, err := base.CompileRule([]byte(fmt.Sprintf(`
+Package:
+  Message:
+    operator: |
+      setCtx("parseConsumedLengthLegacy", %t)
+      this.ProcessSubNode("Items")
+    Items:
+      list: true
+      Item:
+        operator: |
+          this.ProcessSubNode("Value")
+          list = this.GetParent()
+          value = this.GetSubNode("Value")
+          if len(list.GetChildren()) == 25 { %s }
+          this.AddInfo("list", list.Length("bit"))
+        Value:
+          type: uint8
+          out: |
+            %s
+`, legacy, tc.call, tc.out)))
+				require.NoError(t, err)
+				root, err := rule.Parse(make([]byte, 40), map[string]ruleexpr.Function{"grow": grow})
+				require.NoError(t, err)
+				for _, item := range base.GetNodeByPath(root, "@Message.Items").Children {
+					lengths = append(lengths, item.Cfg.GetItem("additionInfo").(map[string]any)["list"])
+				}
+				return lengths
+			}
+			reference := observed(true)
+			// The first element grows from 8 to 32 bits while element 25 is parsed.
+			require.EqualValues(t, 24*8, reference[23])
+			require.EqualValues(t, 25*8+24, reference[24])
+			require.Equal(t, reference, observed(false))
+		})
+	}
 }
 
 func indentRule(code string) string {
