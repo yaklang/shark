@@ -309,7 +309,7 @@ func (b *BitReader) readReplay(sequence *bitSequence, length uint64) uint64 {
 
 // readChunkBytes bounds what a requested length alone can allocate. Longer
 // reads grow with the bytes the source actually delivers.
-const readChunkBytes = 1 << 20
+const readChunkBytes = 64 << 10
 
 func newBitSequence(length uint64) *bitSequence {
 	return &bitSequence{data: make([]byte, 0, min(length/8+(length%8+7)/8, readChunkBytes))}
