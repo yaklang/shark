@@ -85,7 +85,7 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		defLiveOpts = opts
 	}
 
-	loop := false
+	loop, ifIndex := false, 0
 	if conf.captureBuffer > 0 {
 		defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) { o.BufferSize = conf.captureBuffer })
 	}
@@ -97,6 +97,7 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		if err != nil {
 			return "", nil, err
 		}
+		ifIndex = netIface.Index
 		if netIface.Flags&net.FlagLoopback != 0 {
 			loop = true
 		}
@@ -250,12 +251,19 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		registerDaemonCache(cacheId, daemon)
 		return cacheId, daemon.handler, err
 	}
+	// A read that blocks in libpcap cannot be closed once the device is gone.
+	// Wait in slices of the same length BlockForever uses for buffering.
+	defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
+		if o.Timeout <= 0 {
+			o.Timeout = -pcap.BlockForever
+		}
+	})
 	pcapHandler, err := OpenIfaceLive(dev, defLiveOpts...)
 	if err != nil {
 		return "", nil, err
 	}
 	handler := WrapPcapHandle(pcapHandler, loop)
-	handler.device = dev
+	handler.device, handler.ifIndex = dev, ifIndex
 	err = handler.SetBPFFilter(bpf)
 	if err != nil {
 		handler.close()
