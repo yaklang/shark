@@ -1,6 +1,7 @@
 package stream_parser
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
@@ -10,6 +11,11 @@ const ctxParseState = "__bin_parser_parse_state"
 
 // Short lists are cheaper to add up than to track.
 const listProgressMinimum = 16
+
+// maxNodeDepth bounds nodes being parsed inside one another. A rule can refer to
+// itself, so the input chooses the depth. The deepest message in the test corpus
+// needs 25; a nested BER element takes two.
+const maxNodeDepth = 64
 
 // parseState belongs to one node tree and is only meaningful while that tree is
 // being parsed. Imported rules have their own context but share this value.
@@ -29,11 +35,15 @@ type listProgress struct {
 	stale bool
 }
 
-func (s *parseState) enter(node *base.Node) {
+func (s *parseState) enter(node *base.Node) error {
+	if len(s.active) >= maxNodeDepth {
+		return fmt.Errorf("rule nesting exceeds %d nodes", maxNodeDepth)
+	}
 	s.active = append(s.active, node)
 	if p := s.lists[node]; p != nil && !p.stale {
 		delete(s.lists, node)
 	}
+	return nil
 }
 
 func (s *parseState) leave() {
