@@ -161,7 +161,7 @@ func (t *TrafficConnection) Write(b []byte, seq int64, ts time.Time) (int, error
 		t.Flow.openStreams()
 		// Timestamp bookkeeping only: retaining payload here kept every packet alive
 		// even after its bytes had already been copied to the stream and frame.
-		t.timestamps.add(len(b), ts)
+		t.timestamps.add(len(b), ts, t.stream.Count())
 		if _, err := t.stream.Write(b); err != nil {
 			return 0, err
 		}

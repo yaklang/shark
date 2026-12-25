@@ -20,6 +20,9 @@ func TestProtocolSessionLDAPKerberosKeyAttributeRedaction(t *testing.T) {
 		"krbMasterKey",
 		"supplementalCredentials",
 		"msDS-ManagedPassword",
+		"dBCSPwd",
+		"dBCSPwd;binary",
+		"ms-Mcs-AdmPwd",
 	}
 	for i, attributeName := range attributes {
 		t.Run(attributeName, func(t *testing.T) {
@@ -49,6 +52,15 @@ func TestProtocolSessionLDAPKerberosKeyAttributeRedaction(t *testing.T) {
 			require.NotContains(t, projection, base64.StdEncoding.EncodeToString([]byte(secret)), "base64 key material must not be exported")
 			require.Contains(t, projection, `"Redacted":true`)
 		})
+	}
+}
+
+func TestLDAPSensitiveAttributeNamesAreExact(t *testing.T) {
+	for _, name := range []string{"dBCSPwd", "DBCSPWD", "ms-Mcs-AdmPwd", "ms-mcs-admpwd;binary"} {
+		require.True(t, ldapSensitiveFieldName(name), name)
+	}
+	for _, name := range []string{"ms-Mcs-AdmPwdExpirationTime", "pwdLastSet", "badPwdCount"} {
+		require.False(t, ldapSensitiveFieldName(name), name)
 	}
 }
 
