@@ -122,9 +122,9 @@ func TestPostgresDataRowsDisabled(t *testing.T) {
 			pgRowStep{0, query, 0}, pgRowStep{1, pgSessionMsg('G', []byte{0, 0, 1, 0, 0}), 0},
 			pgRowStep{0, pgRowMessages(pgSessionMsg('d', []byte("3\n")), pgSessionMsg('c', nil)), 0}, pgRowStep{1, pgRowMessages(done("COPY 1"), ready("I")), 0}, next[0], next[1])},
 		{name: "row without a query", rows: 2, steps: pgRowSteps(pgRowStep{1, row, 0}, next[0], next[1])},
-		{name: "row outlives the context", rows: 3, steps: pgRowSteps(
-			pgRowStep{0, query, 0}, pgRowStep{1, pgRowMessages(columns, row), time.Second}, pgRowStep{1, row, 31 * time.Second},
-			pgRowStep{1, pgRowMessages(row, done("SELECT 3"), ready("I")), 0})},
+		{name: "row outlives the context", rows: 4, steps: pgRowSteps(
+			pgRowStep{0, query, 0}, pgRowStep{1, pgRowMessages(columns, row), time.Second}, pgRowStep{1, row, 32 * time.Second},
+			pgRowStep{1, pgRowMessages(row, done("SELECT 3"), ready("I")), 32 * time.Second}, pgRowStep{0, query, 33 * time.Second}, pgRowStep{1, pgRowMessages(columns, row, done("SELECT 1"), ready("I")), 33 * time.Second})},
 		{name: "column count mismatch", rows: 1, failed: true, steps: pgRowSteps(pgRowStep{0, query, 0}, pgRowStep{1, pgRowMessages(columns, row, pgRow("1"), row, done("SELECT 3"), ready("I")), 0})},
 		{name: "format count mismatch", failed: true, steps: pgRowSteps(
 			pgRowStep{0, pgRowMessages(parse(""), pgRowBind("", "", 0, 0, 1), describe("P"), pgRowExecute("", 0), sync), 0},

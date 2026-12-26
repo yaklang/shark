@@ -58,6 +58,7 @@ type postgresState struct {
 	cycle          uint64
 	clock          time.Time
 	recovery, lost bool
+	unready        int // while lost: Query and Sync messages without their ReadyForQuery
 	copyMode       string
 	copyBytes      [2]uint64
 	copyDone       [2]bool
@@ -79,17 +80,35 @@ func (s *postgresState) pop() {
 	}
 }
 
-// advance moves the session clock. A reply outstanding for 30 seconds loses
-// the session context for good.
+// advance moves the session clock. Thirty seconds without a message while a
+// reply is outstanding lose the session context. A result that takes longer to
+// arrive does not. What was prepared stays unknown until it is observed again.
 func (s *postgresState) advance(ts time.Time) {
-	if ts.After(s.clock) {
+	silence := ts.Sub(s.clock)
+	if silence > 0 {
 		s.clock = ts
 	}
-	if len(s.queue) > 0 && s.clock.Sub(s.queue[0].ts) > 30*time.Second {
-		s.queue = nil
-		s.lost = true
-		s.copyMode = ""
-		s.columns = postgresColumns{}
+	if len(s.queue) == 0 || silence <= 30*time.Second {
+		return
+	}
+	unready := 0
+	for _, q := range s.queue {
+		if q.kind == "Query" || q.kind == "Sync" {
+			unready++
+		}
+	}
+	*s = postgresState{clock: s.clock, lost: true, unready: unready}
+}
+
+// resync follows a lost session. Every Query and Sync gets one ReadyForQuery,
+// so once all have theirs, the next request starts with a known context.
+func (s *postgresState) resync(frontend bool, name string) {
+	switch {
+	case frontend && (name == "Query" || name == "Sync"):
+		s.unready++
+	case !frontend && name == "ReadyForQuery":
+		s.unready--
+		s.lost = s.unready > 0
 	}
 }
 
@@ -141,6 +160,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 	name, _ := info["Message Name"].(string)
 	text := func(k string) string { v, _ := meta[k].(string); return v }
 	if s.lost {
+		s.resync(frontend, name)
 		info["Context Level"] = "expired-context"
 		info["Session State Validated"] = false
 		return info, nil
