@@ -7,11 +7,44 @@ import (
 	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 )
 
+// postgresColumns is a row description. It is never modified after creation,
+// so its size is measured once.
+type postgresColumns struct {
+	list []map[string]any
+	size int64
+}
 type postgresObject struct {
 	statement string
-	columns   []map[string]any
+	columns   postgresColumns
 	formats   []uint64
 }
+
+// postgresObjects holds named statements or portals with their total size.
+// storage runs several times per message and a connection can keep hundreds of
+// prepared statements, so the total is kept up to date instead of recounted.
+type postgresObjects struct {
+	byName map[string]postgresObject
+	size   int64
+}
+
+func (o postgresObject) storage(name string) int64 {
+	return int64(96+len(name)+len(o.statement)+8*len(o.formats)) + o.columns.size
+}
+func (p *postgresObjects) set(name string, o postgresObject) {
+	p.remove(name)
+	if p.byName == nil {
+		p.byName = map[string]postgresObject{}
+	}
+	p.byName[name] = o
+	p.size += o.storage(name)
+}
+func (p *postgresObjects) remove(name string) {
+	if o, ok := p.byName[name]; ok {
+		p.size -= o.storage(name)
+		delete(p.byName, name)
+	}
+}
+
 type postgresOperation struct {
 	id, cycle                     uint64
 	kind, name, statement, target string
@@ -19,8 +52,8 @@ type postgresOperation struct {
 	formats                       []uint64
 }
 type postgresState struct {
-	statements     map[string]postgresObject
-	portals        map[string]postgresObject
+	statements     postgresObjects
+	portals        postgresObjects
 	queue          []postgresOperation
 	cycle          uint64
 	clock          time.Time
@@ -28,7 +61,7 @@ type postgresState struct {
 	copyMode       string
 	copyBytes      [2]uint64
 	copyDone       [2]bool
-	columns        []map[string]any
+	columns        postgresColumns
 }
 
 func (s *postgresState) storage() int64 {
@@ -36,16 +69,7 @@ func (s *postgresState) storage() int64 {
 	for _, q := range s.queue {
 		n += int64(len(q.name) + len(q.statement) + 8*len(q.formats))
 	}
-	for k, v := range s.statements {
-		n += int64(96 + len(k))
-		n += int64(sessionSnapshotBytes(v.columns))
-	}
-	for k, v := range s.portals {
-		n += int64(96 + len(k) + len(v.statement) + 8*len(v.formats))
-		n += int64(sessionSnapshotBytes(v.columns))
-	}
-	n += int64(sessionSnapshotBytes(s.columns))
-	return n
+	return n + s.statements.size + s.portals.size + s.columns.size
 }
 func (s *postgresState) pop() {
 	s.queue[0] = postgresOperation{}
@@ -75,15 +99,11 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 		s.queue = nil
 		s.lost = true
 		s.copyMode = ""
-		s.columns = nil
+		s.columns = postgresColumns{}
 	}
 	frontend := dir == p.frontend
 	name, _ := info["Message Name"].(string)
 	text := func(k string) string { v, _ := meta[k].(string); return v }
-	if s.statements == nil {
-		s.statements = map[string]postgresObject{}
-		s.portals = map[string]postgresObject{}
-	}
 	if s.lost {
 		info["Context Level"] = "expired-context"
 		info["Session State Validated"] = false
@@ -113,7 +133,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 			if name == "Bind" {
 				q.formats, _ = meta["Result Formats"].([]uint64)
 				q.formats = append([]uint64(nil), q.formats...)
-				_, known := s.statements[q.statement]
+				_, known := s.statements.byName[q.statement]
 				for _, pending := range s.queue {
 					if pending.kind == "Parse" && pending.name == q.statement {
 						known = true
@@ -122,7 +142,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 				info["Statement Observed"] = known
 			}
 			if name == "Execute" {
-				if portal, ok := s.portals[q.name]; ok {
+				if portal, ok := s.portals.byName[q.name]; ok {
 					q.statement = portal.statement
 					info["Statement"] = portal.statement
 					info["Portal Observed"] = true
@@ -151,7 +171,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 			}
 			q := s.queue[0]
 			if q.kind == "Execute" || q.kind == "Describe" && q.target == "P" {
-				if o, ok := s.portals[q.name]; ok {
+				if o, ok := s.portals.byName[q.name]; ok {
 					q.statement = o.statement
 				}
 			}
@@ -168,50 +188,51 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 				valid = q.kind == "Parse"
 				complete = true
 				if valid {
-					s.statements[q.name] = postgresObject{statement: q.name}
+					s.statements.set(q.name, postgresObject{})
 				}
 			case "BindComplete":
 				valid = q.kind == "Bind"
 				complete = true
 				if valid {
-					s.portals[q.name] = postgresObject{statement: q.statement, formats: q.formats}
+					s.portals.set(q.name, postgresObject{statement: q.statement, formats: q.formats})
 				}
 			case "CloseComplete":
 				valid = q.kind == "Close"
 				complete = true
 				if valid {
 					if q.target == "S" {
-						delete(s.statements, q.name)
+						s.statements.remove(q.name)
 					} else {
-						delete(s.portals, q.name)
+						s.portals.remove(q.name)
 					}
 				}
 			case "ParameterDescription":
 				valid = q.kind == "Describe"
 			case "RowDescription", "NoData":
 				valid = q.kind == "Describe" || q.kind == "Query" || q.kind == "Execute"
-				cols, _ := meta["Columns"].([]map[string]any)
+				list, _ := meta["Columns"].([]map[string]any)
+				cols := postgresColumns{list, int64(sessionSnapshotBytes(list))}
 				s.columns = cols
 				if q.kind == "Describe" {
 					complete = true
 					if q.target == "P" {
-						o := s.portals[q.name]
+						o := s.portals.byName[q.name]
 						o.columns = cols
-						s.portals[q.name] = o
+						s.portals.set(q.name, o)
 					} else {
-						o := s.statements[q.name]
+						o := s.statements.byName[q.name]
 						o.columns = cols
-						s.statements[q.name] = o
+						s.statements.set(q.name, o)
 					}
 				}
 			case "DataRow":
 				valid = q.kind == "Execute" || q.kind == "Query"
-				cols := s.columns
+				cols := s.columns.list
 				if q.kind == "Execute" {
-					if o, ok := s.portals[q.name]; ok {
-						cols = o.columns
+					if o, ok := s.portals.byName[q.name]; ok {
+						cols = o.columns.list
 						if len(cols) == 0 {
-							cols = s.statements[o.statement].columns
+							cols = s.statements.byName[o.statement].columns.list
 						}
 					}
 				}
@@ -226,7 +247,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 						copyCols[i] = cloneSession(c)
 					}
 					if q.kind == "Execute" {
-						if o, ok := s.portals[q.name]; ok {
+						if o, ok := s.portals.byName[q.name]; ok {
 							if len(o.formats) > 1 && len(o.formats) != len(cols) {
 								return nil, fmt.Errorf("postgresql: result format count mismatch")
 							}
@@ -252,15 +273,15 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 				valid = q.kind == "Execute" || q.kind == "Query"
 				complete = q.kind == "Execute"
 				s.copyMode = ""
-				s.columns = nil
+				s.columns = postgresColumns{}
 			case "ReadyForQuery":
 				valid = q.kind == "Sync" || q.kind == "Query"
 				complete = true
 				s.recovery = false
 				s.copyMode = ""
-				s.columns = nil
+				s.columns = postgresColumns{}
 				if info["Transaction Status"] == "I" {
-					s.portals = map[string]postgresObject{}
+					s.portals = postgresObjects{}
 				}
 			case "CopyInResponse", "CopyOutResponse", "CopyBothResponse":
 				valid = q.kind == "Execute" || q.kind == "Query"
@@ -276,7 +297,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 				valid = true
 				info["Operation Failed"] = true
 				s.copyMode = ""
-				s.columns = nil
+				s.columns = postgresColumns{}
 				if q.kind != "Query" {
 					s.recovery = true
 					for len(s.queue) > 0 && s.queue[0].kind != "Sync" {
@@ -315,7 +336,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 		info["Copy Bytes"] = s.copyBytes
 		info["Copy Done"] = s.copyDone
 	}
-	if len(s.statements)+len(s.portals) > limit {
+	if len(s.statements.byName)+len(s.portals.byName) > limit {
 		return nil, protocolError(ErrResourceExceeded, "PostgreSQL statement/portal limit")
 	}
 	info["Outstanding"] = len(s.queue)
