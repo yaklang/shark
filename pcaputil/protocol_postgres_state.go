@@ -78,6 +78,50 @@ func (s *postgresState) pop() {
 		s.queue = nil
 	}
 }
+
+// advance moves the session clock. A reply outstanding for 30 seconds loses
+// the session context for good.
+func (s *postgresState) advance(ts time.Time) {
+	if ts.After(s.clock) {
+		s.clock = ts
+	}
+	if len(s.queue) > 0 && s.clock.Sub(s.queue[0].ts) > 30*time.Second {
+		s.queue = nil
+		s.lost = true
+		s.copyMode = ""
+		s.columns = postgresColumns{}
+	}
+}
+
+// rowLayout returns the columns observed for the result rows of q and, if q
+// executes a known portal, that portal.
+func (s *postgresState) rowLayout(q postgresOperation) (cols []map[string]any, portal postgresObject, bound bool) {
+	cols = s.columns.list
+	if q.kind != "Execute" {
+		return cols, portal, false
+	}
+	if portal, bound = s.portals.byName[q.name]; bound {
+		cols = portal.columns.list
+		if len(cols) == 0 {
+			cols = s.statements.byName[portal.statement].columns.list
+		}
+	}
+	return cols, portal, bound
+}
+
+// checkPostgresRow compares the value count of a row with its observed layout.
+func checkPostgresRow(values int, cols []map[string]any, portal postgresObject) error {
+	if len(cols) == 0 {
+		return nil
+	}
+	if len(cols) != values {
+		return fmt.Errorf("postgresql: row/column count mismatch")
+	}
+	if len(portal.formats) > 1 && len(portal.formats) != len(cols) {
+		return fmt.Errorf("postgresql: result format count mismatch")
+	}
+	return nil
+}
 func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]any) (map[string]any, error) {
 	p := f.pg
 	s := &p.state
@@ -92,15 +136,7 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 	if e.ID == 0 {
 		e.ID = f.a.ids.Add(1)
 	}
-	if e.Timestamp.After(s.clock) {
-		s.clock = e.Timestamp
-	}
-	if len(s.queue) > 0 && s.clock.Sub(s.queue[0].ts) > 30*time.Second {
-		s.queue = nil
-		s.lost = true
-		s.copyMode = ""
-		s.columns = postgresColumns{}
-	}
+	s.advance(e.Timestamp)
 	frontend := dir == p.frontend
 	name, _ := info["Message Name"].(string)
 	text := func(k string) string { v, _ := meta[k].(string); return v }
@@ -227,39 +263,26 @@ func (f *binFlow) consumePostgres(dir int, e *ProtocolEvent, result map[string]a
 				}
 			case "DataRow":
 				valid = q.kind == "Execute" || q.kind == "Query"
-				cols := s.columns.list
-				if q.kind == "Execute" {
-					if o, ok := s.portals.byName[q.name]; ok {
-						cols = o.columns.list
-						if len(cols) == 0 {
-							cols = s.statements.byName[o.statement].columns.list
-						}
-					}
-				}
+				cols, portal, bound := s.rowLayout(q)
 				values, _ := meta["Values"].([]map[string]any)
+				if err := checkPostgresRow(len(values), cols, portal); err != nil {
+					return nil, err
+				}
 
 				if len(cols) > 0 {
-					if len(cols) != len(values) {
-						return nil, fmt.Errorf("postgresql: row/column count mismatch")
-					}
 					copyCols := make([]map[string]any, len(cols))
 					for i, c := range cols {
 						copyCols[i] = cloneSession(c)
 					}
-					if q.kind == "Execute" {
-						if o, ok := s.portals.byName[q.name]; ok {
-							if len(o.formats) > 1 && len(o.formats) != len(cols) {
-								return nil, fmt.Errorf("postgresql: result format count mismatch")
+					if bound {
+						for i := range copyCols {
+							var format uint64
+							if len(portal.formats) == 1 {
+								format = portal.formats[0]
+							} else if len(portal.formats) > 1 {
+								format = portal.formats[i]
 							}
-							for i := range copyCols {
-								var format uint64
-								if len(o.formats) == 1 {
-									format = o.formats[0]
-								} else if len(o.formats) > 1 {
-									format = o.formats[i]
-								}
-								copyCols[i]["Format Code"] = format
-							}
+							copyCols[i]["Format Code"] = format
 						}
 					}
 					stream_parser.AnnotatePostgreSQLRow(info, copyCols)

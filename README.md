@@ -111,6 +111,10 @@ blocked read, also unblock the underlying reader. Check `Status` and diagnostic
 events before consuming fields. To delay field decoding, pass
 `pcaputil.WithProtocolDeferred(true)` and call `event.GetFields()` on demand.
 
+PostgreSQL result rows can dominate a capture. Pass
+`pcaputil.WithPostgreSQLDataRows(false)` if you do not need them: DataRow
+messages are still framed and checked, but produce no event.
+
 For read-only access, use `event.VisitFields(func(fields map[string]any) error { ... })`.
 It borrows an existing field tree without copying it. Deferred decoding may
 still allocate. Treat the entire tree as read-only. The map and all nested

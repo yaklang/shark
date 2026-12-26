@@ -617,6 +617,32 @@ func decodePostgreSQLFields(wire []byte, profile string) ([]tlsCertificateField,
 	}
 	return r.fields, info, nil
 }
+
+// PostgreSQLDataRowColumns returns the column count of one complete DataRow
+// message without decoding it. ok is false for every message the backend
+// field decoder would refuse.
+func PostgreSQLDataRowColumns(wire []byte) (columns int, ok bool) {
+	if len(wire) < 7 || len(wire) > postgresqlFieldsMaxBytes || wire[0] != 'D' || uint64(binary.BigEndian.Uint32(wire[1:])) != uint64(len(wire)-1) {
+		return 0, false
+	}
+	columns = int(binary.BigEndian.Uint16(wire[5:]))
+	if columns > postgresqlFieldsMaxItems {
+		return 0, false
+	}
+	rest := wire[7:]
+	for range columns {
+		if len(rest) < 4 {
+			return 0, false
+		}
+		n := int64(int32(binary.BigEndian.Uint32(rest)))
+		rest = rest[4:]
+		if n < -1 || n > int64(len(rest)) {
+			return 0, false
+		}
+		rest = rest[max(n, 0):]
+	}
+	return columns, len(rest) == 0
+}
 func parsePostgreSQLFields(node *base.Node, process func(*base.Node) (func(bool), error), profile string) error {
 	if !postgresqlFieldsProfileValid(profile) {
 		return fmt.Errorf("postgresql-fields: unknown explicit profile")
