@@ -2,9 +2,7 @@ package pcaputil
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 
 	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 	"github.com/yaklang/shark/internal/ntlm"
@@ -46,79 +44,36 @@ func decodeAuthenticationEnvelope(w []byte) map[string]any {
 }
 
 func decodeNTLMEnvelope(w []byte) (map[string]any, error) {
-	if len(w) < 12 || len(w) > 65535 || !bytes.Equal(w[:8], []byte("NTLMSSP\x00")) {
-		return nil, fmt.Errorf("ntlm: invalid bounded signature/header")
+	info := map[string]any{"Protocol": "NTLMSSP", "Status": "decoded", "Authentication Verified": false, "MIC Verified": false, "Identity Evidence": "client assertion; no credential verification"}
+	m, err := ntlm.Parse(info, w)
+	if err != nil {
+		return nil, err
 	}
-	typ := binary.LittleEndian.Uint32(w[8:12])
-	header, flagsAt := 0, 0
-	var descriptors []int
-	name := ""
-	switch typ {
-	case 1:
-		header, flagsAt, descriptors, name = 32, 12, []int{16, 24}, "NEGOTIATE"
-	case 2:
-		header, flagsAt, descriptors, name = 48, 20, []int{12, 40}, "CHALLENGE"
-	case 3:
-		header, flagsAt, descriptors, name = 64, 60, []int{12, 20, 28, 36, 44, 52}, "AUTHENTICATE"
-	default:
-		return nil, fmt.Errorf("ntlm: unsupported message type")
-	}
-	if len(w) < header {
-		return nil, fmt.Errorf("ntlm: truncated fixed header")
-	}
-	flags := binary.LittleEndian.Uint32(w[flagsAt : flagsAt+4])
-	info := map[string]any{"Protocol": "NTLMSSP", "Status": "decoded", "Message Type": typ, "Message Name": name, "Negotiate Flags": flags, "Authentication Verified": false, "MIC Verified": false, "Identity Evidence": "client assertion; no credential verification"}
-	header, ok := ntlm.Version(info, w, flags, header)
-	if !ok {
-		return nil, fmt.Errorf("ntlm: truncated version")
-	}
-	if typ == 2 {
+	info["Message Type"], info["Negotiate Flags"] = m.Type, m.Flags
+	info["Message Name"] = [...]string{1: "NEGOTIATE", 2: "CHALLENGE", 3: "AUTHENTICATE"}[m.Type]
+	if m.Type == 2 {
 		info["Server Challenge"] = hex.EncodeToString(w[24:32])
 		info["Identity Evidence"] = "server challenge observed; no credential verification"
 	}
-	names := []string{"Domain", "Workstation"}
-	if typ == 2 {
-		names = []string{"Target Name", "Target Info"}
+	for key, raw := range map[string][]byte{"LM Response": m.LMResponse, "NT Response": m.NTResponse, "Session Key": m.SessionKey, "Target Info": m.TargetInfo} {
+		if len(raw) != 0 {
+			info[key+" Bytes"] = len(raw)
+		}
 	}
-	if typ == 3 {
-		names = []string{"LM Response", "NT Response", "Domain", "User Name", "Workstation", "Session Key"}
-	}
-	for i, at := range descriptors {
-		// Flags gate optional descriptors in NEGOTIATE/CHALLENGE; MaxLength is
-		// ignored on receipt by MS-NLMP and cannot make missing bytes valid.
-		if typ == 1 && (i == 0 && flags&0x1000 == 0 || i == 1 && flags&0x2000 == 0) {
+	for key, raw := range map[string][]byte{"Domain": m.Domain, "User Name": m.User, "Workstation": m.Workstation, "Target Name": m.Target} {
+		if len(raw) == 0 {
 			continue
 		}
-		if typ == 2 && (i == 0 && flags&4 == 0 || i == 1 && flags&0x00800000 == 0) {
+		text, ok, err := m.Text(raw)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			info[key] = text
 			continue
 		}
-		n := int(binary.LittleEndian.Uint16(w[at : at+2]))
-		offset := uint64(binary.LittleEndian.Uint32(w[at+4 : at+8]))
-		if n == 0 {
-			continue
-		}
-		if offset < uint64(header) || offset > uint64(len(w)) || uint64(n) > uint64(len(w))-offset {
-			return nil, fmt.Errorf("ntlm: %s security buffer outside token", names[i])
-		}
-		data := w[int(offset) : int(offset)+n]
-		if names[i] == "Domain" || names[i] == "User Name" || names[i] == "Workstation" || names[i] == "Target Name" {
-			unicode := flags&1 != 0 && typ != 1
-			if unicode {
-				text, err := ntlm.UTF16(data)
-				if err != nil {
-					return nil, err
-				}
-				info[names[i]] = text
-			} else {
-				info[names[i]+" Bytes"] = bytes.Clone(data)
-				info["String Encoding"] = "OEM code page not supplied"
-			}
-		} else {
-			info[names[i]+" Bytes"] = n
-			if names[i] == "Target Info" {
-				ntlm.TargetInfo(info, data)
-			}
-		}
+		info[key+" Bytes"] = bytes.Clone(raw)
+		info["String Encoding"] = "OEM code page not supplied"
 	}
 	return info, nil
 }

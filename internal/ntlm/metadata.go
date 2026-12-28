@@ -4,12 +4,13 @@ package ntlm
 import (
 	"encoding/binary"
 	"fmt"
-	"unicode/utf16"
+
+	"github.com/yaklang/shark/internal/codec"
 )
 
-// Version returns the payload lower bound after the optional MS-NLMP VERSION.
+// version returns the payload lower bound after the optional MS-NLMP VERSION.
 // Only CHALLENGE and AUTHENTICATE carry the asset metadata projected here.
-func Version(fields map[string]any, w []byte, flags uint32, header int) (int, bool) {
+func version(fields map[string]any, w []byte, flags uint32, header int) (int, bool) {
 	if flags&0x02000000 == 0 {
 		return header, true
 	}
@@ -27,9 +28,9 @@ func Version(fields map[string]any, w []byte, flags uint32, header int) (int, bo
 	return header + 8, true
 }
 
-// TargetInfo reads the CHALLENGE security buffer only. Do not publish a
+// targetInfo reads the CHALLENGE security buffer only. Do not publish a
 // partial identity from a truncated or unterminated AV_PAIR sequence.
-func TargetInfo(fields map[string]any, data []byte) {
+func targetInfo(fields map[string]any, data []byte) {
 	names := [...]string{"", "NetBIOS Computer Name", "NetBIOS Domain Name", "DNS Computer Name", "DNS Domain Name", "DNS Tree Name"}
 	info := make(map[string]any)
 	for len(data) >= 4 {
@@ -47,7 +48,7 @@ func TargetInfo(fields map[string]any, data []byte) {
 			}
 			return
 		case int(id) < len(names):
-			name, err := UTF16(value)
+			name, err := codec.DecodeUTF16(binary.LittleEndian, value)
 			if err != nil || info[names[id]] != nil {
 				return
 			}
@@ -59,26 +60,4 @@ func TargetInfo(fields map[string]any, data []byte) {
 			info["Timestamp"] = binary.LittleEndian.Uint64(value) // FILETIME, 100 ns since 1601 UTC.
 		}
 	}
-}
-
-// UTF16 validates the little-endian code units before decoding the string.
-func UTF16(data []byte) (string, error) {
-	if len(data)%2 != 0 {
-		return "", fmt.Errorf("ntlm: odd UTF-16 string length")
-	}
-	units := make([]uint16, len(data)/2)
-	for j := range units {
-		units[j] = binary.LittleEndian.Uint16(data[j*2:])
-	}
-	for j := 0; j < len(units); j++ {
-		if units[j] >= 0xd800 && units[j] <= 0xdbff {
-			if j+1 >= len(units) || units[j+1] < 0xdc00 || units[j+1] > 0xdfff {
-				return "", fmt.Errorf("ntlm: invalid UTF-16 surrogate")
-			}
-			j++
-		} else if units[j] >= 0xdc00 && units[j] <= 0xdfff {
-			return "", fmt.Errorf("ntlm: unpaired UTF-16 surrogate")
-		}
-	}
-	return string(utf16.Decode(units)), nil
 }
