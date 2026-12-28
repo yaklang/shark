@@ -22,6 +22,7 @@ type h3StreamState struct {
 	fieldFailure      [2]ProtocolErrorKind
 	framingFailure    [2]bool
 	tunnelFailure     [2]bool
+	duplicate         bool // refused second control or QPACK stream
 	tunnelTypes       [2]*h3TunnelTypeObservation
 	body              [2]h3MessageBody
 	requestMethod     int
@@ -55,6 +56,13 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 		st.sources[dir].prune(^uint64(0))
 		st.pruneEarlyBytes(dir, ^uint64(0))
 		return &h3ConnectionObservationError{protocolError(ErrMalformedMessage, "HTTP3 prior H3_FRAME_UNEXPECTED on this stream")}
+	}
+	if h3.duplicate {
+		fr["HTTP3"], info["HTTP3"] = true, true
+		fr["HTTP3 Stream State"] = "prior-duplicate-critical-stream"
+		st.sources[dir].prune(^uint64(0))
+		st.pruneEarlyBytes(dir, ^uint64(0))
+		return &h3ConnectionObservationError{protocolError(ErrMalformedMessage, "HTTP3 prior duplicate critical stream; later bytes on this stream are not applied")}
 	}
 	if q.native && h3.framingFailure[dir] {
 		fr["HTTP3"], info["HTTP3"] = true, true
@@ -104,7 +112,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 			h3.kind = "control"
 			if q.native {
 				if q.controlSeen[dir] {
-					return protocolError(ErrMalformedMessage, "HTTP3 duplicate control stream")
+					return st.rejectH3DuplicateStream(dir, "HTTP3 duplicate control stream")
 				}
 				q.controlSeen[dir] = true
 			}
@@ -114,7 +122,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 			h3.kind = "encoder"
 			if q.native {
 				if q.qpackSeen[dir][0] {
-					return protocolError(ErrMalformedMessage, "HTTP3 duplicate QPACK encoder stream")
+					return st.rejectH3DuplicateStream(dir, "HTTP3 duplicate QPACK encoder stream")
 				}
 				q.qpackSeen[dir][0] = true
 			}
@@ -122,7 +130,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 			h3.kind = "decoder"
 			if q.native {
 				if q.qpackSeen[dir][1] {
-					return protocolError(ErrMalformedMessage, "HTTP3 duplicate QPACK decoder stream")
+					return st.rejectH3DuplicateStream(dir, "HTTP3 duplicate QPACK decoder stream")
 				}
 				q.qpackSeen[dir][1] = true
 			}
@@ -540,6 +548,16 @@ func recordH3FieldStreamError(info, fr map[string]any, sid uint64, dir int, err 
 	fr["HTTP3 Stream Error"] = err.Error()
 	rows, _ := info["HTTP3 Stream Errors"].([]map[string]any)
 	info["HTTP3 Stream Errors"] = append(rows, map[string]any{"Stream ID": sid, "Direction": uint64(dir), "Error": err.Error()})
+}
+
+// A second control or QPACK stream never owns connection state. Keep the stream
+// refused so later bytes cannot update SETTINGS or the dynamic table.
+func (st *quicStream) rejectH3DuplicateStream(dir int, reason string) error {
+	st.h3.duplicate = true
+	st.h3.buf[dir], st.h3.parsed[dir] = nil, 0
+	st.sources[dir].prune(^uint64(0))
+	st.pruneEarlyBytes(dir, ^uint64(0))
+	return protocolError(ErrMalformedMessage, "%s", reason)
 }
 
 func h3RejectedFieldStream(fr, info map[string]any, sid uint64, frames []map[string]any) {
