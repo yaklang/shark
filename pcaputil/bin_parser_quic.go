@@ -14,6 +14,7 @@ type binQUIC struct {
 	applyingEarly     bool   // private current authenticated packet scope; never a public DTO fact
 	version           uint32 // observed packet-protection version; zero is unbound
 	eventID           uint64
+	h3Items           int // field lines and SETTINGS entries decoded for the current packet
 	eventRefs         []PacketReference
 	keyPhase          [2]int
 	previousKeys      [2][]quicPriorKey
@@ -442,6 +443,7 @@ func (q *binQUIC) space(dir, id int) *quicPNSpace {
 }
 
 func (q *binQUIC) applyFrames(dir, space int, frames []map[string]any, info map[string]any, max int) error {
+	q.h3Items = 0
 	var applicationError error
 	for _, fr := range frames {
 		name, _ := fr["Frame Type"].(string)

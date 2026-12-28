@@ -307,7 +307,8 @@ func (c *qpackConn) applyDecoder(buf []byte, maxItems int) (int, []map[string]an
 	return off, inst, nil
 }
 
-func (c *qpackConn) decodeSection(dir int, payload []byte) ([]map[string]any, map[string]any, error) {
+// decodeSection refuses a section with more than maxFields field lines.
+func (c *qpackConn) decodeSection(dir int, payload []byte, maxFields int) ([]map[string]any, map[string]any, error) {
 	if dir != 0 && dir != 1 {
 		dir = 0
 	}
@@ -393,6 +394,9 @@ func (c *qpackConn) decodeSection(dir int, payload []byte) ([]map[string]any, ma
 		}
 	}
 	for off < len(payload) {
+		if len(headers) >= maxFields {
+			return nil, nil, protocolError(ErrResourceExceeded, "qpack: field line budget exceeded")
+		}
 		b := payload[off]
 		var e qpackEntry
 		never := false

@@ -322,7 +322,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 				return protocolError(ErrMalformedMessage, "HTTP3 SETTINGS on request stream")
 			}
 		}
-		hf, herr := q.h3DecodeFrame(dir, ft, payload, h3, uni, st.earlyQPACKFieldPrefix(dir, payload, uint64(h3.parsed[dir]+n1+n2)))
+		hf, herr := q.h3DecodeFrame(dir, ft, payload, h3, uni, max, st.earlyQPACKFieldPrefix(dir, payload, uint64(h3.parsed[dir]+n1+n2)))
 		if herr != nil {
 			if q.native && !uni && ft == 1 && isQPACKArithmeticError(herr) {
 				return q.rejectH3QPACKArithmetic(st, dir, sid, fr, info, frames, n1+n2, payload, herr)
@@ -571,7 +571,7 @@ func h3RejectedFieldStream(fr, info map[string]any, sid uint64, frames []map[str
 	}
 }
 
-func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3StreamState, uni bool, earlyPrefix ...bool) (map[string]any, error) {
+func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3StreamState, uni bool, max int, earlyPrefix ...bool) (map[string]any, error) {
 	switch ft {
 	case 0x00:
 		if h3.kind == "control" {
@@ -596,10 +596,11 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 				return nil, err
 			}
 		}
-		headers, meta, err := q.qpack.decodeSection(dir, payload)
+		headers, meta, err := q.qpack.decodeSection(dir, payload, max-q.h3Items)
 		if err != nil {
 			return nil, err
 		}
+		q.h3Items += len(headers)
 		out["Headers"] = headers
 		for k, v := range meta {
 			out[k] = v
@@ -609,10 +610,11 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 		if h3.kind == "request" {
 			return nil, protocolError(ErrMalformedMessage, "http3: SETTINGS is not permitted on a request stream")
 		}
-		settings, err := h3ParseSettings(payload)
+		settings, err := h3ParseSettings(payload, max-q.h3Items)
 		if err != nil {
 			return nil, err
 		}
+		q.h3Items += len(settings)
 		peer := 1 - dir
 		if dir != 0 && dir != 1 {
 			peer = 1
@@ -653,11 +655,15 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 	}
 }
 
-func h3ParseSettings(payload []byte) ([]map[string]any, error) {
+// h3ParseSettings refuses a frame with more than maxItems entries.
+func h3ParseSettings(payload []byte, maxItems int) ([]map[string]any, error) {
 	var out []map[string]any
 	seen := map[uint64]bool{}
 	off := 0
 	for off < len(payload) {
+		if len(out) >= maxItems {
+			return nil, protocolError(ErrResourceExceeded, "HTTP/3 SETTINGS entry budget exceeded")
+		}
 		id, n, err := quicVarint(payload[off:])
 		if err != nil {
 			return nil, fmt.Errorf("http3: truncated SETTINGS identifier")

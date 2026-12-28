@@ -45,7 +45,7 @@ func TestQPACKPostBaseArithmeticCannotSelectWrappedEntry(t *testing.T) {
 	require.Greater(t, mathematical.BitLen(), 64)
 	block := append([]byte{2}, qpackArithmeticInteger(base-1, 7, 0)...)
 	block = append(block, qpackArithmeticInteger(index, 4, 0x10)...)
-	headers, meta, err := c.decodeSection(0, block)
+	headers, meta, err := c.decodeSection(0, block, 16)
 	require.Error(t, err)
 	require.Empty(t, headers)
 	require.Nil(t, meta)
@@ -68,7 +68,7 @@ func TestQPACKArithmeticPreservesRequiredIntegerRange(t *testing.T) {
 	var c qpackConn
 	block := append([]byte{0}, qpackArithmeticInteger(1<<62-1, 7, 0)...)
 	block = append(block, 0xd9)
-	headers, meta, err := c.decodeSection(0, block)
+	headers, meta, err := c.decodeSection(0, block, 16)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1<<62-1), meta["Base"])
 	require.Equal(t, []map[string]any{{"Name": ":status", "Value": "200", "Never Index": false}}, headers)
@@ -206,7 +206,7 @@ func FuzzQPACKPostBaseArithmeticAndState(f *testing.F) {
 			block = append(block, qpackArithmeticInteger(base-1, 7, 0)...)
 		}
 		block = append(block, qpackArithmeticInteger(index, 4, 0x10)...)
-		headers, _, err := c.decodeSection(0, block)
+		headers, _, err := c.decodeSection(0, block, 16)
 		mathematical := new(big.Int).Add(new(big.Int).SetUint64(base), new(big.Int).SetUint64(index))
 		if mathematical.Sign() != 0 {
 			require.Error(t, err, "the sole table entry has absolute index zero")
