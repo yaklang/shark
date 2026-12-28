@@ -1,10 +1,15 @@
 package pcaputil
 
 import (
+	"bytes"
+	"fmt"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,6 +28,8 @@ func TestExplicitDatagramSelectionExcludesAutomaticDecoders(t *testing.T) {
 		{"dhcp", dhcp},
 		{"stun", stunTestMessage(1, 0, 1)},
 		{"coap", []byte{0x40, 1, 0, 1, 0xb1, 'a'}},
+		{"tftp", []byte("\x00\x01file\x00octet\x00")},
+		{"radius", append([]byte{1, 1, 0, 26}, append(make([]byte, 16), 1, 6, 'u', 's', 'e', 'r')...)},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
 			capture := t20UDPCapture(t, net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2"), 41707, port, tc.wire)
@@ -69,6 +76,7 @@ func TestExplicitDatagramSelectionKeepsItsOwnDecoder(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, events, 1)
 			require.Equal(t, tc.protocol, events[0].Protocol)
+			require.Equal(t, "explicit-decode-as", events[0].Admission)
 		})
 	}
 }
@@ -80,4 +88,114 @@ func TestExplicitSessionSelectionExcludesQUIC(t *testing.T) {
 	for _, e := range s.Feed(0, time.Unix(100, 0), rfc9001ClientInitial()).Events {
 		require.NotEqual(t, "quic", e.Protocol)
 	}
+}
+
+// selectionTestReplay replays UDP frames whose ports can differ per frame.
+func selectionTestReplay(t *testing.T, frames [][]byte, opts ...CaptureOption) []*ProtocolEvent {
+	t.Helper()
+	var capture bytes.Buffer
+	w := pcapgo.NewWriter(&capture)
+	require.NoError(t, w.WriteFileHeader(65535, layers.LinkTypeEthernet))
+	for i, raw := range frames {
+		require.NoError(t, w.WritePacket(gopacket.CaptureInfo{Timestamp: time.Unix(1_700_000_000, int64(i)), CaptureLength: len(raw), Length: len(raw)}, raw))
+	}
+	events, stats, err := binReplay(t, capture.Bytes(), 1, opts...)
+	require.NoError(t, err)
+	require.Zero(t, stats.BufferedBytes)
+	return events
+}
+
+func selectionTestSession(t *testing.T, port uint16, profile string) *captureSession {
+	t.Helper()
+	s, err := NewProtocolSessionWithOptions(DefaultParserBudget(), WithSessionTransport("udp"), WithSessionPorts(40000, port))
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Close("done") })
+	c := s.(*captureSession)
+	if profile != "" {
+		c.f.a.datagramDecodeAs = map[uint16]string{port: profile}
+	}
+	return c
+}
+
+func TestExplicitDatagramSelectionPrecedesSDPMedia(t *testing.T) {
+	const port = 49170
+	invite := "INVITE sip:b@example.test SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bK1\r\nFrom: <sip:a@example.test>;tag=a\r\nTo: <sip:b@example.test>\r\nCall-ID: selection\r\nCSeq: 1 INVITE\r\nContent-Type: application/sdp\r\n"
+	sdp := "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 49170 RTP/AVP 0\r\n"
+	offer := l2tp3TestEthernet(t, []byte(fmt.Sprintf("%sContent-Length: %d\r\n\r\n%s", invite, len(sdp), sdp)), layers.IPProtocolUDP, "192.0.2.1", "192.0.2.2", 5060, 5060, false)
+	// A DNS query whose identifier starts with RTP version 2 and payload type 0.
+	query := append([]byte{0x80, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}, []byte("\x07example\x04test\x00\x00\x01\x00\x01")...)
+	for _, tc := range []struct {
+		profile, protocol string
+		wire              []byte
+	}{
+		{"", "rtp", query},
+		{"dns", "dns", query},
+		{"syslog", "", rtpPkt(0, 10, 100, 1)},
+	} {
+		t.Run("replay/"+tc.profile, func(t *testing.T) {
+			var opts []CaptureOption
+			if tc.profile != "" {
+				opts = append(opts, WithProtocolDecodeAs("udp", port, tc.profile))
+			}
+			media := l2tp3TestEthernet(t, tc.wire, layers.IPProtocolUDP, "192.0.2.2", "192.0.2.1", 41000, port, false)
+			events := selectionTestReplay(t, [][]byte{offer, media}, opts...)
+			require.Len(t, events, 2)
+			require.Equal(t, "sip", events[0].Protocol)
+			require.Equal(t, tc.protocol, events[1].Protocol)
+			if tc.protocol == tc.profile {
+				require.Equal(t, "explicit-decode-as", events[1].Admission)
+			}
+		})
+		t.Run("session/"+tc.profile, func(t *testing.T) {
+			s := selectionTestSession(t, port, tc.profile)
+			media := t20MediaParser(s.f.endpoints[1], "", 0)
+			s.f.a.mediaIndex, s.f.a.mediaEntries = media.mediaIndex, media.mediaEntries
+			events := s.Feed(0, time.Unix(100, 0), tc.wire).Events
+			require.Len(t, events, 1)
+			require.Equal(t, tc.protocol, events[0].Protocol)
+		})
+	}
+}
+
+func TestExplicitDatagramSelectionPrecedesL2TPv3(t *testing.T) {
+	var frames [][]byte
+	setup := l2tp3TestSetup(true, 100, 200, 300, 400, nil, nil, 0)
+	directions := []int{0, 1, 0, 0, 1, 0}
+	for i, w := range setup {
+		frames = append(frames, l2tp3TestCarrier(t, w, true, directions[i], i == 0))
+	}
+	data := l2tp3TestData(true, 400, nil, 1)
+	frames = append(frames, l2tp3TestCarrier(t, data, true, 0, false))
+	l2tp := func(events []*ProtocolEvent) (n int) {
+		for _, e := range events {
+			if e.Protocol == "l2tp" {
+				n++
+			}
+		}
+		return n
+	}
+	t.Run("replay", func(t *testing.T) {
+		require.Equal(t, len(frames), l2tp(selectionTestReplay(t, frames)))
+		require.Equal(t, len(frames), l2tp(selectionTestReplay(t, frames, WithProtocolDecodeAs("udp", 40000, "l2tp"))))
+		events := selectionTestReplay(t, frames, WithProtocolDecodeAs("udp", 40000, "syslog"))
+		require.Len(t, events, len(frames))
+		require.Zero(t, l2tp(events))
+		// The selected port is the well-known one, used by the first frame only.
+		events = selectionTestReplay(t, frames[:1], WithProtocolDecodeAs("udp", 1701, "syslog"))
+		require.Len(t, events, 1)
+		require.Equal(t, "unrecognized", events[0].Status)
+	})
+	t.Run("session", func(t *testing.T) {
+		s := selectionTestSession(t, 1701, "")
+		for i, w := range setup {
+			require.Equal(t, 1, l2tp(s.Feed(directions[i], time.Unix(int64(100+i), 0), w).Events))
+		}
+		require.Equal(t, 1, l2tp(s.Feed(0, time.Unix(110, 0), data).Events), "the session is known")
+		s.f.a.datagramDecodeAs = map[uint16]string{1701: "syslog"}
+		for i, w := range [][]byte{data, setup[0]} {
+			events := s.Feed(0, time.Unix(int64(120+i), 0), w).Events
+			require.Len(t, events, 1)
+			require.Equal(t, "unrecognized", events[0].Status)
+		}
+	})
 }

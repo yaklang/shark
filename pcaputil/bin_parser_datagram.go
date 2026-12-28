@@ -13,7 +13,7 @@ func (a *binParser) decodeSessionDatagram(e *ProtocolEvent, wire []byte, explici
 	var session map[string]any
 	var err error
 	switch {
-	case (explicit == "" || explicit == "stun" || explicit == "turn") && a.decodeSTUNDatagram(e, wire):
+	case explicit == "" && a.decodeSTUNDatagram(e, wire):
 		return true
 	case explicit == "" && a.decodeTFTPDatagram(e, wire):
 		return true
@@ -26,6 +26,9 @@ func (a *binParser) decodeSessionDatagram(e *ProtocolEvent, wire []byte, explici
 		return true
 	default:
 		return false
+	}
+	if explicit != "" {
+		e.Admission = "explicit-decode-as"
 	}
 	e.Raw = append([]byte(nil), wire...)
 	e.Status, e.Summary = "deferred", e.Protocol

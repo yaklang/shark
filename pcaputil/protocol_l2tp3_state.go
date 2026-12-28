@@ -832,8 +832,12 @@ func (a *binParser) l2tp3UDPAdmission(domain CaptureDomain, src, dst l2tp3Endpoi
 	if len(w) < 2 || w[1]&15 != 3 {
 		return ""
 	}
-	if a.datagramDecodeAs[src.port] == "l2tp" || a.datagramDecodeAs[dst.port] == "l2tp" {
+	switch a.protocolDatagramSelection(src.port, dst.port) {
+	case "":
+	case "l2tp":
 		return "explicit-decode-as"
+	default:
+		return "" // another protocol was selected for this port
 	}
 	flags := binary.BigEndian.Uint16(w)
 	if flags&0x8000 != 0 {
