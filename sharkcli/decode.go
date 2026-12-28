@@ -101,6 +101,9 @@ func summarize(raw *capturedPacket) packetSummary {
 		return boundary.apply(row)
 	}
 	network, selectedTransport := pcaputil.CaptureTransport(p)
+	if admittedUDPL2TunnelWithoutInnerNetwork(p, selectedTransport, row.CaptureDomain.Encapsulation, raw) {
+		selectedTransport = nil
+	}
 	if l := p.LinkLayer(); l != nil {
 		row.Source, row.Destination = l.LinkFlow().Src().String(), l.LinkFlow().Dst().String()
 	}
@@ -867,4 +870,54 @@ func quickDetail(raw *capturedPacket) packetDetail {
 		add("Payload bytes", len(p.ApplicationLayer().Payload()))
 	}
 	return d
+}
+
+func admittedUDPL2TunnelWithoutInnerNetwork(p gopacket.Packet, selectedTransport gopacket.TransportLayer, encap string, raw *capturedPacket) bool {
+	if raw == nil || raw.presentation.networkRefused || raw.transportView != nil {
+		return false
+	}
+	udp, ok := selectedTransport.(*layers.UDP)
+	if !ok {
+		return false
+	}
+	wantVXLAN := strings.Count(encap, "/vxlan:")
+	wantGeneve := strings.Count(encap, "/geneve:")
+	if wantVXLAN == 0 && wantGeneve == 0 {
+		return false
+	}
+	decoded := p.Layers()
+	seenVXLAN, seenGeneve := 0, 0
+	for i, l := range decoded {
+		switch t := l.(type) {
+		case *layers.VXLAN:
+			if t.ValidIDFlag && len(t.LayerContents()) == 8 {
+				seenVXLAN++
+			}
+		case *layers.Geneve:
+			if len(t.LayerContents()) >= 8 && t.Protocol == layers.EthernetTypeTransparentEthernetBridging {
+				seenGeneve++
+			}
+		}
+		if l != selectedTransport {
+			continue
+		}
+		if i+2 >= len(decoded) {
+			return false
+		}
+		switch t := decoded[i+1].(type) {
+		case *layers.VXLAN:
+			if udp.DstPort.LayerType() != layers.LayerTypeVXLAN || !t.ValidIDFlag || len(t.LayerContents()) != 8 || wantVXLAN < seenVXLAN+1 {
+				return false
+			}
+		case *layers.Geneve:
+			if udp.DstPort.LayerType() != layers.LayerTypeGeneve || len(t.LayerContents()) < 8 || t.Protocol != layers.EthernetTypeTransparentEthernetBridging || wantGeneve < seenGeneve+1 {
+				return false
+			}
+		default:
+			return false
+		}
+		_, innerEth := decoded[i+2].(*layers.Ethernet)
+		return innerEth
+	}
+	return false
 }

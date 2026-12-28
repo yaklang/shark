@@ -301,3 +301,31 @@ func TestProtocolSessionKafkaFragmentation(t *testing.T) {
 		return names
 	})
 }
+
+func TestProtocolSessionKafkaLibrdkafkaApiVersionsV0CorrelatesResponse(t *testing.T) {
+	s, err := NewProtocolSession(DefaultParserBudget())
+	require.NoError(t, err)
+	ts := time.Unix(10, 0)
+
+	req := kafkaRequest(18, 0, 42, "rdkafka", []byte{0, 0, 0, 0})
+	probe := s.Probe(req)
+	require.Equal(t, ProbeAccept, probe.Verdict)
+
+	reqRes := s.Feed(0, ts, req)
+	require.Nil(t, reqRes.Err)
+	require.Len(t, reqRes.Events, 1)
+	require.Equal(t, "decoded", reqRes.Events[0].Status)
+	require.Equal(t, "ApiVersions", reqRes.Events[0].Session["API Name"])
+	require.Equal(t, "rdkafka", reqRes.Events[0].Session["Client ID"])
+
+	respBody := append(kafkaBE16(0), kafkaBE32(1)...)
+	respBody = append(respBody, kafkaBE16(18)...)
+	respBody = append(respBody, kafkaBE16(0)...)
+	respBody = append(respBody, kafkaBE16(2)...)
+	respRes := s.Feed(1, ts.Add(5*time.Millisecond), kafkaResponse(42, respBody))
+	require.Nil(t, respRes.Err)
+	require.Len(t, respRes.Events, 1)
+	require.Equal(t, "decoded", respRes.Events[0].Status)
+	require.Equal(t, true, respRes.Events[0].Session["Matched Request"])
+	require.Equal(t, reqRes.Events[0].ID, respRes.Events[0].ResponseTo)
+}
