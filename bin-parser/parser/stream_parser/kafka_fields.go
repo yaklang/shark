@@ -156,6 +156,10 @@ func (r *kafkaReader) request(info map[string]any) {
 	switch api {
 	case 18:
 		// ApiVersions v0-v2 request body is empty (v1-v2 still empty before flexible).
+		// Pre-KIP-511 librdkafka appends two empty 16-bit strings (0x0000, 0x0000) to v0.
+		if ver == 0 && len(r.wire)-r.at == 4 && binary.BigEndian.Uint32(r.wire[r.at:]) == 0 {
+			r.take("Legacy Client Software Padding", "raw", 4)
+		}
 	case 3:
 		r.metadataRequest(ver, info)
 	case 0:
