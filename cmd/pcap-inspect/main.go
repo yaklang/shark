@@ -18,9 +18,12 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf16"
 )
 
 type options struct {
@@ -118,6 +121,23 @@ func showRows(out io.Writer, rows []*pcaputil.BinParserEvent) {
 	}
 	w.Flush()
 }
+
+// escapeControls writes control and format characters outside keep as \uXXXX,
+// so captured text cannot drive the terminal. JSON keeps its decoded value.
+func escapeControls(s, keep string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(keep, r) || !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, `\u%04x`, u)
+		}
+	}
+	return b.String()
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultErr error) {
 	o, err := parseOptions(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
@@ -320,10 +340,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 			e, decodeErr := view.Details(o.detail)
 			resultErr = errors.Join(resultErr, decodeErr)
 			if e != nil {
-				fmt.Fprintf(stdout, "message %d: %s\n%s\n", e.ID, e.Summary, hex.Dump(e.Raw))
+				fmt.Fprintf(stdout, "message %d: %s\n%s\n", e.ID, escapeControls(e.Summary, ""), hex.Dump(e.Raw))
 				encoded, err := json.MarshalIndent(e.Structured, "", "  ")
 				resultErr = errors.Join(resultErr, err)
-				fmt.Fprintln(stdout, string(encoded))
+				fmt.Fprintln(stdout, escapeControls(string(encoded), "\n"))
 			}
 		}
 	}
