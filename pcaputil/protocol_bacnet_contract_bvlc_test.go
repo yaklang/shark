@@ -1,18 +1,9 @@
-package shark_test
+package pcaputil
 
 import (
-	"bytes"
-	"context"
-	"encoding/hex"
-	"net"
 	"testing"
-	"time"
 
-	"github.com/gopacket/gopacket"
-	"github.com/gopacket/gopacket/layers"
-	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark"
 )
 
 // BACnet/IP across subnets: a BBMD forwards broadcasts between subnets and
@@ -26,11 +17,7 @@ import (
 // icsnpp-bacnet (BSD-3-Clause). TShark has no capture of Read-BDT-Ack,
 // Read-FDT-Ack or Delete-FDT-Entry here; frames X are built from Annex J
 // and checked against TShark the same way.
-var contractBVLC = []struct {
-	frame            string
-	src, dst, hex    string
-	srcPort, dstPort uint16
-}{
+var bacnetBVLCFrames = []bacnetFrame{
 	{"S1", "192.168.0.134", "192.168.0.24", "81050006ea60", 47808, 47808},
 	{"S2", "192.168.0.134", "192.168.0.24", "8109000c0120ffff000e1008", 47808, 47808},
 	{"S3", "192.168.0.24", "192.168.0.134", "810000060000", 47808, 47808},
@@ -56,50 +43,8 @@ var contractBVLC = []struct {
 	{"X5", "10.0.0.1", "10.0.0.2", "810000060060", 47808, 47808},
 }
 
-func contractBVLCEvents(t *testing.T) map[string]*shark.Event {
-	t.Helper()
-	var buf bytes.Buffer
-	w := pcapgo.NewWriter(&buf)
-	require.NoError(t, w.WriteFileHeader(65535, layers.LinkTypeEthernet))
-	for i, d := range contractBVLC {
-		payload, err := hex.DecodeString(d.hex)
-		require.NoError(t, err)
-		eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4}
-		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: net.ParseIP(d.src).To4(), DstIP: net.ParseIP(d.dst).To4()}
-		udp := &layers.UDP{SrcPort: layers.UDPPort(d.srcPort), DstPort: layers.UDPPort(d.dstPort)}
-		require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
-		out := gopacket.NewSerializeBuffer()
-		require.NoError(t, gopacket.SerializeLayers(out, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload(payload)))
-		frame := out.Bytes()
-		require.NoError(t, w.WritePacket(gopacket.CaptureInfo{Timestamp: time.Unix(int64(1000+i), 0), Length: len(frame), CaptureLength: len(frame)}, frame))
-	}
-	events := map[string]*shark.Event{}
-	i := 0
-	_, err := shark.Analyze(context.Background(), bytes.NewReader(buf.Bytes()), func(e *shark.Event) error {
-		d := contractBVLC[i]
-		require.Equal(t, "bacnet", e.Protocol, d.frame)
-		require.Equal(t, "decoded", e.Status, "%s: %s", d.frame, e.Error)
-		require.Equal(t, mustHex(t, d.hex), contractAt[[]byte](t, e.Fields, "Complete BVLC PDU"), d.frame)
-		require.Equal(t, uint16(len(d.hex)/2), contractAt[uint16](t, e.Fields, "BVLC Length"), d.frame)
-		require.Equal(t, uint8(0x81), contractAt[uint8](t, e.Session, "BVLC Type"), d.frame)
-		events[d.frame] = e
-		i++
-		return nil
-	})
-	require.NoError(t, err)
-	require.Len(t, events, len(contractBVLC))
-	return events
-}
-
-func mustHex(t *testing.T, s string) []byte {
-	t.Helper()
-	b, err := hex.DecodeString(s)
-	require.NoError(t, err)
-	return b
-}
-
-func TestCoreContractBVLCForwardedNPDU(t *testing.T) {
-	events := contractBVLCEvents(t)
+func TestBACnetContractBVLCForwardedNPDU(t *testing.T) {
+	events := bacnetFrameEvents(t, bacnetBVLCFrames)
 
 	// bvlc.fwd_ip and bvlc.fwd_port name the device behind the BBMD; the
 	// datagram itself comes from the BBMD 192.168.0.24.
@@ -116,15 +61,15 @@ func TestCoreContractBVLCForwardedNPDU(t *testing.T) {
 		e := events[frame]
 		require.Equal(t, "192.168.0.24:47808", e.Source, frame)
 		for _, view := range []map[string]any{e.Session, e.Fields} {
-			require.Equal(t, uint8(4), contractAt[uint8](t, view, "BVLC Function"), frame)
-			require.Equal(t, want.ip, contractAt[string](t, view, "Original Source Address"), frame)
-			require.Equal(t, uint16(47808), contractAt[uint16](t, view, "Original Source Port"), frame)
-			require.Equal(t, "I-Am", contractAt[string](t, view, "Service"), frame)
+			require.Equal(t, uint8(4), view["BVLC Function"], frame)
+			require.Equal(t, want.ip, view["Original Source Address"], frame)
+			require.Equal(t, uint16(47808), view["Original Source Port"], frame)
+			require.Equal(t, "I-Am", view["Service"], frame)
 		}
-		require.Equal(t, uint8(1), contractAt[uint8](t, e.Fields, "NPDU Version"), frame)
-		require.Equal(t, []byte{0x10, 0}, contractAt[[]byte](t, e.Fields, "APDU")[:2], frame)
-		require.Equal(t, want.device, contractAt[uint32](t, e.Session, "Device Instance"), frame)
-		require.Equal(t, want.vendor, contractAt[uint32](t, e.Session, "Vendor ID"), frame)
+		require.Equal(t, uint8(1), e.Fields["NPDU Version"], frame)
+		require.Equal(t, []byte{0x10, 0}, e.Fields["APDU"].([]byte)[:2], frame)
+		require.Equal(t, want.device, e.Session["Device Instance"], frame)
+		require.Equal(t, want.vendor, e.Session["Vendor ID"], frame)
 		require.Equal(t, "BACnet/IP I-Am", e.Summary, frame)
 	}
 
@@ -135,24 +80,24 @@ func TestCoreContractBVLCForwardedNPDU(t *testing.T) {
 		sadr string
 	}{"S12": {26001, "72"}, "S14": {4, "56"}} {
 		e := events[frame]
-		require.Equal(t, uint8(0x28), contractAt[uint8](t, e.Fields, "NPDU Control"), frame)
-		require.Equal(t, want.snet, contractAt[uint16](t, e.Session, "Source Network"), frame)
-		require.Equal(t, want.sadr, contractAt[string](t, e.Session, "Source MAC"), frame)
-		require.Equal(t, uint16(65535), contractAt[uint16](t, e.Session, "Destination Network"), frame)
-		require.Equal(t, uint8(254), contractAt[uint8](t, e.Session, "Hop Count"), frame)
+		require.Equal(t, uint8(0x28), e.Fields["NPDU Control"], frame)
+		require.Equal(t, want.snet, e.Session["Source Network"], frame)
+		require.Equal(t, want.sadr, e.Session["Source MAC"], frame)
+		require.Equal(t, uint16(65535), e.Session["Destination Network"], frame)
+		require.Equal(t, uint8(254), e.Session["Hop Count"], frame)
 	}
-	require.Equal(t, uint8(0), contractAt[uint8](t, events["S10"].Fields, "NPDU Control"))
-	require.False(t, contractHas(events["S10"].Session, "Source Network"))
+	require.Equal(t, uint8(0), events["S10"].Fields["NPDU Control"])
+	require.NotContains(t, events["S10"].Session, "Source Network")
 
 	// A forwarded Who-Is: bacnet.dnet 65535, bacnet.hopc 14.
 	who := events["S4"]
-	require.Equal(t, "192.168.0.134", contractAt[string](t, who.Session, "Original Source Address"))
-	require.Equal(t, "Who-Is", contractAt[string](t, who.Session, "Service"))
-	require.Equal(t, uint8(14), contractAt[uint8](t, who.Session, "Hop Count"))
+	require.Equal(t, "192.168.0.134", who.Session["Original Source Address"])
+	require.Equal(t, "Who-Is", who.Session["Service"])
+	require.Equal(t, uint8(14), who.Session["Hop Count"])
 }
 
-func TestCoreContractBVLCDistributeBroadcast(t *testing.T) {
-	events := contractBVLCEvents(t)
+func TestBACnetContractBVLCDistributeBroadcast(t *testing.T) {
+	events := bacnetFrameEvents(t, bacnetBVLCFrames)
 	for frame, want := range map[string]struct {
 		control, service uint8
 		dnet             uint16
@@ -163,35 +108,35 @@ func TestCoreContractBVLCDistributeBroadcast(t *testing.T) {
 		"E35": {0x20, 6, 65535, 255},
 	} {
 		e := events[frame]
-		require.Equal(t, uint8(9), contractAt[uint8](t, e.Session, "BVLC Function"), frame)
-		require.Equal(t, want.control, contractAt[uint8](t, e.Session, "NPDU Control"), frame)
-		require.Equal(t, "Unconfirmed-Request", contractAt[string](t, e.Session, "APDU Type"), frame)
-		require.Equal(t, want.service, contractAt[uint8](t, e.Session, "Service Choice"), frame)
-		require.False(t, contractHas(e.Session, "Original Source Address"), frame)
+		require.Equal(t, uint8(9), e.Session["BVLC Function"], frame)
+		require.Equal(t, want.control, e.Session["NPDU Control"], frame)
+		require.Equal(t, "Unconfirmed-Request", e.Session["APDU Type"], frame)
+		require.Equal(t, want.service, e.Session["Service Choice"], frame)
+		require.NotContains(t, e.Session, "Original Source Address", frame)
 		if want.dnet != 0 {
-			require.Equal(t, want.dnet, contractAt[uint16](t, e.Session, "Destination Network"), frame)
-			require.Equal(t, want.hops, contractAt[uint8](t, e.Session, "Hop Count"), frame)
+			require.Equal(t, want.dnet, e.Session["Destination Network"], frame)
+			require.Equal(t, want.hops, e.Session["Hop Count"], frame)
 		}
 	}
 }
 
-func TestCoreContractBVLCManagement(t *testing.T) {
-	events := contractBVLCEvents(t)
-	bvll := func(frame string, function uint8, summary string) *shark.Event {
+func TestBACnetContractBVLCManagement(t *testing.T) {
+	events := bacnetFrameEvents(t, bacnetBVLCFrames)
+	bvll := func(frame string, function uint8, summary string) *ProtocolEvent {
 		e := events[frame]
-		require.Equal(t, function, contractAt[uint8](t, e.Session, "BVLC Function"), frame)
+		require.Equal(t, function, e.Session["BVLC Function"], frame)
 		require.Equal(t, "BACnet/IP "+summary, e.Summary, frame)
-		require.False(t, contractHas(e.Session, "NPDU Control"), frame)
-		require.False(t, contractHas(e.Fields, "NPDU Version"), frame)
-		require.False(t, contractHas(e.Fields, "APDU"), frame)
+		require.NotContains(t, e.Session, "NPDU Control", frame)
+		require.NotContains(t, e.Fields, "NPDU Version", frame)
+		require.NotContains(t, e.Fields, "APDU", frame)
 		return e
 	}
 
 	// bvlc.reg_ttl.
 	for frame, ttl := range map[string]uint16{"S1": 60000, "R7": 60} {
 		e := bvll(frame, 5, "Register-Foreign-Device")
-		require.Equal(t, ttl, contractAt[uint16](t, e.Session, "Time-To-Live"), frame)
-		require.Equal(t, ttl, contractAt[uint16](t, e.Fields, "Time-To-Live"), frame)
+		require.Equal(t, ttl, e.Session["Time-To-Live"], frame)
+		require.Equal(t, ttl, e.Fields["Time-To-Live"], frame)
 	}
 
 	// bvlc.result.
@@ -208,8 +153,8 @@ func TestCoreContractBVLCManagement(t *testing.T) {
 		"X5": {0x0060, "Distribute-Broadcast-To-Network NAK"},
 	} {
 		e := bvll(frame, 0, "BVLC-Result")
-		require.Equal(t, want.code, contractAt[uint16](t, e.Session, "Result Code"), frame)
-		require.Equal(t, want.name, contractAt[string](t, e.Session, "Result"), frame)
+		require.Equal(t, want.code, e.Session["Result Code"], frame)
+		require.Equal(t, want.name, e.Session["Result"], frame)
 	}
 
 	bvll("R3", 2, "Read-Broadcast-Distribution-Table")
@@ -220,21 +165,21 @@ func TestCoreContractBVLCManagement(t *testing.T) {
 	require.Equal(t, []map[string]any{
 		{"Address": "192.168.1.100", "Port": uint16(47808), "Mask": "255.255.255.255"},
 		{"Address": "192.168.2.200", "Port": uint16(47808), "Mask": "255.255.255.255"},
-	}, contractAt[[]map[string]any](t, write.Session, "BDT Entries"))
+	}, write.Session["BDT Entries"])
 	ack := bvll("X1", 3, "Read-Broadcast-Distribution-Table-Ack")
 	require.Equal(t, []map[string]any{
 		{"Address": "192.168.1.100", "Port": uint16(47808), "Mask": "255.255.255.255"},
 		{"Address": "192.168.2.200", "Port": uint16(47808), "Mask": "255.255.255.0"},
-	}, contractAt[[]map[string]any](t, ack.Fields, "BDT Entries"))
+	}, ack.Fields["BDT Entries"])
 
 	// bvlc.fdt_ip, bvlc.fdt_port, bvlc.fdt_ttl and bvlc.fdt_timeout.
 	fdt := bvll("X2", 7, "Read-Foreign-Device-Table-Ack")
 	require.Equal(t, []map[string]any{
 		{"Address": "192.168.0.105", "Port": uint16(47808), "Time-To-Live": uint16(60), "Time Remaining": uint16(90)},
 		{"Address": "10.0.0.5", "Port": uint16(47809), "Time-To-Live": uint16(3600), "Time Remaining": uint16(3630)},
-	}, contractAt[[]map[string]any](t, fdt.Session, "FDT Entries"))
+	}, fdt.Session["FDT Entries"])
 
 	del := bvll("X3", 8, "Delete-Foreign-Device-Table-Entry")
-	require.Equal(t, "192.168.0.105", contractAt[string](t, del.Session, "FDT Entry Address"))
-	require.Equal(t, uint16(47808), contractAt[uint16](t, del.Session, "FDT Entry Port"))
+	require.Equal(t, "192.168.0.105", del.Session["FDT Entry Address"])
+	require.Equal(t, uint16(47808), del.Session["FDT Entry Port"])
 }

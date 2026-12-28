@@ -22,18 +22,18 @@ S7 SZL answers come from the existing nDPI `ndpi-s7comm.pcap`.
 
 Expected field values in `core_protocol_contract_test.go` are TShark 4.4.19
 answers; the parser under test did not produce them. BACnet messages behind a
-router (NPDU with SNET or DNET) are pinned in `core_protocol_contract_bacnet_test.go`
+router (NPDU with SNET or DNET) are pinned in `pcaputil/protocol_bacnet_contract_test.go`
 on frames copied from `testing/traces/bacnet_services.pcap` of the same
 icsnpp-bacnet repository.
 
 BBMD traffic (Forwarded-NPDU, Distribute-Broadcast-To-Network, foreign
 device registration, BDT/FDT and BVLC-Result) is pinned in
-`core_protocol_contract_bvlc_test.go` on frames copied from the MIT-licensed
+`pcaputil/protocol_bacnet_contract_bvlc_test.go` on frames copied from the MIT-licensed
 captures of [kargs-net/kargs-net.github.io](https://github.com/kargs-net/kargs-net.github.io)
 and `bacnet_error_reject_abort.pcap` of icsnpp-bacnet, with TShark 4.4.2
 answers.
 
 BACnet/IPv6 (Annex U, BVLC type 0x82) is pinned in
-`core_protocol_contract_bvlc6_test.go`. No public capture of real BACnet/IPv6
+`pcaputil/protocol_bacnet_contract_bvlc6_test.go`. No public capture of real BACnet/IPv6
 traffic was found, so its frames are built from Annex U and checked against
 TShark 4.4.19.
