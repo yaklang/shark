@@ -80,6 +80,10 @@ func (w *recordWire) tcp(src, dst string, sport, dport uint16, seq, ack uint32, 
 			tcp.FIN = true
 		case 'P':
 			tcp.PSH = true
+		case 'E':
+			tcp.ECE = true
+		case 'C':
+			tcp.CWR = true
 		}
 	}
 	w.send(src, dst, tcp, layers.IPProtocolTCP, []byte(payload))
@@ -415,4 +419,62 @@ func TestFlowRecordsLiveDatagramExpiry(t *testing.T) {
 	require.Empty(t, *records)
 	require.NoError(t, w.a.Close())
 	require.Equal(t, "ctx-canceled", (*records)[0].CloseReason)
+}
+
+func TestFlowRecordFinalACKBoundary(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	t.Run("ACK after deadline", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.closeTCP(c, s)
+		last := w.now
+		w.now = last.Add(4 * time.Second)
+		w.tcp(c, s, 40000, 80, 102, 502, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, last.UnixNano(), (*records)[0].LastSeenNs)
+		require.Equal(t, [2]uint64{3, 2}, (*records)[0].Packets)
+	})
+	t.Run("duplicate and stale ACKs", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.closeTCP(c, s)
+		// send advances one second. Space these packets 100 ms apart.
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(s, c, 80, 40000, 501, 102, "A", "")
+		require.Empty(t, *records)
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(c, s, 40000, 80, 102, 501, "A", "")
+		require.Empty(t, *records)
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(c, s, 40000, 80, 102, 502, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, [2]uint64{5, 3}, (*records)[0].Packets)
+		require.Equal(t, w.now.UnixNano(), (*records)[0].LastSeenNs)
+	})
+	for _, flags := range []string{"A", "AE", "AC", "PA"} {
+		t.Run("ACK flags "+flags, func(t *testing.T) {
+			w, records := recordAnalyzer(t, true)
+			defer w.a.Close()
+			w.closeTCP(c, s)
+			// recordWire.send adds a second. Stay inside the grace period.
+			w.now = w.now.Add(10*time.Millisecond - time.Second)
+			w.tcp(c, s, 40000, 80, 102, 502, flags, "")
+			require.Len(t, *records, 1)
+			require.Equal(t, [2]uint64{4, 2}, (*records)[0].Packets)
+			require.Equal(t, w.now.UnixNano(), (*records)[0].LastSeenNs)
+		})
+	}
+	t.Run("client FIN last", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.tcp(c, s, 40000, 80, 100, 0, "S", "")
+		w.tcp(s, c, 80, 40000, 500, 101, "SA", "")
+		w.tcp(c, s, 40000, 80, 101, 501, "A", "")
+		w.tcp(s, c, 80, 40000, 501, 101, "FA", "")
+		w.tcp(c, s, 40000, 80, 101, 502, "FA", "")
+		require.Empty(t, *records)
+		w.tcp(s, c, 80, 40000, 502, 102, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, [2]uint64{3, 3}, (*records)[0].Packets)
+	})
 }

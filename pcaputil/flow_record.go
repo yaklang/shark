@@ -446,10 +446,7 @@ func (t *TrafficFlow) observeTCP(conn *TrafficConnection, ts time.Time, ipBytes 
 	}
 }
 
-const (
-	tcpSYNFlag = 2
-	tcpACKFlag = 16
-)
+const tcpSYNFlag = 2
 
 func tcpFlagByte(tcp *layers.TCP) uint8 {
 	var f uint8

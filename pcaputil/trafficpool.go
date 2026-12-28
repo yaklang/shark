@@ -246,6 +246,11 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if !ts.IsZero() {
 		now = ts.UnixNano()
 	}
+	// A packet exactly at the deadline can still acknowledge the FIN.
+	// Finalize older records before this packet can update their counters.
+	if len(p.lingering) > 0 && p.lingering[0].due < now {
+		p.flushRecords(now - 1)
+	}
 	defer p.flushRecords(now)
 	defer p.retireFlows()
 	flow, ok := p.flowCache.GetAt(key, ts)
@@ -315,8 +320,11 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			// retransmissions still belong to the retained closed generation,
 			// but must never feed its application parser again.
 			p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
-			if flags == tcpACKFlag {
-				flow.finishRecord() // the ACK of the last FIN
+			if flow.recordPending && tcp.ACK && !tcp.SYN && !tcp.FIN && !tcp.RST && len(tcp.Payload) == 0 {
+				peer := conn.peer()
+				if peer.lastFIN && tcp.Ack == peer.nextSeq && tcp.Seq == conn.nextSeq {
+					flow.finishRecord()
+				}
 			}
 			return
 		}

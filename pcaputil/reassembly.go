@@ -44,7 +44,7 @@ type TrafficConnection struct {
 	closed       atomic.Bool
 	finSeen      bool
 	resetPending bool
-	waitACK      bool
+	lastFIN      bool // this direction consumed the second FIN
 	initialed    bool
 	synSeen      bool
 
@@ -291,11 +291,19 @@ func (t *TrafficConnection) consume(seq uint32, payload []byte, fin bool, ts tim
 		if t.resolvePendingReset() {
 			return
 		}
+		t.lastFIN = t.peer().IsClosed()
 		t.Close()
 		t.Flow.IsClosed()
 	} else {
 		t.resolvePendingReset()
 	}
+}
+
+func (t *TrafficConnection) peer() *TrafficConnection {
+	if t == t.Flow.ClientConn {
+		return t.Flow.ServerConn
+	}
+	return t.Flow.ClientConn
 }
 
 func (t *TrafficConnection) resolvePendingReset() bool {
