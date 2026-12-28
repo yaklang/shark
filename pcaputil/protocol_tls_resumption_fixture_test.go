@@ -174,10 +174,7 @@ func tlsFrozenExpectedMetadata(t *testing.T, c tlsAlertCase, target tlsAlertStep
 					require.Equal(t, int(b[0]), tlsFrozenInt(t, oldRows[i]["Type"]))
 					add := map[string]any{}
 					if b[0] == 1 || b[0] == 2 {
-						projectTLSFingerprints(fingerprints, b[0], b[4:size], 't')
-						if b[0] == 1 {
-							projectOfferedALPN(fingerprints, b[4:size])
-						}
+						projectTLSHello(fingerprints, b[0], b[4:size], 't')
 						h := tlsFrozenHelloMetadata(t, b[4:size], b[0] == 1)
 						add = h.metadata
 						if b[0] == 1 {
@@ -257,12 +254,11 @@ func tlsFrozenQUICMetadata(t *testing.T, session map[string]any) string {
 		add := map[string]any{}
 		if kind == 1 || kind == 2 {
 			require.NotContains(t, session, "JA3", "fingerprints are projected after freezing, never stored")
-			projectTLSFingerprints(session, byte(kind), data[4:size], 'q')
+			require.NotContains(t, session, "Offered ALPN")
+			projectTLSHello(session, byte(kind), data[4:size], 'q')
 			add = tlsFrozenHelloMetadata(t, data[4:size], kind == 1).metadata
 		}
 		if kind == 1 {
-			require.NotContains(t, session, "Offered ALPN")
-			projectOfferedALPN(session, data[4:size])
 			h, err := tlsHello(data[4:size], true)
 			require.NoError(t, err)
 			if v, ok := h.ext[0]; ok {

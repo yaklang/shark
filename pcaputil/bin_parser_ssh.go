@@ -569,7 +569,7 @@ func sshProjectHASSH(info map[string]any, l sshKexLists, client bool) {
 	if !client {
 		key, s = "HASSHServer", l.Kex+";"+l.EncS2C+";"+l.MACS2C+";"+l.CompS2C
 	}
-	info[key], info[key+" String"] = tlsMD5(s), s
+	info[key], info[key+" String"] = md5Hex(s), s
 }
 
 func sshParseKexInit(body []byte) (sshKexLists, error) {

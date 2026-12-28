@@ -239,10 +239,7 @@ func (q *binQUIC) feedCrypto(dir, space int, off uint64, data []byte, info map[s
 		}
 		messages = append(messages, m)
 		if b[0] == 1 || b[0] == 2 {
-			projectTLSFingerprints(info, b[0], b[4:n], 'q')
-		}
-		if b[0] == 1 {
-			projectOfferedALPN(info, b[4:n])
+			projectTLSHello(info, b[0], b[4:n], 'q')
 		}
 		at += n
 	}
