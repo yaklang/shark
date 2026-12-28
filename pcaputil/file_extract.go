@@ -93,9 +93,10 @@ type FileExtraction struct {
 
 // WithOnFile reconstructs files and delivers each one when it completes or is
 // abandoned. Calls are serialized and h owns the File; with several handlers
-// each gets its own. Empty files are not reported. It also turns on FTP and port 69 TFTP assembly, up to
-// 16 MiB per file, unless they are configured or port 69 is assigned with
-// WithProtocolDecodeAs. Protocol events look the same as without it.
+// each gets its own. Empty files are not reported. It also turns on FTP and
+// port 69 TFTP assembly, up to 16 MiB per file, unless they are configured or
+// port 69 is assigned with WithProtocolDecodeAs. Protocol events look the same
+// as without it.
 func WithOnFile(h func(*File)) CaptureOption {
 	return func(c *CaptureConfig) error {
 		if h == nil {
