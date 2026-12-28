@@ -49,6 +49,12 @@ func ParseTLSKeyLog(text string) (*TLSKeyLog, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		if strings.HasSuffix(line, `\`) {
+			line = strings.TrimSpace(strings.TrimSuffix(line, `\`))
+			if line == "" {
+				continue
+			}
+		}
 		f := strings.Fields(line)
 		if len(f) != 3 {
 			return nil, fmt.Errorf("invalid TLS key log entry")
@@ -1214,6 +1220,9 @@ func (f *binFlow) deliverTLS(dir int, parent *ProtocolEvent) {
 		case f.ftp != nil && f.ftp.encrypted:
 			t.child.protocol, t.child.ftp = "ftp", &binFTP{}
 			f.ftp = nil
+		}
+		if t.child.protocol == "" && t.alpn == "h2" && t.client >= 0 {
+			t.child.protocol, t.child.h2 = "http2", newBinHTTP2(t.client)
 		}
 
 	}
