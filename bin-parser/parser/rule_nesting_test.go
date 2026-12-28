@@ -1,11 +1,13 @@
 package parser
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yaklang/shark/bin-parser/parser/base"
+	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 )
 
 // nestedBER wraps one INTEGER in the given number of SEQUENCE elements.
@@ -63,4 +65,36 @@ Package:
 
 	_, err = rule.Parse([]byte(strings.Repeat("\x01", 200)+"\x00"), nil)
 	require.ErrorContains(t, err, "rule nesting exceeds")
+}
+
+func TestTypeAliasChainIsBounded(t *testing.T) {
+	chain := func(aliases int) string {
+		var rule strings.Builder
+		for i := range aliases {
+			fmt.Fprintf(&rule, "T%d: T%d\n", i, i+1)
+		}
+		fmt.Fprintf(&rule, "T%d: uint8\nPackage:\n  Value: T0\n", aliases)
+		return rule.String()
+	}
+	for _, tc := range []struct {
+		name, source string
+		bounded      bool
+	}{
+		{"short chain", chain(20), false},
+		{"long chain", chain(100), true},
+		{"cycle", "A: B\nB: A\nPackage:\n  Value: A\n", true},
+		{"self reference", "A: A\nPackage:\n  Value: A\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, err := base.CompileRule([]byte(tc.source))
+			require.NoError(t, err)
+			node, err := rule.Parse([]byte{7}, nil)
+			if tc.bounded {
+				require.ErrorContains(t, err, "type reference chain exceeds")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"Package": map[string]any{"Value": uint8(7)}}, stream_parser.NodeToMap(node))
+		})
+	}
 }

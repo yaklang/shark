@@ -64,6 +64,30 @@ func TestReadBitsAcrossGrowthSteps(t *testing.T) {
 	}
 }
 
+func TestAtEndKeepsPosition(t *testing.T) {
+	reader := NewBitReader(iotest.OneByteReader(bytes.NewReader([]byte{0xab, 0xcd, 0xef})))
+	for _, want := range []struct {
+		bits uint64
+		data byte
+	}{{4, 0xa}, {8, 0xbc}, {8, 0xde}, {4, 0xf}} {
+		for range 2 {
+			end, err := reader.AtEnd()
+			require.NoError(t, err)
+			require.False(t, end)
+		}
+		data, err := reader.ReadBits(want.bits)
+		require.NoError(t, err)
+		require.Equal(t, []byte{want.data}, data)
+	}
+	end, err := reader.AtEnd()
+	require.NoError(t, err)
+	require.True(t, end)
+
+	failure := errors.New("source failed")
+	_, err = NewBitReader(iotest.ErrReader(failure)).AtEnd()
+	require.ErrorIs(t, err, failure)
+}
+
 func TestReadRemaining(t *testing.T) {
 	reader := NewBitReader(bytes.NewReader([]byte{0xab, 0xcd}))
 	require.NoError(t, reader.Backup())

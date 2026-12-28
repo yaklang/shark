@@ -3,6 +3,7 @@ package parser
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -52,35 +53,107 @@ Package:
 	require.Equal(t, [2]uint64{4, 16}, stream_parser.GetNodeResultPos(body))
 }
 
-// Without a boundary or remaining input, repeating the field cannot progress.
-func TestRepeatedUnboundedFieldTerminates(t *testing.T) {
-	for name, source := range map[string]string{
-		"list": `
+// A plain reader must give the same result as input of known length.
+func TestUnboundedInputMatchesBoundedInput(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"optional trailing fields", `
+Package:
+  Body: raw
+  Trailer: raw
+  Comment: string
+`},
+		{"list of fields", `
 Package:
   Items:
     list: true
     Item: raw
-`,
-		"counted list": `
+`},
+		{"list of structures with optional fields", `
+Package:
+  Items:
+    list: true
+    Item:
+      Body: raw
+      Trailer: raw
+`},
+		{"list of sized structures", `
+Package:
+  Items:
+    list: true
+    Item:
+      Size: uint8
+      Body:
+        type: raw
+        length-from-field: ../Size
+`},
+		{"counted list", `
+Package:
+  Count: uint8
+  Items:
+    list: true
+    list-length-from-field: ../Count
+    Item:
+      Size: uint8
+      Body:
+        type: raw
+        length-from-field: ../Size
+`},
+		{"list before a trailing field", `
+Package:
+  Items:
+    list: true
+    exception-plan: stopList
+    Item:
+      Size: uint8
+      Body:
+        type: raw
+        length-from-field: ../Size
+  Trailer: raw
+`},
+	} {
+		for _, wire := range []string{"", "\x01", "\x01a", "\x01\x01a", "\x02\x01a\x02bc", "\x03\x01a\x02bc", "\x01a\x09b"} {
+			t.Run(fmt.Sprintf("%s/%q", tc.name, wire), func(t *testing.T) {
+				rule, err := base.CompileRule([]byte(tc.source))
+				require.NoError(t, err)
+				bounded, boundedErr := rule.Parse([]byte(wire), nil)
+				root, err := parseUnbounded(t, tc.source, []byte(wire))
+				if boundedErr != nil {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, stream_parser.NodeToMap(bounded), stream_parser.NodeToMap(root))
+			})
+		}
+	}
+}
+
+func TestUnboundedCountedListEndsEarly(t *testing.T) {
+	_, err := parseUnbounded(t, `
 Package:
   Count: uint32
   Items:
     list: true
     list-length-from-field: ../Count
     Item: raw
-`,
-		"operator loop": `
+`, []byte{0xff, 0xff, 0xff, 0xff, 1, 2})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.ErrorContains(t, err, "list ended after 1 of")
+}
+
+// Rule code asks for the remaining space, which a plain reader cannot know. An
+// element without any input ends the loop.
+func TestUnboundedOperatorLoopTerminates(t *testing.T) {
+	for name, item := range map[string]string{"field": " raw", "structure": "\n      Body: raw", "computed result": "\n      out: \"1\"\n      Body: raw"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseUnbounded(t, `
 Package:
   Items:
     list: true
     operator: |
       for this.GetRemainingSpace() > 0 { this.NewElement().Process() }
-    Item: raw
-`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := parseUnbounded(t, source, []byte{0xff, 0xff, 0xff, 0xff, 1, 2})
-			require.ErrorContains(t, err, "EOF")
+    Item:`+item+"\n", []byte{1, 2})
+			require.ErrorContains(t, err, "no result")
 		})
 	}
 }

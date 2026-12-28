@@ -84,7 +84,6 @@ func (yakNode *operatorNode) TryProcessSubNode(name string) (result any, respons
 	}
 	response["Recovery"] = func() {
 		deferFun(true)
-		nodeChanging(yakNode.origin)
 		yakNode.origin.Children = yakNode.origin.Children[:len(yakNode.origin.Children)-1]
 	}
 	if err != nil {
@@ -198,7 +197,6 @@ func (yakNode *operatorNode) Skip(count uint64, name string) {
 }
 
 func (yakNode *operatorNode) SetChildren(nodes []*operatorNode) {
-	readLive(yakNode.origin)
 	yakNode.origin.Children = nil
 	for _, node := range nodes {
 		yakNode.origin.Children = append(yakNode.origin.Children, node.origin)
@@ -216,7 +214,7 @@ func (yakNode *operatorNode) GetChildren() []*operatorNode {
 func (yakNode *operatorNode) GetCfg(k string) any {
 	node := yakNode.origin
 
-	return exposeNode(node, node.Cfg.GetItem(k))
+	return node.Cfg.GetItem(k)
 }
 func (yakNode *operatorNode) Result() any {
 	node := yakNode.origin
@@ -281,7 +279,6 @@ func (yakNode *operatorNode) TryProcessByType(datas ...string) (result any, resp
 	}
 	response["Recovery"] = func() {
 		deferFun(true)
-		nodeChanging(yakNode.origin)
 		yakNode.origin.Children = yakNode.origin.Children[:len(yakNode.origin.Children)-1]
 	}
 	if err != nil {
@@ -340,7 +337,6 @@ func (yakNode *operatorNode) GetSubNode(name string) *operatorNode {
 func (yakNode *operatorNode) SetCfg(k string, v any) {
 	node := yakNode.origin
 
-	cfgChanging(node, k)
 	node.Cfg.SetItem(k, v)
 }
 func (yakNode *operatorNode) NewSubNode(datas ...any) *operatorNode {

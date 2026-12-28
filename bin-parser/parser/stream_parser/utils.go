@@ -670,34 +670,25 @@ func parseLengthByLengthConfig(node *base.Node) (uint64, bool, error) {
 
 	var currentNodeLength uint64
 	consumedLength := calcNodeConsumedLength
-	legacy := node.Ctx != nil && node.Ctx.GetBool("parseConsumedLengthLegacy")
-	if legacy {
+	if node.Ctx != nil && node.Ctx.GetBool("parseConsumedLengthLegacy") {
 		consumedLength = calcNodeConsumedLengthLegacy
 	}
 	startField := parentNode.Cfg.GetString(CfgLengthForStartField)
-	var finished *listProgress
-	if n := len(parentNode.Children); !legacy && startField == "" && node.Name != "" && n > 0 && parentNode.Children[n-1] == node {
-		finished = finishedElements(parentNode)
+	var startN = -1
+	for i, sub := range parentNode.Children {
+		if sub.Name == startField {
+			startN = i
+			break
+		}
 	}
-	if finished != nil && finished.count == len(parentNode.Children)-1 {
-		currentNodeLength = finished.bits
-	} else {
-		var startN = -1
-		for i, sub := range parentNode.Children {
-			if sub.Name == startField {
-				startN = i
-				break
-			}
+	for i, sub := range parentNode.Children {
+		if sub == node {
+			break
 		}
-		for i, sub := range parentNode.Children {
-			if sub == node {
-				break
-			}
-			if i < startN {
-				continue
-			}
-			currentNodeLength += consumedLength(sub)
+		if i < startN {
+			continue
 		}
+		currentNodeLength += consumedLength(sub)
 	}
 	if currentNodeLength > parentLength {
 		return 0, false, fmt.Errorf("consumed length %d exceeds parent boundary %d", currentNodeLength, parentLength)
@@ -796,9 +787,9 @@ func CalcNodeConsumedLength(node *base.Node) uint64 {
 	return calcNodeConsumedLength(node)
 }
 
-// Reads are live: rule operators and output expressions can replace a
-// previously parsed node's configuration or children. Only the finished
-// elements of a list being parsed are totalled once; see finishedElements.
+// Keep every read live: rule operators and output expressions can replace a
+// previously parsed node's configuration or children. Memoizing completed
+// subtrees would change those semantics, including after a failed transaction.
 // The result lookup also determines presence: a present nil result is not an
 // unparsed node, and an explicit consumed-bits value shadows its result span.
 func calcNodeConsumedLength(node *base.Node) uint64 {
@@ -812,12 +803,7 @@ func calcNodeConsumedLength(node *base.Node) uint64 {
 		return position[1] - position[0]
 	}
 	var length uint64
-	children := node.Children
-	if finished := finishedElements(node); finished != nil {
-		length = finished.bits
-		children = children[finished.count:]
-	}
-	for _, child := range children {
+	for _, child := range node.Children {
 		length += calcNodeConsumedLength(child)
 	}
 	return length

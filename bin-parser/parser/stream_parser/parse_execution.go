@@ -23,13 +23,7 @@ type parseExecution struct {
 
 func (p *parseExecution) mode() string                         { return ParserMode }
 func (p *parseExecution) parseStruct(*base.Node) (bool, error) { return false, nil }
-func (p *parseExecution) parseNode(n *base.Node) error {
-	// Another parser receives the raw node, just like exposed rule values.
-	if s := p.parser.state; s != nil && s.lists != nil && n.Cfg.GetString("parser") != "default" {
-		readLive(n)
-	}
-	return n.Parse(p.reader)
-}
+func (p *parseExecution) parseNode(n *base.Node) error         { return n.Parse(p.reader) }
 
 func (p *parseExecution) parseTerminal(node *base.Node) error {
 	d, data := p.parser, p.reader
@@ -55,11 +49,15 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 			if err != nil {
 				return fmt.Errorf("get node length error: %w", err)
 			}
+			if length == 0 {
+				return nil
+			}
 			var buf []byte
 			if bounded {
 				buf, err = data.ReadBits(length)
 			} else {
-				buf, length, err = p.readUnbounded()
+				// Only the source knows where this field ends.
+				buf, length, err = data.ReadRemaining()
 			}
 			if err != nil {
 				return fmt.Errorf("read bits error: %w", err)
@@ -164,28 +162,11 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 	}
 }
 
-// readUnbounded gives a field that no length limits the rest of the input. Only
-// the first such field may be empty: a rule repeating it would never finish.
-func (p *parseExecution) readUnbounded() ([]byte, uint64, error) {
-	data, bits, err := p.reader.ReadRemaining()
-	if err != nil {
-		return nil, 0, err
-	}
-	if s := p.parser.state; s != nil {
-		if bits == 0 && s.drained {
-			return nil, 0, io.EOF
-		}
-		s.drained = true
-	}
-	return data, bits, nil
-}
-
 func (p *parseExecution) backup() error {
 	d, data := p.parser, p.reader
 	d.bpPos = append(d.bpPos, d.ctx.GetUint64("pointer"))
 	writer := d.ctx.GetItem("writer").(*base.BitWriter)
 	d.bpOut = append(d.bpOut, writer.Snapshot())
-	d.bpDrained = append(d.bpDrained, d.state != nil && d.state.drained)
 	return data.Backup()
 }
 
@@ -203,12 +184,8 @@ func (p *parseExecution) recovery() error {
 	if err := writer.Restore(writerState); err != nil {
 		return fmt.Errorf("restore output writer: %w", err)
 	}
-	if d.state != nil {
-		d.state.drained = d.bpDrained[len(d.bpDrained)-1]
-	}
 	d.bpPos = d.bpPos[:len(d.bpPos)-1]
 	d.bpOut = d.bpOut[:len(d.bpOut)-1]
-	d.bpDrained = d.bpDrained[:len(d.bpDrained)-1]
 	return data.Recovery()
 }
 
@@ -219,6 +196,5 @@ func (p *parseExecution) popBackup() error {
 	}
 	d.bpPos = d.bpPos[:len(d.bpPos)-1]
 	d.bpOut = d.bpOut[:len(d.bpOut)-1]
-	d.bpDrained = d.bpDrained[:len(d.bpDrained)-1]
 	return data.PopBackup()
 }
