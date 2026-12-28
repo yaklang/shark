@@ -71,10 +71,9 @@ type TrafficFlow struct {
 	IsIpv6                 bool
 	IsEthernetLinkLayer    bool
 	IsIpv4                 bool
-	// These fit the padding after the bools. With its 8-byte malloc header a
-	// flow fills the 768-byte size class; any growth costs 128 bytes per flow.
-	recordPending bool   // a FIN record waits in pool.lingering
-	vlan          uint16 // outermost 802.1Q ID
+	vlan                   uint16 // outermost 802.1Q ID
+	recordIndex            int    // one-based heap position, zero when no FIN record is pending
+	recordDue              int64
 }
 
 // HTTP pairing state exists only for flows recognized by WithHTTPFlow.
@@ -353,8 +352,8 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 		t.pool.reassemblyFailure("TCP stream closed by a reassembly resource limit")
 	}
 	t.flushFrame()
-	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil {
-		t.closeRecord(conf.flowRecords, reason)
+	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil && len(conf.flowRecords.handlers) > 0 {
+		t.closeRecord(reason)
 	}
 	if t.onCloseHandler != nil {
 		t.onCloseHandler(reason, t)
@@ -362,8 +361,12 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 }
 
 // Release detaches a flow from its pool. The flow and its connections must not
-// be used afterwards.
+// be used afterwards. Call outside pool callbacks.
 func (t *TrafficFlow) Release() {
+	p := t.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t.finishRecord()
 	t.discardOpening()
 	if t.closeNotified.CompareAndSwap(false, true) {
 		t.pool.liveFlows().Add(-1)

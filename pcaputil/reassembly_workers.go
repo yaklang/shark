@@ -414,44 +414,46 @@ func (d *tcpWorkers) flushLoop() {
 	defer close(d.timerDone)
 	t := time.NewTicker(d.root.options.WorkerFlushInterval)
 	defer t.Stop()
+	interval := min(100*time.Millisecond, d.root.options.IdleTimeout/2)
+	var nextExpiry time.Time
+	batch := recordBatch{}
 	for {
+		var now time.Time
 		select {
 		case <-d.stop:
 			return
-		case <-t.C:
+		case now = <-t.C:
 		}
 		d.mu.Lock()
 		for _, w := range d.workers {
 			d.publish(w)
 		}
-		if !d.root.options.captureReplay {
-			d.expire()
+		if !d.root.options.captureReplay && !now.Before(nextExpiry) {
+			nextExpiry = now.Add(interval)
+			batch = d.expire(batch)
 		}
 		d.mu.Unlock()
+		if len(batch) != 0 {
+			batch = batch.emit(d.root.liveRecords.Load())
+		}
 	}
 }
 
-// expire retires idle flows and delivers FIN records past their grace period
+// expire retires idle flows and collects FIN records past their grace period
 // on live capture, as the single pool's expiry ticker does. Called with d.mu
 // held.
-func (d *tcpWorkers) expire() {
+func (d *tcpWorkers) expire(batch recordBatch) recordBatch {
 	// Expiry during a backlog would mistake scheduling delay for TCP idle
 	// time. Only expire when all accepted packets have completed.
 	idle := d.stats.accepted.Load() == d.stats.processed.Load() && time.Since(d.lastSubmit) >= d.root.options.IdleTimeout
-	now := time.Now().UnixNano()
 	for _, w := range d.workers {
 		// A worker with queued packets may still hold a flow's final ACK.
-		if w.submitted != w.completed.Load() {
+		if (!idle && !w.pool.hasLingering.Load()) || w.submitted != w.completed.Load() {
 			continue
 		}
-		w.pool.mu.Lock()
-		if idle {
-			w.pool.flowCache.expire()
-			w.pool.retireFlows()
-		}
-		w.pool.flushRecords(now)
-		w.pool.mu.Unlock()
+		batch = w.pool.expireLive(batch, idle)
 	}
+	return batch
 }
 
 func (d *tcpWorkers) run(w *tcpWorker) {
