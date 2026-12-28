@@ -63,12 +63,12 @@ func tlsHello(body []byte, client bool, limits ...int) (*tlsHelloView, error) {
 		return bad()
 	}
 	p += 2
+	count := 0
 	if len(limits) > 0 {
 		// Validate the whole extension vector before admitting its collection.
 		// The fixed bitset detects duplicate 16-bit types without allocating
 		// the output map/order or retaining a rejected Hello as retry state.
 		var seen [1024]uint64
-		count := 0
 		var psk, versions, modes []byte
 		var certificatePSK tlsCertificatePSKHelloExtensions
 		for q := p; q < len(body); {
@@ -121,7 +121,10 @@ func tlsHello(body []byte, client bool, limits ...int) (*tlsHelloView, error) {
 			return nil, protocolError(ErrResourceExceeded, "TLS hello extension count")
 		}
 	}
-	h.ext = map[uint16][]byte{}
+	h.ext = make(map[uint16][]byte, count)
+	if count > 0 {
+		h.order = make([]uint16, 0, count)
+	}
 	for p < len(body) {
 		if len(body)-p < 4 {
 			return bad()
@@ -258,15 +261,9 @@ func tlsClientShares(v []byte) (map[uint16]bool, error) {
 
 // Validate the HRR branch separately from the final ServerHello. This remains a
 // passive record decoder, not a certificate or PSK-binder verifier (RFC 8446 4.1).
-func (t *binTLS) observeHello(dir int, typ byte, body []byte, limits ...int) (bool, error) {
-	h, err := tlsHello(body, typ == 1, limits...)
-	if err != nil {
-		return false, err
-	}
+func (t *binTLS) observeHello(dir int, typ byte, body []byte, h *tlsHelloView, limits ...int) (bool, error) {
+	// applyHandshakeMessage already validated this exact Hello and its extensions.
 	bad := func(why string) (bool, error) { return false, protocolError(ErrMalformedMessage, "TLS retry: "+why) }
-	if err := tlsHelloExtensionStructure(h, typ == 1); err != nil {
-		return false, err
-	}
 	if typ == 2 {
 		if err := tls13ServerHelloLocations(body, h); err != nil {
 			return false, err

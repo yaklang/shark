@@ -8,6 +8,7 @@ import (
 	"github.com/yaklang/shark/internal/utils"
 	"github.com/yaklang/shark/internal/omap"
 	"github.com/yaklang/shark/internal/codec"
+	"github.com/yaklang/pcap"
 	"net"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ var captureDaemonCache = utils.NewTTLCache[*daemonCache](30 * time.Second)
 func init() {
 	captureDaemonCache.SetExpirationCallback(func(key string, value *daemonCache) {
 		log.Debugf("captureDaemonCache %s is expired", key)
-		value.handler.close()
+		value.close()
 	})
 }
 
@@ -128,6 +129,13 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		if conf.mock != nil {
 			operation = conf.mock
 		} else {
+			// A read that blocks in libpcap holds up close until a packet
+			// arrives. Wait in slices as long as BlockForever's buffering.
+			defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
+				if o.Timeout <= 0 {
+					o.Timeout = -pcap.BlockForever
+				}
+			})
 			pcapHandler, err := OpenIfaceLive(dev, defLiveOpts...)
 			if err != nil {
 				return "", nil, err
@@ -141,10 +149,13 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 				return "", nil, utils.Errorf("SetBPFFilter failed: %v", err)
 			}
 		}
+		daemonCtx, cancel := context.WithCancel(context.Background())
 		daemon := &daemonCache{
 			handler:            operation,
 			registeredHandlers: omap.NewOrderedMap(make(map[string]*pcapPacketHandlerContext)),
 			startOnce:          new(sync.Once),
+			ctx:                daemonCtx,
+			cancel:             cancel,
 		}
 		notifyNetInterfaceCreated(conf, operation)
 
@@ -161,8 +172,7 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 				packetSource.NoCopy = true
 				// Stateful protocol parsing owns TCP application framing; a segment is not a datagram.
 				packetSource.DecodeStreamsAsDatagrams = conf.binParser == nil
-				//source := packetSource.PacketsCtx(conf.Context)
-				source := packetSource.Packets()
+				source := daemon.packets(packetSource)
 
 				go func() {
 					idleTimer := time.NewTimer(3 * time.Second)

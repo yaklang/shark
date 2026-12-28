@@ -168,12 +168,49 @@ func TestPostgresDataRowsDisabled(t *testing.T) {
 	}
 }
 
-func TestWithPostgreSQLDataRows(t *testing.T) {
-	steps := []sessionStep{
+func pgRowQuerySteps() []sessionStep {
+	return []sessionStep{
 		{0, pgSessionUntyped(196608, []byte("user\x00m2\x00\x00"))}, {1, pgSessionMsg('Z', []byte("I"))}, {0, pgSessionMsg('Q', []byte("SELECT 1\x00"))},
 		{1, pgRowMessages(pgSessionMsg('T', pgSizeColumns(1)), pgRow("1"), pgSessionMsg('C', []byte("SELECT 1\x00")), pgSessionMsg('Z', []byte("I")))},
 	}
-	pcap := sessionTestPCAP(t, steps, 5432, 0, false, false)
+}
+
+func TestWithSessionPostgreSQLDataRows(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options []ProtocolSessionOption
+		rows    int
+	}{
+		{"default", nil, 1},
+		{"disabled", []ProtocolSessionOption{WithSessionPostgreSQLDataRows(false)}, 0},
+		{"re-enabled", []ProtocolSessionOption{WithSessionPostgreSQLDataRows(false), WithSessionPostgreSQLDataRows(true)}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []ProtocolSessionOption{WithSessionTransport("tcp"), WithSessionPorts(12345, 5432)}
+			s, err := NewProtocolSessionWithOptions(DefaultParserBudget(), append(opts, tc.options...)...)
+			require.NoError(t, err)
+			defer s.Close("done")
+			rows, others := 0, 0
+			for i, step := range pgRowQuerySteps() {
+				out := s.Feed(step.dir, time.Unix(1, int64(i)), step.wire)
+				require.Nil(t, out.Err)
+				for _, e := range out.Events {
+					require.Equal(t, "decoded", e.Status)
+					if isPostgresRow(e) {
+						rows++
+					} else {
+						others++
+					}
+				}
+			}
+			require.Equal(t, tc.rows, rows)
+			require.Equal(t, 6, others)
+		})
+	}
+}
+
+func TestWithPostgreSQLDataRows(t *testing.T) {
+	pcap := sessionTestPCAP(t, pgRowQuerySteps(), 5432, 0, false, false)
 	for _, tc := range []struct {
 		name    string
 		options []CaptureOption

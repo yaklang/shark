@@ -410,11 +410,18 @@ func (s *binSMB2) consumeFrom(dir int, raw []byte, max int) (map[string]any, err
 	}
 	info := cmds[0]
 	info["Context Level"] = "observed"
-	names := make([]string, 0, len(cmds))
-	links := smb2RequestLinks(cmds)
+	var names []string
+	var links []smb2CompoundLink
+	if len(cmds) > 1 {
+		names = make([]string, len(cmds))
+		links = smb2RequestLinks(cmds)
+	}
 	for index, c := range cmds {
 		name, _ := c["Packet Name"].(string)
-		names = append(names, name)
+		var link smb2CompoundLink
+		if links != nil {
+			names[index], link = name, links[index]
+		}
 		if s.dialect != 0 {
 			// Connection observations are not a field in this command. In
 			// particular, never overwrite the current NEGOTIATE's wire value.
@@ -424,7 +431,7 @@ func (s *binSMB2) consumeFrom(dir int, raw []byte, max int) (map[string]any, err
 				c["Version Name"] = smb2DialectName(s.dialect)
 			}
 		}
-		if err := s.associateCommand(c, max, dir, links[index]); err != nil {
+		if err := s.associateCommand(c, max, dir, link); err != nil {
 			return nil, err
 		}
 		if name == "NEGOTIATE" && c["Response"] == true && c["Status"] == uint32(0) {
