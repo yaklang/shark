@@ -169,11 +169,8 @@ func (t *TrafficFlow) AutoTriggerHTTPFlow(handle func(*TrafficFlow, *http.Reques
 		req, stashed := shift(&h.requests), shift(&h.responses)
 		rsp := stashed.Response
 		rsp.Request = req
-		if req != nil && rsp != nil {
-			if offset := codec.Atoi(rsp.Header.Get(tsconst)); offset > 0 {
-				rsp.Header.Del(tsconst)
-				*req = *req.WithContext(context.WithValue(req.Context(), responseTimeKey{}, stashed.time))
-			}
+		if req != nil && !stashed.time.IsZero() {
+			*req = *req.WithContext(context.WithValue(req.Context(), responseTimeKey{}, stashed.time))
 		}
 
 		handle(t, req, rsp)
@@ -397,8 +394,11 @@ func (t *TrafficFlow) StashHTTPResponse(rsp *http.Response) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	stashed := stashedResponse{Response: rsp}
-	if conn := t.GetHTTPResponseConnection(); conn != nil && rsp != nil {
-		stashed.time = conn.timestamps.at(codec.Atoi(rsp.Header.Get(tsconst)))
+	if rsp != nil && rsp.Header.Get(tsconst) != "" {
+		if conn := t.GetHTTPResponseConnection(); conn != nil {
+			stashed.time = conn.timestamps.at(codec.Atoi(rsp.Header.Get(tsconst)))
+		}
+		rsp.Header.Del(tsconst)
 	}
 	h.responses = append(h.responses, stashed)
 }
