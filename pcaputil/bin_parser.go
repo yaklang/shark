@@ -687,6 +687,8 @@ type BinParserConfig struct {
 	// DisableCrossTransportSync disables synchronizing TCP workers before
 	// UDP protocol dispatch (for consumers that do not correlate RTSP/SIP media).
 	DisableCrossTransportSync bool
+	// DisablePostgreSQLDataRows leaves PostgreSQL result rows out of the events.
+	DisablePostgreSQLDataRows bool
 	TFTPFileAuto              bool
 	FTPFileBytesLimit         int
 	// DecodeDNP3ReadPoints opts into bounded class READ/static point observations.
@@ -1891,6 +1893,16 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		if spec == nil {
 			f.stop(dir, wire, "context-required", "protocol recognized, but no supported exact profile for this phase")
 			return
+		}
+		if a.config.DisablePostgreSQLDataRows && f.omitPostgresRow(dir, wire[:n], spec) {
+			a.ids.Add(1) // other events keep the IDs they have with rows
+			a.messages.Add(1)
+			a.messageBytes.Add(uint64(n))
+			d.offset += uint64(n)
+			d.pruneContributions(a)
+			wire = wire[n:]
+			d.ts = ts
+			continue
 		}
 		e := f.event(dir, wire[:n], "deferred", f.protocol)
 		e.Rule, e.Entry, e.plan = spec.rule, spec.entry, spec.plan

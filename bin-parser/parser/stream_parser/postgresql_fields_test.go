@@ -331,3 +331,43 @@ func TestPostgreSQLFieldsNestedResourceAndFormatLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgreSQLDataRowColumnsAgreesWithDecoder(t *testing.T) {
+	message := func(length int, body ...byte) []byte {
+		return append(binary.BigEndian.AppendUint32([]byte{'D'}, uint32(length)), body...)
+	}
+	row := message(19, 0, 3, 0, 0, 0, 1, 'x', 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0)
+	columns := func(n int) []byte {
+		body := binary.BigEndian.AppendUint16(nil, uint16(n))
+		return message(6+4*n, append(body, make([]byte, 4*n)...)...)
+	}
+	value := func(n int) []byte {
+		return message(10+n, append(binary.BigEndian.AppendUint32([]byte{0, 1}, uint32(n)), make([]byte, n)...)...)
+	}
+	wires := [][]byte{nil, row, message(6, 0, 0), message(4), columns(postgresqlFieldsMaxItems), columns(postgresqlFieldsMaxItems + 1), columns(65535), value(postgresqlFieldsMaxBytes - 11), value(postgresqlFieldsMaxBytes - 10)}
+	for i := range row {
+		wires = append(wires, row[:i], append(bytes.Clone(row), make([]byte, i)...))
+		for v := range 256 {
+			changed := bytes.Clone(row)
+			changed[i] = byte(v)
+			wires = append(wires, changed)
+		}
+	}
+	accepted := 0
+	for _, wire := range wires {
+		n, ok := PostgreSQLDataRowColumns(wire)
+		_, info, err := decodePostgreSQLFields(wire, "backend")
+		if want := err == nil && info["Message Name"] == "DataRow"; ok != want {
+			t.Fatalf("%x: ok=%v, decoder: %v", wire[:min(len(wire), 32)], ok, err)
+		}
+		if ok {
+			accepted++
+			if values := info["Values"].([]map[string]any); n != len(values) {
+				t.Fatalf("%x: %d columns, want %d", wire[:min(len(wire), 32)], n, len(values))
+			}
+		}
+	}
+	if accepted < 5 {
+		t.Fatalf("only %d rows accepted", accepted)
+	}
+}
