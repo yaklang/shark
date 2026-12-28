@@ -182,10 +182,36 @@ func probeKafka(w []byte, limit int) ProbeResult {
 	// more request bytes resolve the ambiguity. Real Kafka requests with
 	// this prefix can be admitted once they extend beyond the short H2 frame.
 	h2Size := size >> 8
-	if w[3] == 4 && w[4] == 0 && binary.BigEndian.Uint32(w[5:9]) == 0 && h2Size%6 == 0 && len(w) <= 9+h2Size {
-		return probeNeed("kafka", "ambiguous-settings", len(w), min(limit, 10+h2Size))
+	if w[3] == 4 && w[4] == 0 && binary.BigEndian.Uint32(w[5:9]) == 0 && h2Size%6 == 0 && kafkaAmbiguousH2ServerPreface(w, 9+h2Size, 4+size) {
+		return probeNeed("kafka", "ambiguous-settings", len(w), min(limit, max(10+h2Size, len(w)+1)))
 	}
 	return probeAccept("kafka", kafkaSessionAPIName(int16(api)), 88)
+}
+
+func kafkaAmbiguousH2ServerPreface(w []byte, off, kafkaTotal int) bool {
+	if len(w) <= off {
+		return true
+	}
+	if len(w) >= kafkaTotal {
+		return false
+	}
+	firstOff := off
+	for off < len(w) {
+		if len(w)-off < 9 {
+			return off > firstOff
+		}
+		flen := int(w[off])<<16 | int(w[off+1])<<8 | int(w[off+2])
+		ftyp, fflags := w[off+3], w[off+4]
+		fstream := binary.BigEndian.Uint32(w[off+5:off+9]) & 0x7fffffff
+		valid := fstream == 0 && ((ftyp == 4 && ((fflags == 0 && flen%6 == 0) || (fflags == 1 && flen == 0))) ||
+			(ftyp == 8 && fflags == 0 && flen == 4) ||
+			(ftyp == 6 && (fflags&^1) == 0 && flen == 8))
+		if !valid {
+			return false
+		}
+		off += 9 + flen
+	}
+	return true
 }
 
 func (f *binFlow) frameKafka(dir int, w []byte) (int, *binSpec, error) {

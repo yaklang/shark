@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "policy_note": "Keep all downloaded third-party public captures in an untracked staging directory outside Git. Never commit raw external PCAPs directly into yaklang/shark; slice and synthesize minimal clean reproducers when fixing bugs.",
+  "batches": [
+    {
+      "batch_id": "batch-1-enterprise-contracts",
+      "phase": "Week 1-2",
+      "goal": "Enterprise domain protocols (DNS, DHCP, Kerberos, LDAP, SMB/DCE-RPC, HTTP, TLS) and object export contracts",
+      "sources": [
+        {
+          "id": "unit42-wireshark-tutorials",
+          "name": "Palo Alto Networks Unit 42 Wireshark Tutorials",
+          "url": "https://github.com/PaloAltoNetworks/Unit42-Wireshark-tutorials",
+          "archive_password": "infected",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Official Unit 42 write-ups and extracted object hashes",
+          "redistribution_policy": "staging-only-malware-isolated"
+        },
+        {
+          "id": "pcap-attack",
+          "name": "sbousseaden/PCAP-ATTACK Post-Exploitation Samples",
+          "url": "https://github.com/sbousseaden/PCAP-ATTACK",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "MITRE ATT&CK tactic mapping + Zeek/tshark differential check",
+          "redistribution_policy": "staging-only-malware-isolated"
+        },
+        {
+          "id": "malware-traffic-analysis",
+          "name": "Malware-Traffic-Analysis.net Multi-Host Traces",
+          "url": "https://www.malware-traffic-analysis.net/index.html",
+          "archive_password": "check-site-about-page",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Published incident reports and IOC timelines",
+          "redistribution_policy": "staging-only-malware-isolated"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-2-engine-edge-cases",
+      "phase": "Week 3-4",
+      "goal": "TCP stream gaps, out-of-order reassembly, IPv6 extensions, tunnel nesting, and multi-transaction framing",
+      "sources": [
+        {
+          "id": "zeek-btest-traces",
+          "name": "Zeek Testing btest Traces (>50 protocols)",
+          "url": "https://github.com/zeek/zeek/tree/master/testing/btest/Traces",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Zeek btest baseline logs",
+          "redistribution_policy": "staging-only"
+        },
+        {
+          "id": "suricata-verify",
+          "name": "OISF Suricata-Verify Multi-Flow & Stream-Gap Captures",
+          "url": "https://github.com/OISF/suricata-verify",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Suricata verify expected EVE JSON assertions",
+          "redistribution_policy": "staging-only"
+        },
+        {
+          "id": "arkime-moloch-tests",
+          "name": "Moloch / Arkime Test PCAPs",
+          "url": "https://github.com/aol/moloch/tree/master/tests/pcap",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Session metadata assertions + Zeek/tshark oracle",
+          "redistribution_policy": "staging-only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-3-production-scale-and-ot",
+      "phase": "Week 5+",
+      "goal": "High-concurrency flow tables (65k limit), background chatter, OT/ICS mixed networks, and long-running IoT sessions",
+      "sources": [
+        {
+          "id": "netresec-maccdc-wrccdc",
+          "name": "MACCDC (2011/2012) & WRCCDC Cyber Defense Full-Network Captures",
+          "url": "https://www.netresec.com/?page=PcapFiles",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Zeek + tshark differential oracle & Golden Digest soak baseline",
+          "redistribution_policy": "staging-only"
+        },
+        {
+          "id": "4sics-ics-pcap",
+          "name": "automayt/ICS-pcap (4SICS Geek Lounge ~200 MB OT+IT Mix)",
+          "url": "https://github.com/automayt/ICS-pcap",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Bundled Bro/Zeek logs per PCAP directory in repository",
+          "redistribution_policy": "staging-only"
+        },
+        {
+          "id": "stratosphere-iot23",
+          "name": "Stratosphere Laboratory IoT-23 Individual Scenarios",
+          "url": "https://www.stratosphereips.org/datasets-iot23",
+          "payload_scope": "l7-full-payload",
+          "ground_truth": "Bundled labeled Zeek conn.log per scenario",
+          "redistribution_policy": "staging-only"
+        },
+        {
+          "id": "mawi-wide-backbone",
+          "name": "MAWI Working Group WIDE Transit Link Traces (L2-L4 Stress Only)",
+          "url": "https://mawi.wide.ad.jp/mawi/",
+          "payload_scope": "l2-l4-truncated-headers",
+          "ground_truth": "L2-L4 decapsulation, IPv6/fragmentation & 65k flow eviction stability (research-only)",
+          "redistribution_policy": "research-only-never-redistribute"
+        }
+      ]
+    }
+  ]
+}

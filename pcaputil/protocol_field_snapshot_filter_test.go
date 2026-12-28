@@ -173,3 +173,51 @@ func TestExplicitPartialFieldScopeSurvivesEventNormalizationAndJSON(t *testing.T
 		require.False(t, filter.EvaluateSnapshots([]DisplayFieldSnapshot{snapshot}).Complete, "public edits and serialization cannot certify absent fields")
 	}
 }
+
+func TestDisplayFilterHasNegationAndFrameOriginOnLimitedPDU(t *testing.T) {
+	var nilFilter *DisplayFilter
+	require.False(t, nilFilter.HasNegation())
+
+	for _, tc := range []struct {
+		expr string
+		neg  bool
+	}{
+		{"http.response.code == 200", false},
+		{"frame.number == 1", false},
+		{"bgp.type and dns.qry.name", false},
+		{"not bgp.type", true},
+		{"bgp.type != 4", true},
+		{`http.host == "a" and not dns.qry.name`, true},
+		{`http.host == "a" or bgp.type != 1`, true},
+	} {
+		f, err := CompileDisplayFilter(tc.expr)
+		require.NoError(t, err)
+		require.Equal(t, tc.neg, f.HasNegation(), tc.expr)
+	}
+
+	frameSnap := DisplayFieldSnapshot{
+		Values: []DisplayFieldValue{
+			{Name: "frame.number", Value: uint64(1)},
+			{Name: "frame.len", Value: uint64(128)},
+		},
+	}
+	limitedSnap := DisplayFieldSnapshot{Completeness: "limited"}
+	snaps := []DisplayFieldSnapshot{frameSnap, limitedSnap}
+
+	for _, tc := range []struct {
+		expr              string
+		matched, complete bool
+	}{
+		{"frame.number == 1", true, true},
+		{"frame.number == 2", false, true},
+		{"frame.number != 2", true, true},
+		{"frame.number != 1", false, true},
+		{"http.response.code == 200", false, false},
+	} {
+		f, err := CompileDisplayFilter(tc.expr)
+		require.NoError(t, err)
+		res := f.EvaluateSnapshots(snaps)
+		require.Equal(t, tc.matched, res.Matched, tc.expr)
+		require.Equal(t, tc.complete, res.Complete, tc.expr)
+	}
+}

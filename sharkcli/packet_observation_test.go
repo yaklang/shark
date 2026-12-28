@@ -77,6 +77,39 @@ func TestStreamingPacketFieldBudgetIsExplicitAndCannotProveAbsence(t *testing.T)
 	require.ErrorContains(t, err, "display filter unavailable")
 }
 
+func TestStreamingDisplayFilterResilientForPositiveAndFailClosedForNegation(t *testing.T) {
+	frame := udpPacket(t, 9000, []byte("test"))
+	p := &capturedPacket{number: 1, data: frame, ci: gopacket.CaptureInfo{Length: len(frame), CaptureLength: len(frame)}, link: layers.LinkTypeEthernet, fieldsAtObservation: true, observedFieldBudget: 1}
+	e := &pcaputil.ProtocolEvent{ID: 11, Protocol: "bgp", Status: "decoded", Completeness: "message", Session: map[string]any{"Type": uint64(4)}}
+	for i := 0; i < 1000; i++ {
+		p.recordObservedPDU(e)
+	}
+	require.Len(t, p.observedFields, 1)
+	require.Equal(t, "limited", p.observedFields[0].Completeness)
+
+	// Positive filter on an unrelated protocol must not abort the scan.
+	posFilter, err := pcaputil.CompileDisplayFilter("http.response.code == 200")
+	require.NoError(t, err)
+	out, err := observedJSON(t, p, posFilter)
+	require.NoError(t, err)
+	require.Empty(t, out)
+
+	// Frame-origin filter evaluates cleanly despite a limited protocol snapshot on the same packet.
+	frameFilter, err := pcaputil.CompileDisplayFilter("frame.number == 1")
+	require.NoError(t, err)
+	out, err = observedJSON(t, p, frameFilter)
+	require.NoError(t, err)
+	require.NotEmpty(t, out)
+
+	// Negation filters must continue to fail closed on limited snapshots.
+	for _, expr := range []string{"not bgp.type", "bgp.type != 4"} {
+		negFilter, err := pcaputil.CompileDisplayFilter(expr)
+		require.NoError(t, err)
+		_, err = observedJSON(t, p, negFilter)
+		require.ErrorContains(t, err, "display filter unavailable", expr)
+	}
+}
+
 func TestStreamingRefusalReasonsSurviveEveryCarrierAndStatus(t *testing.T) {
 	for _, transport := range []string{"tcp", "udp", "network"} {
 		for _, status := range []string{"malformed", "incomplete", "context-required", "limited"} {

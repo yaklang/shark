@@ -90,6 +90,7 @@ func (b *reassemblyBudget) release(bytes, segments int) {
 type workerPacket struct {
 	evidence                      captureEvidence
 	captureLength, originalLength int
+	ipBytes                       int
 	data                          []byte
 	ts                            time.Time
 	link                          layers.LinkType
@@ -97,6 +98,7 @@ type workerPacket struct {
 	key                           flowKey
 	src, dst                      [16]byte
 	sport, dport                  uint16
+	window                        uint16
 	seq, ack                      uint32
 	flags                         uint8
 	macSrc, macDst                [6]byte
@@ -132,6 +134,10 @@ type tcpWorkers struct {
 	err             error // first error, bounded even during a flood
 	devices         []TCPDeviceCaptureStats
 	lastSubmit      time.Time
+	ftpSeen         bool
+	ftpControlDirty bool
+	ftpDataDirty    bool
+	ftpControlKeys  map[flowKey]struct{}
 }
 
 func (p *TrafficPool) startWorkers() {
@@ -267,9 +273,157 @@ func workerHash(k flowKey) uint64 {
 	return x ^ x>>31
 }
 
+func containsASCIIFold(haystack []byte, needle string) bool {
+	if len(needle) == 0 || len(haystack) < len(needle) {
+		return false
+	}
+	limit := len(haystack) - len(needle)
+	for i := 0; i <= limit; i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			c := haystack[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeFTPBannerPrefix(payload []byte) bool {
+	if len(payload) < 4 || payload[0] != '2' || payload[1] < '0' || payload[1] > '9' || payload[2] < '0' || payload[2] > '9' {
+		return false
+	}
+	head := payload[:min(len(payload), 256)]
+	return containsASCIIFold(head, "ftp") || containsASCIIFold(head, "filezilla")
+}
+
+func (p *workerPacket) tcpPayloadAndFlags() ([]byte, uint8) {
+	if !p.raw {
+		return p.data, p.flags
+	}
+	raw := p.data
+	if p.link == layers.LinkTypeEthernet && len(raw) >= 14 {
+		kind, offset := binary.BigEndian.Uint16(raw[12:14]), 14
+		for (kind == 0x8100 || kind == 0x88a8) && len(raw) >= offset+4 {
+			kind = binary.BigEndian.Uint16(raw[offset+2 : offset+4])
+			offset += 4
+		}
+		ip := raw[offset:]
+		if kind == 0x0800 && len(ip) >= 20 && ip[9] == 6 && binary.BigEndian.Uint16(ip[6:8])&0x3fff == 0 {
+			h := int(ip[0]&15) * 4
+			total := int(binary.BigEndian.Uint16(ip[2:4]))
+			end := len(ip)
+			if total >= h+20 && total < end {
+				end = total
+			}
+			if h >= 20 && end >= h+20 {
+				th := int(ip[h+12]>>4) * 4
+				if th >= 20 && h+th <= end {
+					return ip[h+th : end], ip[h+13]
+				}
+			}
+		}
+		if kind == 0x86dd && len(ip) >= 60 && ip[6] == 6 {
+			plen := int(binary.BigEndian.Uint16(ip[4:6]))
+			end := len(ip)
+			if 40+plen >= 60 && 40+plen < end {
+				end = 40 + plen
+			}
+			th := int(ip[40+12]>>4) * 4
+			if th >= 20 && 40+th <= end {
+				return ip[40+th : end], ip[40+13]
+			}
+		}
+	}
+	packet := gopacket.NewPacket(raw, captureLinkDecoder(p.link), gopacket.DecodeOptions{Lazy: true, NoCopy: true, DecodeStreamsAsDatagrams: false})
+	var tcp *layers.TCP
+	for _, layer := range packet.Layers() {
+		if inner, ok := layer.(*layers.TCP); ok {
+			tcp = inner
+		}
+	}
+	if tcp == nil {
+		return nil, 0
+	}
+	return tcp.Payload, tcpFlagByte(tcp)
+}
+
+func (d *tcpWorkers) hasCrossFlowProtocolSync() bool {
+	return d.root != nil && d.root.captureConf != nil && d.root.captureConf.binParser != nil && !d.root.captureConf.binParser.config.DisableCrossTransportSync
+}
+
+func (d *tcpWorkers) drainLocked() {
+	if d.closed || d.stats.accepted.Load() == d.stats.processed.Load() {
+		d.ftpControlDirty, d.ftpDataDirty = false, false
+		return
+	}
+	var finished sync.WaitGroup
+	barrier := &workerBatch{fence: &finished}
+	pending := 0
+	for _, w := range d.workers {
+		if w.submitted == w.completed.Load() {
+			continue
+		}
+		d.publish(w)
+		finished.Add(1)
+		pending++
+		w.queue <- barrier
+	}
+	d.ftpControlDirty, d.ftpDataDirty = false, false
+	if pending == 0 {
+		return
+	}
+	d.mu.Unlock()
+	finished.Wait()
+	d.mu.Lock()
+}
+
 func (d *tcpWorkers) submit(packet workerPacket) {
+	syncFTP := d.hasCrossFlowProtocolSync()
+	var payload []byte
+	var pktFlags uint8
+	if syncFTP {
+		payload, pktFlags = packet.tcpPayloadAndFlags()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if syncFTP && !d.closed {
+		isCtrl := packet.key.sport == 21 || packet.key.dport == 21
+		if !isCtrl && len(d.ftpControlKeys) > 0 {
+			_, isCtrl = d.ftpControlKeys[packet.key]
+		}
+		if !isCtrl && looksLikeFTPBannerPrefix(payload) {
+			if d.ftpControlKeys == nil {
+				d.ftpControlKeys = make(map[flowKey]struct{})
+			}
+			if len(d.ftpControlKeys) < 1024 {
+				d.ftpControlKeys[packet.key] = struct{}{}
+			}
+			isCtrl = true
+		}
+		hasEffect := len(payload) > 0 || pktFlags&(1|4) != 0
+		if !isCtrl && hasEffect && d.ftpControlDirty {
+			d.drainLocked()
+		} else if isCtrl && hasEffect && d.ftpDataDirty {
+			d.drainLocked()
+		}
+		if isCtrl {
+			d.ftpSeen = true
+			if hasEffect {
+				d.ftpControlDirty = true
+			}
+		} else if d.ftpSeen && hasEffect {
+			d.ftpDataDirty = true
+		}
+	}
 	if d.closed {
 		d.stats.rejected.Add(1)
 		d.fail(fmt.Errorf("TCP packet rejected after cancellation or queue closure"))
@@ -299,7 +453,7 @@ func (d *tcpWorkers) submit(packet workerPacket) {
 	}
 }
 
-func (d *tcpWorkers) submitLayers(eth *layers.Ethernet, network gopacket.SerializableLayer, tcp *layers.TCP, tss []time.Time, evidence ...captureEvidence) {
+func (d *tcpWorkers) submitLayers(eth *layers.Ethernet, network gopacket.SerializableLayer, tcp *layers.TCP, declaredIPBytes int, tss []time.Time, evidence ...captureEvidence) {
 	if tcp == nil {
 		return
 	}
@@ -321,27 +475,32 @@ func (d *tcpWorkers) submitLayers(eth *layers.Ethernet, network gopacket.Seriali
 	if len(tss) > 0 {
 		ts = tss[0]
 	}
-	if ts.IsZero() {
+	if ts.IsZero() && !d.root.options.captureReplay {
 		ts = time.Now()
+	}
+	ipBytes := declaredIPBytes
+	if ipBytes <= 0 {
+		ipBytes = ipLength(network, len(tcp.Contents)+len(tcp.Payload))
 	}
 	src, _ := netip.AddrFromSlice(srcIP)
 	dst, _ := netip.AddrFromSlice(dstIP)
-	r := workerPacket{data: tcp.Payload, ts: ts, key: key, src: src.As16(), dst: dst.As16(), sport: uint16(tcp.SrcPort), dport: uint16(tcp.DstPort), seq: tcp.Seq, ack: tcp.Ack}
+	r := workerPacket{
+		data:    tcp.Payload,
+		ipBytes: ipBytes,
+		ts:      ts,
+		key:     key,
+		src:     src.As16(),
+		dst:     dst.As16(),
+		sport:   uint16(tcp.SrcPort),
+		dport:   uint16(tcp.DstPort),
+		window:  tcp.Window,
+		seq:     tcp.Seq,
+		ack:     tcp.Ack,
+		flags:   tcpFlagByte(tcp),
+	}
 	if len(evidence) > 0 {
 		r.evidence = evidence[0]
 		r.key.domain = evidence[0].Ref.Domain
-	}
-	if tcp.SYN {
-		r.flags |= 1
-	}
-	if tcp.ACK {
-		r.flags |= 2
-	}
-	if tcp.FIN {
-		r.flags |= 4
-	}
-	if tcp.RST {
-		r.flags |= 8
 	}
 	if eth != nil {
 		r.ethernet = true
@@ -467,7 +626,21 @@ func (d *tcpWorkers) run(w *tcpWorker) {
 					}
 					decoder.feedWithEvidence(w.pool.ctx, r.data, ci, r.evidence)
 				} else {
-					tcp := layers.TCP{SrcPort: layers.TCPPort(r.sport), DstPort: layers.TCPPort(r.dport), Seq: r.seq, Ack: r.ack, SYN: r.flags&1 != 0, ACK: r.flags&2 != 0, FIN: r.flags&4 != 0, RST: r.flags&8 != 0}
+					tcp := layers.TCP{
+						SrcPort: layers.TCPPort(r.sport),
+						DstPort: layers.TCPPort(r.dport),
+						Seq:     r.seq,
+						Ack:     r.ack,
+						Window:  r.window,
+						FIN:     r.flags&(1<<0) != 0,
+						SYN:     r.flags&(1<<1) != 0,
+						RST:     r.flags&(1<<2) != 0,
+						PSH:     r.flags&(1<<3) != 0,
+						ACK:     r.flags&(1<<4) != 0,
+						URG:     r.flags&(1<<5) != 0,
+						ECE:     r.flags&(1<<6) != 0,
+						CWR:     r.flags&(1<<7) != 0,
+					}
 					tcp.Payload = r.data
 					var network gopacket.SerializableLayer = &layers.IPv4{SrcIP: net.IP(r.src[:]), DstIP: net.IP(r.dst[:])}
 					if r.key.ipv6 {
@@ -477,7 +650,7 @@ func (d *tcpWorkers) run(w *tcpWorker) {
 					if r.ethernet {
 						eth = &layers.Ethernet{SrcMAC: net.HardwareAddr(r.macSrc[:]), DstMAC: net.HardwareAddr(r.macDst[:])}
 					}
-					w.pool.feedEvidence(eth, network, &tcp, r.evidence, r.ts)
+					w.pool.feedEvidenceWithSize(eth, network, &tcp, r.evidence, r.ipBytes, r.ts)
 				}
 			}()
 		}
@@ -515,22 +688,8 @@ func (p *TrafficPool) synchronizeProtocolContext() {
 	}
 	d := p.parallel
 	d.mu.Lock()
-	if d.closed || d.stats.accepted.Load() == d.stats.processed.Load() {
-		d.mu.Unlock()
-		return
-	}
-	var finished sync.WaitGroup
-	barrier := &workerBatch{fence: &finished}
-	for _, w := range d.workers {
-		if w.submitted == w.completed.Load() {
-			continue
-		}
-		d.publish(w)
-		finished.Add(1)
-		w.queue <- barrier
-	}
+	d.drainLocked()
 	d.mu.Unlock()
-	finished.Wait()
 }
 
 func (d *tcpWorkers) close() {

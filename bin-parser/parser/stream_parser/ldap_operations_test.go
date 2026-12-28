@@ -163,3 +163,25 @@ func TestLDAPOperationResourcesAndTransactions(t *testing.T) {
 	}
 	testExactByteFieldsBridgeTransactions(t, profiles, func(p string) []byte { return ldapOperationTestFixtures()[p] }, parseLDAPFields)
 }
+
+func TestLDAPOperationSicilyBindResponseServerCreds(t *testing.T) {
+	challenge := append([]byte("NTLMSSP\x00\x02\x00\x00\x00"), bytes.Repeat([]byte{0xff, 0x80, 0xfe, 0x11}, 70)...)
+	body := ldapOperationTestJoin([]byte{10, 1, 0}, ldapFieldsTestTLV(4, challenge), []byte{4, 0})
+	wire := ldapOperationTestMessage(0x61, body)
+
+	fs, info, err := decodeLDAPFields(wire, "bind-response")
+	require.NoError(t, err)
+	tlsCertificateTestCoverage(t, fs, len(wire))
+	require.Equal(t, uint64(0), info["Result Code"])
+	serverCreds, ok := info["Sicily Server Credentials"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, challenge, serverCreds["Value"])
+
+	searchDone := ldapOperationTestMessage(0x65, body)
+	_, _, err = decodeLDAPFields(searchDone, "search-done")
+	require.ErrorContains(t, err, "invalid UTF-8 in Matched DN")
+
+	badBindResp := ldapOperationTestMessage(0x61, ldapOperationTestJoin([]byte{10, 1, 0}, ldapFieldsTestTLV(4, []byte{0xff, 0xfe}), []byte{4, 0}))
+	_, _, err = decodeLDAPFields(badBindResp, "bind-response")
+	require.ErrorContains(t, err, "invalid UTF-8 in Matched DN")
+}

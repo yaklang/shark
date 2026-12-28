@@ -221,7 +221,7 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 		info["Header Table Size"], info["Maximum Frame Size"] = s.table, s.frame
 		return info, nil
 	}
-	if !h.initial[1-dir] && dir != h.client {
+	if !h.initial[1-dir] && dir != h.client && !(f.Stream == 0 && (f.Type == 8 || f.Type == 7 || (f.Type == 6 && f.Flags&1 == 0))) {
 		return nil, sessionContext("HTTP/2 missing client SETTINGS")
 	}
 	stream := h.streams[f.Stream]

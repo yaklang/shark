@@ -290,9 +290,8 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 		if end > 32<<10 {
 			return 0, nil, fmt.Errorf("HTTP header exceeds 32 KiB")
 		}
-		lower := bytes.ToLower(w[:end])
-		if bytes.Contains(lower, []byte("\r\ncontent-length:")) && bytes.Contains(lower, []byte("\r\ntransfer-encoding:")) {
-			return 0, nil, fmt.Errorf("HTTP has conflicting length and transfer encoding")
+		if err := validateHTTPExactHeader(w[:end]); err != nil {
+			return 0, nil, err
 		}
 		h = &binHTTPState{header: end, cursor: end, summary: string(bytes.SplitN(w[:end], []byte("\r\n"), 2)[0])}
 		// The complete bounded header is already available. Short messages do
@@ -484,6 +483,9 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 				}
 				return 0, nil, nil
 			}
+			if err := validateHTTPExactTrailers(w[h.cursor : end+4]); err != nil {
+				return 0, nil, err
+			}
 			return end + 4, f.spec("http", "HTTPExact"), nil
 		}
 		if h.next > 0 {
@@ -504,6 +506,10 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 		}
 		line := string(w[h.cursor:end])
 		sizeText, _, _ := strings.Cut(line, ";")
+		sizeText = strings.Trim(sizeText, " \t")
+		if !isHexDigitsOnly(sizeText) {
+			return 0, nil, fmt.Errorf("invalid HTTP chunk size")
+		}
 		size, err := strconv.ParseUint(sizeText, 16, 32)
 		if err != nil {
 			return 0, nil, fmt.Errorf("invalid HTTP chunk size")
@@ -666,4 +672,180 @@ func websocketRequestIssue(request *http.Request) string {
 		return "Sec-WebSocket-Key must encode 16 bytes"
 	}
 	return ""
+}
+
+func isHTTPTokenBytes(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			switch c {
+			case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isHTTPFieldValueBytes(b []byte) bool {
+	for _, c := range b {
+		if (c < 32 && c != '\t') || c == 127 {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexDigitsOnly(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func nextHTTPWireLine(b []byte) (line []byte, advance int, ok bool) {
+	nl := bytes.IndexByte(b, '\n')
+	if nl < 0 {
+		return nil, 0, false
+	}
+	if nl > 0 && b[nl-1] == '\r' {
+		return b[:nl-1], nl + 1, true
+	}
+	return b[:nl], nl + 1, true
+}
+
+func validateHTTPExactHeader(header []byte) error {
+	startLine, pos, ok := nextHTTPWireLine(header)
+	if !ok {
+		return fmt.Errorf("incomplete HTTP start line")
+	}
+	sp1 := bytes.IndexByte(startLine, ' ')
+	if sp1 <= 0 {
+		return fmt.Errorf("invalid HTTP start line")
+	}
+	firstWord, rest := startLine[:sp1], startLine[sp1+1:]
+	if bytes.HasPrefix(firstWord, []byte("HTTP/")) {
+		if !bytes.Equal(firstWord, []byte("HTTP/1.0")) && !bytes.Equal(firstWord, []byte("HTTP/1.1")) {
+			return fmt.Errorf("unsupported HTTP response version")
+		}
+		var code, reason []byte
+		if sp2 := bytes.IndexByte(rest, ' '); sp2 >= 0 {
+			code, reason = rest[:sp2], rest[sp2+1:]
+		} else {
+			code = rest
+		}
+		if len(code) != 3 || code[0] < '1' || code[0] > '9' || code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9' {
+			return fmt.Errorf("invalid HTTP status code")
+		}
+		if !isHTTPFieldValueBytes(reason) {
+			return fmt.Errorf("invalid HTTP reason phrase")
+		}
+	} else {
+		sp2 := bytes.IndexByte(rest, ' ')
+		if sp2 <= 0 {
+			return fmt.Errorf("invalid HTTP request line")
+		}
+		target, version := rest[:sp2], rest[sp2+1:]
+		if !isHTTPTokenBytes(firstWord) {
+			return fmt.Errorf("invalid HTTP method token")
+		}
+		for _, c := range target {
+			if c <= 32 || c == 127 {
+				return fmt.Errorf("invalid HTTP request target")
+			}
+		}
+		if !bytes.Equal(version, []byte("HTTP/1.0")) && !bytes.Equal(version, []byte("HTTP/1.1")) {
+			return fmt.Errorf("unsupported HTTP request version")
+		}
+	}
+	hasLength, seenTransfer := false, false
+	var declaredLen uint64
+	for {
+		line, adv, ok := nextHTTPWireLine(header[pos:])
+		if !ok {
+			return fmt.Errorf("incomplete HTTP header block")
+		}
+		pos += adv
+		if len(line) == 0 {
+			break
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return fmt.Errorf("invalid HTTP header field")
+		}
+		name, rawVal := line[:colon], line[colon+1:]
+		if !isHTTPTokenBytes(name) || !isHTTPFieldValueBytes(rawVal) {
+			return fmt.Errorf("invalid HTTP header syntax")
+		}
+		val := bytes.Trim(rawVal, " \t")
+		if bytes.EqualFold(name, []byte("content-length")) {
+			if len(val) == 0 {
+				return fmt.Errorf("invalid HTTP content-length")
+			}
+			for _, c := range val {
+				if c < '0' || c > '9' {
+					return fmt.Errorf("invalid HTTP content-length")
+				}
+			}
+			n, err := strconv.ParseUint(string(val), 10, 63)
+			if err != nil || (hasLength && n != declaredLen) {
+				return fmt.Errorf("conflicting or overflowing HTTP content-length")
+			}
+			hasLength, declaredLen = true, n
+		} else if bytes.EqualFold(name, []byte("transfer-encoding")) {
+			if seenTransfer || !bytes.EqualFold(val, []byte("chunked")) {
+				return fmt.Errorf("unsupported HTTP transfer-encoding")
+			}
+			seenTransfer = true
+		}
+	}
+	if hasLength && seenTransfer {
+		return fmt.Errorf("HTTP has conflicting length and transfer encoding")
+	}
+	if pos != len(header) {
+		return fmt.Errorf("HTTP header contains trailing bytes after terminator")
+	}
+	return nil
+}
+
+func validateHTTPExactTrailers(trailers []byte) error {
+	pos := 0
+	for {
+		if pos+2 > len(trailers) {
+			return fmt.Errorf("incomplete HTTP trailers")
+		}
+		idx := bytes.Index(trailers[pos:], []byte("\r\n"))
+		if idx < 0 {
+			return fmt.Errorf("incomplete HTTP trailer line")
+		}
+		line := trailers[pos : pos+idx]
+		pos += idx + 2
+		if len(line) == 0 {
+			break
+		}
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			return fmt.Errorf("invalid HTTP trailer field")
+		}
+		name, val := line[:colon], line[colon+1:]
+		if !isHTTPTokenBytes(name) || !isHTTPFieldValueBytes(val) {
+			return fmt.Errorf("invalid HTTP trailer syntax")
+		}
+		if bytes.EqualFold(name, []byte("content-length")) || bytes.EqualFold(name, []byte("transfer-encoding")) {
+			return fmt.Errorf("HTTP framing header forbidden in trailers")
+		}
+	}
+	if pos != len(trailers) {
+		return fmt.Errorf("HTTP trailers contain unconsumed bytes")
+	}
+	return nil
 }

@@ -194,8 +194,11 @@ func (p *TrafficPool) Feed(ethernetLayer *layers.Ethernet, networkLayer gopacket
 	p.feedEvidence(ethernetLayer, networkLayer, tcp, captureEvidence{}, tss...)
 }
 func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer gopacket.SerializableLayer, tcp *layers.TCP, evidence captureEvidence, tss ...time.Time) {
+	p.feedEvidenceWithSize(ethernetLayer, networkLayer, tcp, evidence, 0, tss...)
+}
+func (p *TrafficPool) feedEvidenceWithSize(ethernetLayer *layers.Ethernet, networkLayer gopacket.SerializableLayer, tcp *layers.TCP, evidence captureEvidence, declaredIPBytes int, tss ...time.Time) {
 	if p.parallel != nil && p.owner == nil {
-		p.parallel.submitLayers(ethernetLayer, networkLayer, tcp, tss, evidence)
+		p.parallel.submitLayers(ethernetLayer, networkLayer, tcp, declaredIPBytes, tss, evidence)
 		return
 	}
 	if tcp == nil {
@@ -217,7 +220,11 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 	if !valid {
 		return
 	}
-	size, flags := ipLength(networkLayer, len(tcp.Contents)+len(tcp.Payload)), tcpFlagByte(tcp)
+	size := declaredIPBytes
+	if size <= 0 {
+		size = ipLength(networkLayer, len(tcp.Contents)+len(tcp.Payload))
+	}
+	flags := tcpFlagByte(tcp)
 	var ts time.Time
 	if len(tss) > 0 {
 		ts = tss[0]

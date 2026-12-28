@@ -71,15 +71,28 @@ type ioCount struct {
 	Packets uint64    `json:"packets"`
 	Bytes   uint64    `json:"bytes"`
 }
+type statisticsOverflow struct {
+	Observations uint64 `json:"observations"`
+	Packets      uint64 `json:"packets"`
+	Bytes        uint64 `json:"bytes"`
+}
+
 type trafficStatistics struct {
-	frames        uint64
-	pdus          uint64
-	kinds         []string
-	interval      time.Duration
-	conversations map[statisticsConversationKey]*conversationCount
-	endpoints     map[string]*endpointCount
-	protocols     map[string]*protocolCount
-	buckets       map[int64]*ioCount
+	frames          uint64
+	pdus            uint64
+	kinds           []string
+	interval        time.Duration
+	conversations   map[statisticsConversationKey]*conversationCount
+	endpoints       map[string]*endpointCount
+	protocols       map[string]*protocolCount
+	buckets         map[int64]*ioCount
+	convOmitted     statisticsOverflow
+	endpointOmitted statisticsOverflow
+	bucketOmitted   statisticsOverflow
+}
+
+func (s *trafficStatistics) trackedEntries() int {
+	return len(s.conversations) + len(s.buckets) + len(s.endpoints)
 }
 
 type statisticsConversationKey struct {
@@ -161,18 +174,26 @@ func (s *trafficStatistics) add(row packetSummary) error {
 		key := statisticsConversationKey{row.CaptureDomain, row.Transport, row.TCPFlowID, a, b}
 		c := s.conversations[key]
 		if c == nil {
-			c = &conversationCount{Transport: row.Transport, Source: source, Destination: destination, TCPFlowID: row.TCPFlowID, Domain: row.CaptureDomain}
-			s.conversations[key] = c
+			if s.trackedEntries() >= maxStatisticsEntries {
+				s.convOmitted.Observations++
+				s.convOmitted.Packets++
+				s.convOmitted.Bytes += uint64(row.CapturedLength)
+			} else {
+				c = &conversationCount{Transport: row.Transport, Source: source, Destination: destination, TCPFlowID: row.TCPFlowID, Domain: row.CaptureDomain}
+				s.conversations[key] = c
+			}
 		}
-		c.add(row)
-		if source == c.Source {
-			c.ForwardPackets++
-			c.ForwardBytes += uint64(row.CapturedLength)
-		} else {
-			c.ReversePackets++
-			c.ReverseBytes += uint64(row.CapturedLength)
+		if c != nil {
+			c.add(row)
+			if source == c.Source {
+				c.ForwardPackets++
+				c.ForwardBytes += uint64(row.CapturedLength)
+			} else {
+				c.ReversePackets++
+				c.ReverseBytes += uint64(row.CapturedLength)
+			}
+			c.DirectionRatio = float64(c.ForwardPackets) / float64(c.Packets)
 		}
-		c.DirectionRatio = float64(c.ForwardPackets) / float64(c.Packets)
 	}
 	if s.buckets != nil {
 		n := row.Time.UnixNano() / int64(s.interval)
@@ -181,11 +202,19 @@ func (s *trafficStatistics) add(row packetSummary) error {
 		}
 		c := s.buckets[n]
 		if c == nil {
-			c = &ioCount{Bucket: time.Unix(0, n*int64(s.interval)).UTC()}
-			s.buckets[n] = c
+			if s.trackedEntries() >= maxStatisticsEntries {
+				s.bucketOmitted.Observations++
+				s.bucketOmitted.Packets++
+				s.bucketOmitted.Bytes += uint64(row.CapturedLength)
+			} else {
+				c = &ioCount{Bucket: time.Unix(0, n*int64(s.interval)).UTC()}
+				s.buckets[n] = c
+			}
 		}
-		c.Packets++
-		c.Bytes += uint64(row.CapturedLength)
+		if c != nil {
+			c.Packets++
+			c.Bytes += uint64(row.CapturedLength)
+		}
 	}
 	if s.endpoints != nil {
 		for i, endpoint := range []string{row.Source, row.Destination} {
@@ -194,6 +223,14 @@ func (s *trafficStatistics) add(row packetSummary) error {
 			}
 			c := s.endpoints[endpoint]
 			if c == nil {
+				if s.trackedEntries() >= maxStatisticsEntries {
+					s.endpointOmitted.Observations++
+					if i == 0 {
+						s.endpointOmitted.Packets++
+						s.endpointOmitted.Bytes += uint64(row.CapturedLength)
+					}
+					continue
+				}
 				c = &endpointCount{Endpoint: endpoint}
 				s.endpoints[endpoint] = c
 			}
@@ -234,9 +271,6 @@ func (s *trafficStatistics) add(row packetSummary) error {
 		s.addPDUs(row.PDUs)
 		s.addPDUs(row.PublishedPDUs)
 	}
-	if len(s.conversations)+len(s.buckets)+len(s.endpoints) > maxStatisticsEntries {
-		return fmt.Errorf("statistics cardinality budget exceeded (%d entries)", maxStatisticsEntries)
-	}
 	return nil
 }
 func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
@@ -253,8 +287,10 @@ func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
 	}
 	for _, kind := range s.kinds {
 		var rows any
+		var omitted statisticsOverflow
 		switch kind {
 		case "conv":
+			omitted = s.convOmitted
 			values := make([]*conversationCount, 0, len(s.conversations))
 			for _, v := range s.conversations {
 				values = append(values, v)
@@ -270,6 +306,7 @@ func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
 			})
 			rows = values
 		case "endpoints":
+			omitted = s.endpointOmitted
 			values := make([]*endpointCount, 0, len(s.endpoints))
 			for _, v := range s.endpoints {
 				values = append(values, v)
@@ -289,6 +326,7 @@ func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
 			sort.Slice(values, func(i, j int) bool { return values[i].Protocol < values[j].Protocol })
 			rows = values
 		case "io":
+			omitted = s.bucketOmitted
 			values := make([]*ioCount, 0, len(s.buckets))
 			for _, v := range s.buckets {
 				values = append(values, v)
@@ -297,7 +335,12 @@ func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
 			rows = values
 		}
 		if asJSON {
-			if err := json.NewEncoder(out).Encode(map[string]any{"record_type": "statistics", "physical": false, "kind": kind, "interval": s.interval.String(), "filter_scope": "matched_output_rows; counts include pdus and published_pdus", "rows": rows}); err != nil {
+			record := map[string]any{"record_type": "statistics", "physical": false, "kind": kind, "interval": s.interval.String(), "filter_scope": "matched_output_rows; counts include pdus and published_pdus", "rows": rows}
+			if omitted.Observations > 0 {
+				record["cardinality_truncated"] = true
+				record["omitted"] = omitted
+			}
+			if err := json.NewEncoder(out).Encode(record); err != nil {
 				return err
 			}
 		} else {
@@ -306,6 +349,11 @@ func (s *trafficStatistics) write(out io.Writer, asJSON bool) error {
 			}
 			if err := writeStatisticsTable(out, rows); err != nil {
 				return err
+			}
+			if omitted.Observations > 0 {
+				if _, err := fmt.Fprintf(out, "(cardinality capped at %d total entries; omitted %d observations / %d bytes)\n", maxStatisticsEntries, omitted.Observations, omitted.Bytes); err != nil {
+					return err
+				}
 			}
 		}
 	}
