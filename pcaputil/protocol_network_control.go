@@ -128,13 +128,12 @@ func (a *binParser) controlConversation(e *ProtocolEvent, m map[string]any, prot
 		s = &binUDPStore{entries: map[binUDPKey]*list.Element{}}
 		a.udpSessions = s
 	}
-	if e.Timestamp.After(s.clock) {
-		s.clock = e.Timestamp
-	}
 	for el := s.lru.Front(); el != nil; {
 		next := el.Next()
 		v := el.Value.(*binUDPEntry)
-		if strings.HasPrefix(v.key.a, "control/") && s.clock.Sub(v.touched) >= 2*time.Minute {
+		// Capture domains do not share a clock, and neither do unrelated UDP
+		// protocols in this store. Expire only against this domain's own time.
+		if strings.HasPrefix(v.key.a, "control/") && v.key.domain == e.Domain && !e.Timestamp.IsZero() && !v.touched.IsZero() && e.Timestamp.Sub(v.touched) >= 2*time.Minute {
 			v.flow.closeSession()
 			delete(s.entries, v.key)
 			s.lru.Remove(el)
@@ -177,7 +176,7 @@ func (a *binParser) controlConversation(e *ProtocolEvent, m map[string]any, prot
 		if f.reserveSession(4096) != nil {
 			return false
 		}
-		el = s.lru.PushBack(&binUDPEntry{key, f, s.clock})
+		el = s.lru.PushBack(&binUDPEntry{key, f, e.Timestamp})
 		s.entries[key] = el
 	}
 	v := el.Value.(*binUDPEntry)
@@ -215,7 +214,9 @@ func (a *binParser) controlConversation(e *ProtocolEvent, m map[string]any, prot
 			f.control.indexes[keyID<<1|uint64(dir)] = true
 		}
 	}
-	v.touched = s.clock
+	if e.Timestamp.After(v.touched) {
+		v.touched = e.Timestamp
+	}
 	s.lru.MoveToBack(el)
 	e.FlowID, e.Direction = f.id, dir
 	m["Association"] = "observed UDP exchange; identifiers unverified"

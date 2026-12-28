@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// ftpPendingDataBytes bounds the data retained per direction while the transfer
+// command of an observed passive endpoint is still outstanding.
+const ftpPendingDataBytes = 1 << 20
+
 type ftpDataKey struct {
 	domain           CaptureDomain
 	endpoint, peerIP string
@@ -187,26 +191,96 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 	}
 }
 
+// ftpDataPeers reports whether a flow joins the endpoint pair and capture domain
+// of an observed passive negotiation.
+func (f *binFlow) ftpDataPeers(key ftpDataKey) bool {
+	if key.domain != f.domain {
+		return false
+	}
+	for d := 0; d < 2; d++ {
+		peer, _, err := net.SplitHostPort(f.endpoints[1-d])
+		if err == nil && f.endpoints[d] == key.endpoint && peer == key.peerIP {
+			return true
+		}
+	}
+	return false
+}
+
+// ftpTransferPending reports whether a flow belongs to a passive endpoint whose
+// transfer command has not been observed yet. It does not classify the flow.
+func (a *binParser) ftpTransferPending(f *binFlow, ts time.Time) bool {
+	a.ftpMu.Lock()
+	defer a.ftpMu.Unlock()
+	a.expireFTPData(ts)
+	for key, b := range a.ftpEndpoints {
+		if b.transfer == 0 && !b.ambiguous && f.ftpDataPeers(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *binFlow) bindFTPData(ts time.Time) bool {
+	f.ftpData = f.a.matchFTPData(f, ts)
+	if f.ftpData == nil {
+		return false
+	}
+	f.clearTCPProbeArrivals()
+	if f.ftpData.protected {
+		f.protocol = "tls"
+	} else {
+		f.protocol = "ftp-data"
+	}
+	return true
+}
+
+// emitBufferedFTPData publishes bytes retained before the transfer command was
+// observed, at their original stream offset.
+func (f *binFlow) emitBufferedFTPData(dir int) {
+	d := &f.directions[dir]
+	if len(d.buffer) == 0 {
+		return
+	}
+	buffered := d.buffer
+	d.buffer = nil
+	f.emitFTPData(dir, buffered, d.ts)
+	f.a.buffered.Add(-int64(cap(buffered)))
+}
+
+// finishPendingFTPData resolves an unclassified flow at close. The transfer
+// command may have been observed after the last data segment.
+func (f *binFlow) finishPendingFTPData() {
+	if f.protocol != "" || f.ftpData != nil || !f.captureTCP {
+		return
+	}
+	for dir := range f.directions {
+		d := &f.directions[dir]
+		if len(d.buffer) == 0 {
+			continue
+		}
+		if f.protocol != "" || f.bindFTPData(d.ts) {
+			f.feed(dir, nil, d.ts)
+		} else if d.ftpTransferPending {
+			f.stop(dir, d.buffer, "unrecognized", "TCP application protocol not recognized")
+		}
+	}
+}
+
 func (a *binParser) matchFTPData(f *binFlow, ts time.Time) *ftpDataBinding {
 	a.ftpMu.Lock()
 	defer a.ftpMu.Unlock()
 	a.expireFTPData(ts)
 	for key, b := range a.ftpEndpoints {
-		if key.domain != f.domain || b.transfer == 0 || b.ambiguous {
+		if b.transfer == 0 || b.ambiguous || !f.ftpDataPeers(key) {
 			continue
 		}
-		for d := 0; d < 2; d++ {
-			peer, _, err := net.SplitHostPort(f.endpoints[1-d])
-			if err == nil && f.endpoints[d] == key.endpoint && peer == key.peerIP {
-				a.buffered.Add(-b.charge)
-				delete(a.ftpEndpoints, key)
-				if f.reserveSession(b.charge) != nil {
-					return nil
-				}
-				copy := b
-				return &copy
-			}
+		a.buffered.Add(-b.charge)
+		delete(a.ftpEndpoints, key)
+		if f.reserveSession(b.charge) != nil {
+			return nil
 		}
+		copy := b
+		return &copy
 	}
 	return nil
 }

@@ -1127,6 +1127,7 @@ type binDirection struct {
 	offset                 uint64
 	ts                     time.Time
 	stopped                bool
+	ftpTransferPending     bool // unrecognized verdict deferred for an observed passive endpoint
 	// RFC4253 section 7.3 switches SSH keys independently in each direction.
 	// Only ErrEncrypted after observed NEWKEYS preserves the peer's plaintext
 	// phase; malformed data, resource exhaustion and panics still invalidate it.
@@ -1676,16 +1677,10 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		return
 	}
 	if f.protocol == "" && f.ftpData == nil && len(data) > 0 && f.captureTCP {
-		f.ftpData = f.a.matchFTPData(f, ts)
-		if f.ftpData != nil {
-			if f.ftpData.protected {
-				f.protocol = "tls"
-			} else {
-				f.protocol = "ftp-data"
-			}
-		}
+		f.bindFTPData(ts)
 	}
 	if f.protocol == "ftp-data" && f.ftpData != nil {
+		f.emitBufferedFTPData(dir)
 		f.emitFTPData(dir, data, ts)
 		return
 	}
@@ -1821,6 +1816,10 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 						break
 					}
 					if len(wire) < a.budget.MaxFrameBytes && (needsMoreNBSSPrefix(wire, a.budget.MaxFrameBytes) || needsMoreTelnetPrefix(wire) || probeSLMPTCP(wire, min(a.budget.MaxFrameBytes, a.config.MaxMessageBytes), false).Verdict == ProbeNeedMore || wrapperIncompletePrefix(wire, a.budget.MaxFrameBytes) || f.captureTCP && probeDNSTCP(wire, a.budget.MaxFrameBytes).Verdict == ProbeNeedMore || needsMoreS7Prefix(wire, a.budget.MaxFrameBytes) || probeWCF(wire, min(a.budget.MaxFrameBytes, a.config.MaxMessageBytes)).Verdict == ProbeNeedMore || f.needsMoreSSHServerPreamble(dir, wire) || initialProtocolNeedMore(wire, a.budget.MaxFrameBytes).Verdict == ProbeNeedMore || needsMoreHTTPStartLine(wire) || f.needsMorePortProtocolPrefix(wire) || f.needsMoreBoundedText(wire) || f.needsMoreOpenWire(wire) || !f.captureTCP && probeRADIUSAccountingByte(wire, min(a.budget.MaxFrameBytes, a.config.MaxMessageBytes)).Verdict == ProbeNeedMore) {
+						break
+					}
+					if len(wire) < min(a.config.MaxMessageBytes, ftpPendingDataBytes) && f.captureTCP && a.ftpTransferPending(f, ts) {
+						d.ftpTransferPending = true
 						break
 					}
 					if n, ts, ok := f.nextTCPProbeArrival(dir, wire); ok {
@@ -2386,6 +2385,7 @@ func (f *binFlow) close(reason TrafficFlowCloseReason) {
 			}
 		}
 	}
+	f.finishPendingFTPData()
 	hadBuffered := len(f.directions[0].buffer) > 0 || len(f.directions[1].buffer) > 0
 	defer func() {
 		if (!hadBuffered || f.rocplus != nil && f.rocplus.pending != nil) && !f.directions[0].stopped && !f.directions[1].stopped {

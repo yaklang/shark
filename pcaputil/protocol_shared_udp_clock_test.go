@@ -130,3 +130,54 @@ func FuzzSharedUDPClockCannotEraseQUICIdentity(f *testing.F) {
 		}
 	})
 }
+
+func TestControlConversationExpiryRespectsCaptureDomainAndActualTime(t *testing.T) {
+	wireguard := [][]byte{make([]byte, 148), make([]byte, 92), make([]byte, 32)}
+	wireguard[0][0], wireguard[0][4] = 1, 3
+	wireguard[1][0], wireguard[1][4], wireguard[1][8] = 2, 7, 3
+	wireguard[2][0], wireguard[2][4] = 4, 7
+	openvpn := [][]byte{
+		{56, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0},
+		{64, 9, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0},
+		{72, 0, 0, 1, 1, 2, 3, 4},
+	}
+	for _, tc := range []struct {
+		name string
+		port uint16
+		wire [][]byte
+	}{{"wireguard", 51820, wireguard}, {"openvpn", 1194, openvpn}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := sharedUDPClockParser(t)
+			decode := func(step int, domain int, at int64) (*ProtocolEvent, bool) {
+				e := clockUDPEvent(CaptureDomain{Interface: domain}, at)
+				src, dst := uint16(49000), tc.port
+				if step == 1 {
+					e.Source, e.Destination, src, dst = e.Destination, e.Source, dst, src
+				}
+				return e, a.decodeControlDatagram(e, tc.wire[step], src, dst, "")
+			}
+			first, ok := decode(0, 3, 100)
+			require.True(t, ok)
+			var original *binUDPEntry
+			for _, el := range a.udpSessions.entries {
+				original = el.Value.(*binUDPEntry)
+			}
+			_, ok = decode(0, 4, 10000)
+			require.True(t, ok)
+			require.True(t, a.decodeCoAPDatagram(clockUDPEvent(CaptureDomain{Interface: 4}, 20000), []byte{0x40, 1, 0, 7, 0xb1, 'x'}))
+			for _, step := range []struct {
+				index int
+				at    int64
+			}{{1, 102}, {2, 101}} {
+				e, ok := decode(step.index, 3, step.at)
+				require.True(t, ok)
+				require.Equal(t, first.FlowID, e.FlowID)
+				require.Equal(t, time.Unix(102, 0), original.touched, "foreign or late timestamps do not move this conversation's clock")
+			}
+			_, ok = decode(2, 3, 222)
+			require.False(t, ok, "the conversation still expires in its own capture domain")
+			require.NotContains(t, a.udpSessions.entries, original.key)
+			require.Len(t, a.udpSessions.entries, 2)
+		})
+	}
+}
