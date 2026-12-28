@@ -145,6 +145,12 @@ func (f *binFlow) consumeSMB2(dir int, e *ProtocolEvent) error {
 	// independently of later edits to protocol/rule labels or public caches.
 	e.nativeSessionMessage = true
 	max := f.a.budget.MaxCollectionElements
+	if f.a.files != nil && f.smb2.transfers == nil {
+		f.smb2.transfers = newSMBTransfers(f.a.files)
+	}
+	if t := f.smb2.transfers; t != nil {
+		t.now = e.Timestamp
+	}
 	info, err := f.smb2.consumeFrom(dir, e.Raw, max)
 	if err == nil {
 		e.Session = info

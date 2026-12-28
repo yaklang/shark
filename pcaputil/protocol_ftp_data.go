@@ -112,6 +112,9 @@ func (f *binFlow) observeFTPDataControl(dir int, e *ProtocolEvent) {
 		}
 		s.transferID, s.transferCommand = 0, ""
 	}
+	if state := a.ftpFiles[s.transferID]; state != nil && replyTo == s.transferCommand && (code == 150 || code == 125) {
+		state.announced = ftpAnnouncedSize(e.Raw)
+	}
 	if role == "command" && name == "ABOR" && s.transferID != 0 {
 		a.abortFTPFileLocked(s.transferID)
 		s.transferID, s.transferCommand = 0, ""

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"mime"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 const MaxFTPFileBytes = 64 << 20
@@ -47,6 +49,7 @@ type ftpFileTransfer struct {
 	sources                       []map[string]any
 	source, destination, byteKind string
 	protected                     bool
+	announced                     *int64 // "(N bytes)" in the preliminary reply
 }
 
 func (f *binFlow) startFTPFileTransferLocked(e *ProtocolEvent, command, filename string) {
@@ -69,6 +72,22 @@ func (f *binFlow) startFTPFileTransferLocked(e *ProtocolEvent, command, filename
 		id: e.ID, control: f.id, command: command, filename: filename,
 		direction: direction, protected: f.ftp.dataProtected,
 	}
+}
+
+// ftpAnnouncedSize reads the size in "150 Opening data connection for x (N bytes)".
+func ftpAnnouncedSize(reply []byte) *int64 {
+	text := string(reply)
+	text = text[:max(0, strings.LastIndex(text, " bytes)"))]
+	open := strings.LastIndexByte(text, '(')
+	if open < 0 {
+		return nil
+	}
+	n, err := strconv.ParseUint(text[open+1:], 10, 63)
+	if err != nil {
+		return nil
+	}
+	size := int64(n)
+	return &size
 }
 
 func (a *binParser) appendFTPFileChunk(e *ProtocolEvent, binding *ftpDataBinding) {
@@ -165,6 +184,7 @@ func (a *binParser) finishFTPFileLocked(transfer uint64, e *ProtocolEvent, code 
 		source.CompletedIn = &completed
 	}
 	body := bytes.Clone(state.body)
+	e.announcedFileSize = state.announced
 	e.Session["File Bytes"] = body
 	e.Session["Filename"] = filename
 	e.Session["File Byte Count"] = len(body)

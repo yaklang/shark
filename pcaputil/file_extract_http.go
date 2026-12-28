@@ -15,73 +15,91 @@ import (
 	"strings"
 )
 
-type httpFileRequest struct{ uri, host string }
+// httpTarget names the bodies answering one request.
+type httpTarget struct {
+	id        uint64
+	uri, host string
+}
+
+// noteHTTPTarget keeps the request just queued in httpIDs. Like that queue it
+// never outgrows the pipeline limit.
+func (f *binFlow) noteHTTPTarget(h *binHTTPState) {
+	if f.a.files == nil {
+		return
+	}
+	for len(f.httpTargets) > 0 && f.httpTargets[0].id < f.httpIDs[0] {
+		f.httpTargets = f.httpTargets[1:]
+	}
+	t := httpTarget{id: h.requestID}
+	t.uri, _ = h.headerFields["Request URI"].(string)
+	t.host, _ = h.headerFields["Host"].(string)
+	f.httpTargets = append(f.httpTargets, t)
+}
+
+func (f *binFlow) takeHTTPTarget(id uint64) httpTarget {
+	for len(f.httpTargets) > 0 && f.httpTargets[0].id <= id {
+		t := f.httpTargets[0]
+		f.httpTargets = f.httpTargets[1:]
+		if t.id == id {
+			return t
+		}
+	}
+	return httpTarget{}
+}
 
 // observeHTTP turns each admitted HTTP/1.x body into a file. Bodies the
 // framer skips for size are handled by omittedHTTP instead.
-func (x *fileExtractor) observeHTTP(a *binParser, e *ProtocolEvent) {
+func (x *fileExtractor) observeHTTP(f *binFlow, e *ProtocolEvent) {
 	h := e.nativeHTTPMessage
-	if h == nil || e.ExpertCode == "HTTPPayloadOmitted" {
+	if h == nil || !h.complete || !e.accepted() || e.Completeness != "message" && e.Completeness != "transaction" {
 		return
 	}
-	f, status, header := x.httpFile(e)
-	if f == nil || !h.complete || e.Completeness != "message" && e.Completeness != "transaction" || e.Status == "malformed" || h.header >= len(e.Raw) {
+	file, partial := x.httpFile(f, e)
+	if file == nil || h.header >= len(e.Raw) {
 		return
 	}
-	why := ""
-	if r := header("Content-Range"); status == 206 || r != "" {
-		why = "partial content " + r
-		if _, total, ok := strings.Cut(r, "/"); ok {
-			if n, err := strconv.ParseInt(total, 10, 64); err == nil {
-				f.DeclaredSize = n
-			}
-		}
-	}
-	s := x.newStream(f)
+	s := x.newStream(file)
 	body := e.Raw[h.header:]
-	if !h.chunked && (f.ContentEncoding == "" || x.config.RawEncoding) {
-		if why == "" {
-			f.DeclaredSize = int64(len(body))
+	if !h.chunked && (file.ContentEncoding == "" || x.config.RawEncoding) {
+		if partial == "" {
+			file.DeclaredSize = int64(len(body))
 		}
 		s.Write(body)
-		x.emit(a, s.finish(why))
+		x.emit(s.finish(partial))
 		return
 	}
 	var r io.Reader = bytes.NewReader(body)
 	if h.chunked {
 		r = httputil.NewChunkedReader(r)
 	}
-	decoded, err := x.decodeHTTP(r, f.ContentEncoding)
-	if err == nil {
-		err = copyBounded(s, decoded, x.config.MaxDecodedBytes)
+	err := x.decodeHTTP(s, r)
+	if err == nil && s.next == 0 {
+		return // nothing was transferred, as with Content-Length: 0
 	}
-	if decoded != r {
-		f.ContentEncoding = ""
+	if err != nil && partial == "" {
+		partial = "content decoding failed: " + err.Error()
 	}
-	if err != nil && why == "" {
-		why = "content decoding failed: " + err.Error()
-	}
-	x.emit(a, s.finish(why))
+	x.emit(s.finish(partial))
 }
 
 // omittedHTTP runs for a body the framer skips because it exceeds the
 // message limit. A fixed-length or close-delimited body is hashed as it
 // passes, still encoded and never kept in memory; the returned stream is
 // finished by the flow. Chunked and partial bodies are reported now.
-func (x *fileExtractor) omittedHTTP(a *binParser, e *ProtocolEvent) *fileStream {
-	f, status, header := x.httpFile(e)
-	if f == nil {
+func (x *fileExtractor) omittedHTTP(f *binFlow, e *ProtocolEvent) *fileStream {
+	file, partial := x.httpFile(f, e)
+	if file == nil {
 		return nil
 	}
-	if n, ok := e.Session["Declared Body Bytes"].(int64); ok && n >= 0 {
-		f.DeclaredSize = n
+	if n, ok := e.Session["Declared Body Bytes"].(int64); ok && n >= 0 && partial == "" {
+		file.DeclaredSize = n
 	}
-	s := x.newStream(f)
-	if e.nativeHTTPMessage.chunked || status == 206 || header("Content-Range") != "" {
-		x.emit(a, s.finish("body exceeds the parser message limit"))
+	s := x.newStream(file)
+	if e.nativeHTTPMessage.chunked || partial != "" {
+		x.emit(s.finish("body exceeds the parser message limit"))
 		return nil
 	}
-	f.ContentTruncated = x.config.Writer == nil && x.config.MaxContentBytes > 0
+	file.ContentTruncated = x.config.Writer == nil && x.config.MaxContentBytes > 0
 	return s
 }
 
@@ -93,81 +111,130 @@ func (f *binFlow) finishHTTPFile(h *binHTTPState, why string) {
 	}
 	s := h.file
 	h.file = nil
-	f.a.files.emit(f.a, s.finish(why))
+	f.a.files.emit(s.finish(why))
 }
 
-// httpFile describes the body of e and keeps request context for responses.
-// It returns nil for interim responses.
-func (x *fileExtractor) httpFile(e *ProtocolEvent) (*File, int, func(string) string) {
+// httpFile describes the body of e, and why it is only part of a file if it
+// is. It returns nil for interim responses, which leave the request waiting
+// for its final one. A 101 ends the exchange and upgrades the connection.
+func (x *fileExtractor) httpFile(f *binFlow, e *ProtocolEvent) (file *File, partial string) {
 	h := e.nativeHTTPMessage
 	status, _ := h.fields["Status Code"].(int)
-	var req httpFileRequest
+	if h.response && status < 200 && status != 101 {
+		return nil, ""
+	}
+	var target httpTarget
 	if h.response {
-		// Interim responses share the final response's request ID. A 101
-		// ends the HTTP exchange and upgrades the connection.
-		if status >= 200 || status == 101 {
-			req = x.takeRequest(e.ResponseTo)
-		}
+		target = f.takeHTTPTarget(e.ResponseTo)
 	} else {
-		req.uri, _ = h.fields["Request URI"].(string)
-		req.host, _ = h.fields["Host"].(string)
-		x.rememberRequest(e.ID, req)
+		target.uri, _ = h.fields["Request URI"].(string)
+		target.host, _ = h.fields["Host"].(string)
+	}
+	if status == 101 {
+		return nil, ""
 	}
 	headers, _ := h.fields["Headers"].(map[string]any)
 	header := func(name string) string {
 		values, _ := headers[name].([]string)
-		if len(values) == 0 {
-			return ""
-		}
-		return strings.TrimSpace(values[0])
+		return strings.TrimSpace(strings.Join(values, ","))
 	}
-	if h.response && status < 200 {
-		return nil, status, header
-	}
-	f := x.newFile(e, "http")
-	f.Direction = "upload"
+	file = x.newFile(e, "http")
+	file.Direction = "upload"
 	if h.response {
-		f.Direction = "download"
+		file.Direction = "download"
 	}
-	f.URI, f.Host = req.uri, req.host
-	f.Filename = httpFilename(header("Content-Disposition"), req.uri)
+	file.URI, file.Host = target.uri, target.host
+	file.Filename = httpFilename(header("Content-Disposition"), target.uri)
 	contentType, _, _ := strings.Cut(header("Content-Type"), ";")
-	f.ContentType = strings.ToLower(strings.TrimSpace(contentType))
-	if f.ContentEncoding = strings.ToLower(header("Content-Encoding")); f.ContentEncoding == "identity" {
-		f.ContentEncoding = ""
+	file.ContentType = strings.ToLower(strings.TrimSpace(contentType))
+	file.ContentEncoding = strings.Join(contentCodings(header("Content-Encoding")), ", ")
+	// The Content-Range of a 416 describes the file, not the error page.
+	if r := header("Content-Range"); status == 206 || r != "" && status != 416 {
+		partial = "partial content " + r
+		_, total, _ := strings.Cut(r, "/")
+		if n, err := strconv.ParseUint(total, 10, 63); err == nil {
+			file.DeclaredSize = int64(n)
+		}
 	}
-	return f, status, header
+	return file, partial
 }
 
-func (x *fileExtractor) decodeHTTP(r io.Reader, encoding string) (io.Reader, error) {
-	if x.config.RawEncoding {
-		return r, nil
+// contentCodings lists the codings in the order they were applied.
+func contentCodings(header string) (codings []string) {
+	for _, coding := range strings.Split(strings.ToLower(header), ",") {
+		if coding = strings.TrimSpace(coding); coding != "" && coding != "identity" {
+			codings = append(codings, coding)
+		}
 	}
-	switch encoding {
+	return codings
+}
+
+// maxContentCodings bounds the decoders stacked on one body; each has a
+// window of its own.
+const maxContentCodings = 4
+
+// decodeHTTP writes the body in r to s, undoing gzip and deflate from the
+// last coding applied to the first. An unsupported coding, and those below
+// it, stay in ContentEncoding, as does one that cannot be opened.
+func (x *fileExtractor) decodeHTTP(s *fileStream, r io.Reader) (err error) {
+	codings := contentCodings(s.f.ContentEncoding)
+	if x.config.RawEncoding {
+		codings = nil
+	}
+	if len(codings) > maxContentCodings {
+		return fileError("too many content codings")
+	}
+	for i := len(codings) - 1; i >= 0; i-- {
+		decoder, openErr := contentDecoder(r, codings[i])
+		if openErr != nil {
+			return openErr
+		}
+		if decoder == nil {
+			break
+		}
+		defer func() {
+			if closed := decoder.Close(); err == nil {
+				err = closed
+			}
+		}()
+		r = decoder
+		s.f.ContentEncoding = strings.Join(codings[:i], ", ")
+	}
+	return copyBounded(s, r, x.config.MaxDecodedBytes)
+}
+
+// contentDecoder returns nil for a coding it does not support.
+func contentDecoder(r io.Reader, coding string) (io.ReadCloser, error) {
+	switch coding {
 	case "gzip", "x-gzip":
-		return gzip.NewReader(r)
+		d, err := gzip.NewReader(r)
+		if err != nil {
+			return nil, err
+		}
+		return d, nil
 	case "deflate":
 		// Servers send both zlib-wrapped and raw deflate under this name.
-		b := bufio.NewReader(r)
+		b := bufio.NewReaderSize(r, 64)
 		head, _ := b.Peek(2)
 		if len(head) == 2 && head[0]&0x0f == 8 && (uint16(head[0])<<8|uint16(head[1]))%31 == 0 {
 			return zlib.NewReader(b)
 		}
 		return flate.NewReader(b), nil
 	}
-	return r, nil
+	return nil, nil
 }
 
+// copyBounded reads r to its end: decoders verify checksums only there.
 func copyBounded(w io.Writer, r io.Reader, limit int64) error {
 	_, err := io.CopyN(w, r, limit)
-	if err == io.EOF {
-		return nil
-	}
 	if err == nil {
-		var one [1]byte
-		if n, _ := r.Read(one[:]); n > 0 {
+		var beyond [1]byte
+		if _, err = io.ReadFull(r, beyond[:]); err == nil {
 			return errDecodedLimit
 		}
+	}
+	if err == io.EOF {
+		return nil
 	}
 	return err
 }
@@ -178,40 +245,25 @@ func (e fileError) Error() string { return string(e) }
 
 const errDecodedLimit = fileError("decoded size exceeds the limit")
 
-// The request ring remembers the last MaxPendingFiles requests so their
-// responses can be named; responses without a request keep an empty URI.
-func (x *fileExtractor) rememberRequest(id uint64, r httpFileRequest) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.requests == nil {
-		x.requests = make(map[uint64]httpFileRequest)
-		x.requestRing = make([]uint64, x.config.MaxPendingFiles)
-	}
-	slot := &x.requestRing[id%uint64(len(x.requestRing))]
-	delete(x.requests, *slot)
-	*slot = id
-	x.requests[id] = r
-}
-
-func (x *fileExtractor) takeRequest(id uint64) httpFileRequest {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	r := x.requests[id]
-	delete(x.requests, id)
-	return r
-}
-
 func httpFilename(disposition, uri string) string {
-	if _, params, err := mime.ParseMediaType(disposition); err == nil && params["filename"] != "" {
-		return path.Base(strings.ReplaceAll(params["filename"], `\`, "/"))
+	if _, params, err := mime.ParseMediaType(disposition); err == nil {
+		if name := fileBaseName(params["filename"]); name != "" {
+			return name
+		}
 	}
-	p := uri
 	if u, err := url.ParseRequestURI(uri); err == nil {
-		p = u.Path
+		uri = u.Path
 	}
-	name := path.Base(p)
-	if name == "/" || name == "." {
+	return fileBaseName(uri)
+}
+
+// fileBaseName returns the last element of a path in either slash style, or
+// "" when that does not name a file.
+func fileBaseName(p string) string {
+	switch name := path.Base(strings.ReplaceAll(p, `\`, "/")); name {
+	case ".", "..", "/":
 		return ""
+	default:
+		return name
 	}
-	return name
 }

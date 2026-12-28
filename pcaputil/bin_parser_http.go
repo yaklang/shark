@@ -441,6 +441,7 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 			}
 			h.requestID = f.a.ids.Add(1)
 			f.httpIDs = append(f.httpIDs, h.requestID)
+			f.noteHTTPTarget(h)
 			f.httpTimes = append(f.httpTimes, d.ts)
 			f.httpMethods = append(f.httpMethods, h.method)
 			f.httpUpgrades = append(f.httpUpgrades, h.websocket)

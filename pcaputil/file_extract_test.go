@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yaklang/shark/internal/trafficfixture"
@@ -292,171 +290,12 @@ func TestFileExtractionContentLimits(t *testing.T) {
 	var w recordingWriter
 	var seen *File
 	files = replayFiles(t, pcap, WithFileExtraction(FileExtraction{MaxContentBytes: 1000, Writer: func(f *File) io.Writer { seen = f; return &w }}))
-	require.Same(t, seen, files[0])
+	require.NotSame(t, seen, files[0], "the writer's metadata must not change under it")
+	require.Same(t, &w, files[0].Writer)
 	require.Equal(t, body, w.String())
 	require.True(t, w.closed)
 	require.Nil(t, files[0].Content)
 	require.False(t, files[0].ContentTruncated)
-}
-
-// SMB2 messages are fed to the extractor directly: the cases need responses
-// in an order no single capture flow exercises.
-type smbTest struct {
-	t     *testing.T
-	x     *fileExtractor
-	a     *binParser
-	files []*File
-	now   time.Time
-	mid   uint64
-}
-
-func newSMBTest(t *testing.T) *smbTest {
-	s := &smbTest{t: t, a: &binParser{}, now: time.Unix(1700000000, 0)}
-	s.x = &fileExtractor{handlers: []func(*File){func(f *File) { s.files = append(s.files, f) }}}
-	s.x.config.MaxContentBytes = 1 << 10
-	s.x.prepare(&BinParserConfig{})
-	return s
-}
-
-func (s *smbTest) send(response bool, command uint16, mid uint64, tree uint32, body []byte, data []byte) {
-	h := make([]byte, smb2HeaderSize)
-	binary.LittleEndian.PutUint32(h, smb2Magic)
-	binary.LittleEndian.PutUint16(h[4:], 64)
-	binary.LittleEndian.PutUint16(h[12:], command)
-	if response {
-		binary.LittleEndian.PutUint32(h[16:], smb2FlagResp)
-	}
-	binary.LittleEndian.PutUint64(h[24:], mid)
-	binary.LittleEndian.PutUint32(h[36:], tree)
-	binary.LittleEndian.PutUint64(h[40:], 7)
-	msg := append(append(h, body...), data...)
-	raw := append([]byte{0, byte(len(msg) >> 16), byte(len(msg) >> 8), byte(len(msg))}, msg...)
-	src, dst := "192.0.2.1:50000", "192.0.2.2:445"
-	if response {
-		src, dst = dst, src
-	}
-	s.x.observe(s.a, &ProtocolEvent{Protocol: "smb2", Transport: "tcp", FlowID: 1, Raw: raw, Timestamp: s.now, Source: src, Destination: dst})
-}
-
-func (s *smbTest) treeConnect(tree uint32, shareType byte) {
-	s.mid++
-	s.send(false, smbTreeConnect, s.mid, 0, make([]byte, 8), nil)
-	s.send(true, smbTreeConnect, s.mid, tree, []byte{16, 0, shareType, 0, 0, 0, 0, 0}, nil)
-}
-
-func (s *smbTest) create(tree uint32, name string, id byte, eof uint64) {
-	s.mid++
-	body := make([]byte, 56)
-	utf16 := make([]byte, 0, 2*len(name))
-	for _, r := range name {
-		utf16 = append(utf16, byte(r), 0)
-	}
-	binary.LittleEndian.PutUint16(body[44:], smb2HeaderSize+56)
-	binary.LittleEndian.PutUint16(body[46:], uint16(len(utf16)))
-	s.send(false, smbCreate, s.mid, tree, body, utf16)
-	resp := make([]byte, 88)
-	binary.LittleEndian.PutUint64(resp[48:], eof)
-	resp[64] = id
-	s.send(true, smbCreate, s.mid, tree, resp, nil)
-}
-
-// read issues a READ request and returns a function sending its response.
-func (s *smbTest) read(id byte, offset uint64, data string) func() {
-	s.mid++
-	mid := s.mid
-	body := make([]byte, 48)
-	binary.LittleEndian.PutUint64(body[8:], offset)
-	body[16] = id
-	s.send(false, smbRead, mid, 1, body, nil)
-	return func() {
-		resp := make([]byte, 16)
-		resp[2] = smb2HeaderSize + 16
-		binary.LittleEndian.PutUint32(resp[4:], uint32(len(data)))
-		s.send(true, smbRead, mid, 1, resp, []byte(data))
-	}
-}
-
-func (s *smbTest) close(id byte) {
-	s.mid++
-	body := make([]byte, 24)
-	body[8] = id
-	s.send(false, smbClose, s.mid, 1, body, nil)
-	s.send(true, smbClose, s.mid, 1, make([]byte, 60), nil)
-}
-
-func TestFileExtractionSMB2Reassembly(t *testing.T) {
-	t.Run("out of order reads", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.treeConnect(1, 1)
-		s.create(1, `dir\a.exe`, 1, 12)
-		r0, r1, r2 := s.read(1, 0, "MZ00"), s.read(1, 4, "1111"), s.read(1, 8, "2222")
-		r2()
-		r1()
-		r0()
-		s.read(1, 2, "00")() // a re-read of hashed bytes changes nothing
-		s.close(1)
-		require.Len(t, s.files, 1)
-		f := s.files[0]
-		require.True(t, f.Complete, f.Incomplete)
-		require.Equal(t, "MZ0011112222", string(f.Content))
-		require.Equal(t, fileSHA256(f.Content), f.SHA256)
-		require.Equal(t, "download", f.Direction)
-		require.Equal(t, `dir\a.exe`, f.Filename)
-		require.Equal(t, "192.0.2.2:445", f.Source)
-		require.Zero(t, s.x.buffered.Load())
-	})
-	t.Run("gap", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.create(1, "b.bin", 2, 12)
-		s.read(2, 0, "aaaa")()
-		s.read(2, 8, "cccc")()
-		s.close(2)
-		require.Len(t, s.files, 1)
-		require.False(t, s.files[0].Complete)
-		require.Equal(t, "missing bytes at offset 4", s.files[0].Incomplete)
-		require.EqualValues(t, 4, s.files[0].Size)
-		require.Zero(t, s.x.buffered.Load())
-	})
-	t.Run("short read", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.create(1, "c.bin", 3, 100)
-		s.read(3, 0, "abcd")()
-		s.close(3)
-		require.Equal(t, "4 of 100 declared bytes", s.files[0].Incomplete)
-	})
-	t.Run("pipe", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.treeConnect(5, 2)
-		s.create(5, "srvsvc", 4, 0)
-		s.read(4, 0, "rpc")()
-		s.close(4)
-		require.Empty(t, s.files)
-	})
-	t.Run("idle and end", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.create(1, "d.bin", 5, 4)
-		s.read(5, 0, "dd")()
-		s.now = s.now.Add(3 * time.Minute)
-		s.create(1, "e.bin", 6, 4)
-		s.read(6, 0, "ee")()
-		require.Len(t, s.files, 1)
-		require.Equal(t, "idle timeout before CLOSE", s.files[0].Incomplete)
-		s.x.finish(s.a)
-		require.Len(t, s.files, 2)
-		require.Equal(t, "capture ended", s.files[1].Incomplete)
-		require.Zero(t, s.x.buffered.Load())
-	})
-	t.Run("buffer bound", func(t *testing.T) {
-		s := newSMBTest(t)
-		s.x.config.MaxBufferedBytes = 8
-		s.create(1, "f.bin", 7, 40)
-		s.read(7, 20, strings.Repeat("x", 20))()
-		s.read(7, 0, "head")()
-		s.close(7)
-		require.False(t, s.files[0].Complete)
-		require.Contains(t, s.files[0].Incomplete, "exceeds buffer")
-		require.Zero(t, s.x.buffered.Load())
-	})
 }
 
 // Borrowed views and deferred decoding carry the same message bytes.

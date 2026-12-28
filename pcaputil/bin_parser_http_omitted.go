@@ -84,7 +84,7 @@ func (f *binFlow) omitHTTPPayload(dir int, wire []byte, reason string) bool {
 		if e.ID == 0 {
 			e.ID = f.a.ids.Add(1)
 		}
-		h.file = f.a.files.omittedHTTP(f.a, e)
+		h.file = f.a.files.omittedHTTP(f, e)
 	}
 	f.a.messages.Add(1)
 	f.a.emit(e)

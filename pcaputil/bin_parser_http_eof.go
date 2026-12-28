@@ -70,6 +70,7 @@ func (f *binFlow) finishHTTPCloseDelimited(dir int, boundary *tlsHTTPBoundary) b
 	}
 	f.release(d)
 	f.finishHTTP(dir)
+	f.observeFiles(e)
 	f.a.emit(e)
 	return true
 }

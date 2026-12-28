@@ -77,6 +77,7 @@ type ProtocolEvent struct {
 	ocpp                               bool
 	applicationMessagePacketRefs       []PacketReference
 	applicationObjectDirection         string
+	announcedFileSize                  *int64 // FTP 150 reply or TFTP tsize
 	applicationObjectURI               string
 	applicationObjectAuthority         string
 	applicationObjectMethod            string
@@ -892,10 +893,11 @@ func (c *CaptureConfig) prepareBinParser() error {
 	if c.binParserConfig != nil && c.binParserConfig.ValidateMMSDescriptions && (!c.binParserConfig.DecodeMMSServiceValues || len(c.binParserConfig.MMSISOPorts) == 0) {
 		return fmt.Errorf("MMS description validation requires explicit service/value ports")
 	}
-	if c.files != nil && c.binParserConfig == nil {
+	files := c.files.active()
+	if files != nil && c.binParserConfig == nil {
 		c.binParserConfig = &BinParserConfig{}
 	}
-	if c.files == nil && (c.binParserConfig == nil || (c.binParserConfig.OnEvent == nil && c.binParserConfig.OnStats == nil)) {
+	if files == nil && (c.binParserConfig == nil || (c.binParserConfig.OnEvent == nil && c.binParserConfig.OnStats == nil)) {
 		if !c.DisableAssembly {
 			// Network validation, tunnel admission and bounded IP reassembly are
 			// required by TCP consumers independently of protocol subscriptions.
@@ -916,9 +918,6 @@ func (c *CaptureConfig) prepareBinParser() error {
 		return fmt.Errorf("protocol parser requires exclusive streaming reassembly; disable capture cache and built-in full-stream HTTP/TLS helpers")
 	}
 	config := *c.binParserConfig
-	if c.files != nil {
-		c.files.prepare(&config)
-	}
 	if c.protocolView {
 		config.Deferred = true
 	}
@@ -936,6 +935,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 	}
 	if config.ProbeBytes == 0 {
 		config.ProbeBytes = 64
+	}
+	if files != nil {
+		files.prepare(&config, c.datagramDecodeAs[69])
 	}
 	if config.TFTPFilePort != 0 && c.datagramDecodeAs[config.TFTPFilePort] != "" {
 		return fmt.Errorf("TFTP file service conflicts with explicit DecodeAs")
@@ -991,7 +993,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 		a.canDecodeAs[k] = v
 	}
 	a.flowRecords = c.flowRecords
-	a.files = c.files
+	if files != nil {
+		a.files, files.a = files, a
+	}
 	c.binParser = a
 	c.reassemblyOptions.Stream = true
 	return nil
@@ -1037,9 +1041,6 @@ func (c *CaptureConfig) finishBinParser() error {
 	a.closeMediaAssociations()
 	a.closeRTSPMedia()
 	a.closeFragments()
-	if a.files != nil {
-		a.files.finish(a)
-	}
 	if a.config.OnStats != nil {
 		a.config.OnStats(a.stats())
 	}
@@ -1081,7 +1082,7 @@ func (a *binParser) emit(e *BinParserEvent) {
 	}
 	a.flowRecords.noteDatagramProtocol(e)
 	if a.files != nil {
-		a.files.observe(a, e)
+		a.files.observeAssembled(e)
 	}
 	if a.config.OnEvent == nil {
 		return
@@ -1261,6 +1262,7 @@ type binFlow struct {
 	httpWSExtensions  []string
 	httpWSProtocols   []string
 	httpMethods       []string
+	httpTargets       []httpTarget // only while files are extracted
 	a                 *binParser
 	transportFlow     *TrafficFlow // serialized native capture context; nil for explicit sessions
 	id                uint64
@@ -1678,6 +1680,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		if d.stopped {
 			// Emitted events own their header evidence. A stopped direction
 			// must not retain another copy until the TCP flow is evicted.
+			f.finishHTTPFile(d.http, "parsing stopped before the body ended")
 			d.http = nil
 		}
 	}()
@@ -2283,6 +2286,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 			}
 			observedWCFPDU = e.ID // A public callback cannot replace context identity.
 		}
+		f.observeFiles(e)
 		a.emit(e)
 		if observedWCFPDU != 0 && f.wcf != nil {
 			f.wcf.lastPDU = observedWCFPDU
