@@ -78,6 +78,22 @@ func TestSMB2AsyncCreateUsesMatchedRequestTreeWithoutLiteralFabrication(t *testi
 	require.Equal(t, "other.txt", state.files[smb2FileKey{sessionID: 17, treeID: 8, fileID: encoded}])
 }
 
+// Requests compounded behind a TREE_CONNECT run in the tree it creates, and
+// their responses carry its TreeId.
+func TestSMB2TreeConnectCompoundUsesTheNewTree(t *testing.T) {
+	fid := bytes.Repeat([]byte{0x12}, 16)
+	state := &binSMB2{client: 0}
+	_, err := state.consumeFrom(0, smb2CompoundWire(smb2TreeConnect(1, 17, `\\srv\x`), smb2Create(2, ^uint64(0), ^uint32(0), "a.txt")), 64)
+	require.NoError(t, err)
+	info, err := state.consumeFrom(1, smb2CompoundWire(smb2TreeConnectResp(1, 17, 7), smb2CreateResp(2, 17, 7, fid)), 64)
+	require.NoError(t, err)
+	create := info["Commands"].([]map[string]any)[1]
+	require.Equal(t, "matched", create["Association Status"])
+	require.Equal(t, uint32(7), create["Request Tree ID"])
+	require.Equal(t, "a.txt", state.files[smb2FileKey{sessionID: 17, treeID: 7, fileID: hex.EncodeToString(fid)}])
+	require.Empty(t, state.pending)
+}
+
 func TestSMB2AsyncCreateNeedsExactAssociationAndSuccess(t *testing.T) {
 	for _, mode := range []string{"error", "unknown-id", "wrong-direction", "other-session"} {
 		t.Run(mode, func(t *testing.T) {

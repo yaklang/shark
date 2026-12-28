@@ -646,6 +646,9 @@ func (s *binSMB2) associateCommand(c map[string]any, max, dir int, link smb2Comp
 			}
 		}
 	}
+	if name == "TREE_CONNECT" && status == 0 {
+		s.adoptTree(pending.chain, tid)
+	}
 	retainResult := false
 	if pending.chain != nil {
 		for _, remaining := range s.pending {
@@ -708,6 +711,25 @@ func (s *binSMB2) associateCommand(c map[string]any, max, dir int, link smb2Comp
 		pending.chain.results[pending.ordinal] = result
 	}
 	return nil
+}
+
+// adoptTree moves the requests compounded behind a TREE_CONNECT into the tree
+// it created. They inherit its TreeId (MS-SMB2 3.3.5.2.7.2), which only the
+// response reveals, and their own responses carry it.
+func (s *binSMB2) adoptTree(chain *smb2RequestChain, treeID uint32) {
+	if chain == nil || treeID == 0 {
+		return
+	}
+	for old, pending := range s.pending {
+		if pending.chain != chain || old.treeID != 0 || pending.async {
+			continue
+		}
+		pending.key.treeID = treeID
+		if _, taken := s.pending[pending.key]; !taken {
+			delete(s.pending, old)
+			s.pending[pending.key] = pending
+		}
+	}
 }
 
 func smb2RequestLinks(commands []map[string]any) []smb2CompoundLink {
