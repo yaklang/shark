@@ -22,6 +22,23 @@ type modbusRequest struct {
 	prefix         [6]byte // longest fixed echo is FC 22
 }
 
+// modbusProbeShape bounds the MBAP length of a function's messages. header is
+// how many bytes after the function code decide the exact length; a message
+// that never states its length needs all of them.
+type modbusProbeShape struct{ min, max, header int }
+
+// MBAP alone also matches other binary envelopes such as DICOM or a DLMS
+// Wrapper, so only functions with a validated layout can select Modbus. An
+// established stream still carries every other function.
+var modbusProbes = [...]modbusProbeShape{
+	1: {4, 254, 1}, 2: {4, 254, 1}, 3: {4, 254, 1}, 4: {4, 254, 1},
+	5: {6, 6, 4}, 6: {6, 6, 4},
+	7: {2, 3, 1}, 8: {6, 254, 252}, 11: {2, 6, 4}, 12: {2, 73, 1},
+	15: {6, 253, 5}, 16: {6, 253, 5}, 17: {2, 254, 1},
+	22: {8, 8, 6}, 23: {5, 253, 9}, 24: {4, 68, 4},
+	43: {5, 254, 252},
+}
+
 func probeModbus(w []byte, limit int) ProbeResult {
 	if len(w) < 8 {
 		if len(w) >= 4 && binary.BigEndian.Uint16(w[2:4]) == 0 {
@@ -44,70 +61,33 @@ func probeModbus(w []byte, limit int) ProbeResult {
 	if n < 2 || n > 254 {
 		return ProbeResult{Verdict: ProbeReject}
 	}
-	fc := w[7] & 0x7f
-	if fc == 0 {
+	fc := int(w[7] & 0x7f)
+	if fc >= len(modbusProbes) {
 		return ProbeResult{Verdict: ProbeReject}
 	}
-	// MBAP alone also matches unrelated binary envelopes such as DICOM.
-	// Validate the supported PDU shape using only its bounded header; total
-	// stream length may include subsequent frames or just a partial first frame.
-	need := 12
-	if w[7]&0x80 != 0 {
-		if n != 3 {
-			return ProbeResult{Verdict: ProbeReject}
-		}
-		need = 9
-	} else if fc == 43 {
-		if n < 5 {
-			return ProbeResult{Verdict: ProbeReject}
-		}
-		need = 11
-	} else if fc <= 4 && n != 6 {
-		if n < 4 {
-			return ProbeResult{Verdict: ProbeReject}
-		}
-		need = 9
-	} else if (fc == 5 || fc == 6) && n != 6 {
+	shape := modbusProbes[fc]
+	if w[7]&0x80 != 0 && shape.max != 0 {
+		shape = modbusProbeShape{3, 3, 1}
+	}
+	if n < shape.min || n > shape.max {
 		return ProbeResult{Verdict: ProbeReject}
-	} else if fc == 15 || fc == 16 {
-		if n != 6 {
-			if n < 7 {
-				return ProbeResult{Verdict: ProbeReject}
-			}
-			need = 13
-		}
-	} else if fc > 6 {
-		// A function-only request ends at byte eight. For larger frames
-		// inspect up to the preview budget and let MBAP bound the rest.
-		need = min(n+6, limit)
+	}
+	need := min(n+6, 8+shape.header)
+	if n == 6 {
+		need = 12 // a request and a response can share this length
+	}
+	if need > limit {
+		return ProbeResult{Verdict: ProbeReject}
 	}
 	if len(w) < need {
-		return probeNeed("modbus", "tcp", len(w), min(limit, need))
+		return probeNeed("modbus", "tcp", len(w), need)
 	}
-	if fc == 43 && w[7]&0x80 == 0 && (w[8] != modbusMEIDeviceID || w[9] < 1 || w[9] > 4) {
+	// The header fixes the length, so data past the preview can stay zero.
+	var data [253]byte
+	pdu := data[:n-1]
+	copy(pdu, w[7:])
+	if parseModbusPDU(nil, pdu, false) != nil && parseModbusPDU(nil, pdu, true) != nil {
 		return ProbeResult{Verdict: ProbeReject}
-	}
-	if w[7]&0x80 == 0 && fc != 43 {
-		if fc <= 4 && n != 6 {
-			if int(w[8]) != n-3 || w[8] == 0 || fc >= 3 && w[8]%2 != 0 {
-				return ProbeResult{Verdict: ProbeReject}
-			}
-		} else if (fc == 15 || fc == 16) && n != 6 {
-			quantity := int(binary.BigEndian.Uint16(w[10:12]))
-			expected, maximum := (quantity+7)/8, 1968
-			if fc == 16 {
-				expected, maximum = quantity*2, 123
-			}
-			if quantity == 0 || quantity > maximum || int(w[12]) != expected || n != 7+expected {
-				return ProbeResult{Verdict: ProbeReject}
-			}
-		}
-	}
-	if len(w) >= n+6 {
-		pdu := w[7 : n+6]
-		if parseModbusPDU(nil, pdu, false) != nil && parseModbusPDU(nil, pdu, true) != nil {
-			return ProbeResult{Verdict: ProbeReject}
-		}
 	}
 	return probeAccept("modbus", "tcp", 91)
 }

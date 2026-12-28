@@ -43,6 +43,8 @@ func TestModbusUnsupportedFrameBoundaries(t *testing.T) {
 	// A private function can contain what looks like another MBAP header.
 	opaque := mbap(99, 1, 7, nil)
 	steps := []sessionStep{
+		{0, mbap(9, 1, 7, nil)},
+		{1, mbap(9, 1, 7, []byte{0})},
 		{0, append(mbap(1, 1, 65, opaque), mbap(2, 1, 7, nil)...)},
 		{1, append(mbap(1, 1, 65, []byte{1}), mbap(2, 1, 7, []byte{0x40})...)},
 		{0, mbap(3, 1, 65, nil)},
@@ -53,8 +55,9 @@ func TestModbusUnsupportedFrameBoundaries(t *testing.T) {
 	for _, chunk := range []int{0, 1, 7} {
 		for _, deferred := range []bool{false, true} {
 			events, _ := sessionTestFlow(t, "modbus", steps, chunk, deferred)
-			require.Len(t, events, 8, "chunk=%d", chunk)
+			require.Len(t, events, 10, "chunk=%d", chunk)
 			assertSessionEvents(t, events, "modbus", deferred)
+			events = events[2:] // the exchange that identifies the stream
 			for _, i := range []int{0, 2, 4} {
 				require.Equal(t, "unsupported-function", events[i].Session["Semantic Status"])
 				require.Equal(t, 65, events[i].Session["Function Code"])
