@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
@@ -18,24 +19,49 @@ func openLiveWorkers(conf *CaptureConfig, ctx context.Context, h *PcapHandleWrap
 	if private {
 		read = h.handle.ZeroCopyReadPacketData
 	}
-	link := h.LinkType()
-	return readLiveWorkerPackets(conf, ctx, read, link, private)
+	described := func() ([]byte, gopacket.CaptureInfo, error) {
+		raw, ci, err := read()
+		if err != nil {
+			err = h.describeReadError(err)
+		}
+		return raw, ci, err
+	}
+	return readLiveWorkerPackets(conf, ctx, described, h.LinkType(), private, h.liveErrorPolicy())
 }
 
 // Keep the native reader separate so offline regressions exercise live dispatch.
-func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func() ([]byte, gopacket.CaptureInfo, error), link layers.LinkType, private bool) error {
+func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func() ([]byte, gopacket.CaptureInfo, error), link layers.LinkType, private bool, policy liveErrorPolicy) error {
 	d := offlineDecoder{conf: conf, link: link}
 	var number uint64
+	var failures readFailures
+	var watch deviceWatch
 	for ctx.Err() == nil {
 		raw, ci, err := read()
-		if err == pcap.NextErrorTimeoutExpired {
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return failures.err
+			}
+			if err == pcap.NextErrorTimeoutExpired {
+				failures = readFailures{}
+				if watch.err == nil {
+					continue
+				}
+			} else {
+				now := time.Now()
+				if failures.add(&policy, err, now) {
+					return err
+				}
+				watch.add(&policy, err, now)
+				time.Sleep(policy.retry)
+			}
+			// The native timeout is finite, so a silent device still gets here.
+			if err := watch.check(&policy, time.Now()); err != nil {
+				return err
+			}
 			continue
 		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
+		if failures.err != nil {
+			failures = readFailures{}
 		}
 		number++
 		evidence := evidenceFrom(ci)

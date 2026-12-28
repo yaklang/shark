@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +24,11 @@ import (
 )
 
 func liveTestReader(read func() (gopacket.Packet, error)) *livePacketReader {
-	return &livePacketReader{read: read, gone: func() bool { return false }, retry: time.Millisecond, limit: 100 * time.Millisecond, poll: 20 * time.Millisecond}
+	return &livePacketReader{read: read, liveErrorPolicy: liveTestPolicy()}
+}
+
+func liveTestPolicy() liveErrorPolicy {
+	return liveErrorPolicy{device: func() liveDeviceState { return liveDeviceUp }, retry: time.Millisecond, limit: 100 * time.Millisecond, poll: 20 * time.Millisecond}
 }
 
 func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
@@ -81,7 +87,7 @@ func TestLiveReaderReportsRemovedDevice(t *testing.T) {
 		}
 		return nil, pcap.NextErrorReadError
 	})
-	r.gone = func() bool { return true }
+	r.device = func() liveDeviceState { return liveDeviceGone }
 	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), pcap.NextErrorReadError)
 }
 
@@ -115,12 +121,125 @@ func TestLiveCaptureReportsReadErrorAtEndOfInput(t *testing.T) {
 	require.ErrorContains(t, err, "truncated")
 }
 
+func TestLiveReaderStopsWatchingWorkingDevice(t *testing.T) {
+	packet := gopacket.NewPacket(make([]byte, 60), layers.LayerTypeEthernet, gopacket.Lazy)
+	release := make(chan struct{})
+	defer close(release)
+	var reads, checks atomic.Int32
+	r := liveTestReader(func() (gopacket.Packet, error) {
+		switch reads.Add(1) {
+		case 1:
+			return nil, pcap.NextErrorReadError
+		case 2:
+			return packet, nil // may have been captured before the failure
+		}
+		<-release
+		return nil, io.EOF
+	})
+	r.device = func() liveDeviceState {
+		if checks.Add(1) < 3 {
+			return liveDeviceDown
+		}
+		return liveDeviceUp
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	require.NoError(t, r.run(ctx, func(gopacket.Packet) {}))
+	require.EqualValues(t, 3, checks.Load())
+}
+
+// Protocol analysis, TCP workers, capture writers and native buffers read
+// through readLiveWorkerPackets instead of livePacketReader.
+func TestLiveWorkerReadErrors(t *testing.T) {
+	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: net.IPv4(192, 0, 2, 1), DstIP: net.IPv4(192, 0, 2, 2)}
+	udp := &layers.UDP{SrcPort: 40000, DstPort: 514}
+	require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
+	raw := m1Serialize(t, ip, udp, gopacket.Payload("<34>1 2003-10-11T22:14:15.003Z host app - - - ok"))
+	first := fmt.Errorf("first: %w", pcap.NextErrorReadError)
+	second := fmt.Errorf("second: %w", pcap.NextErrorReadError)
+	timeout := error(pcap.NextErrorTimeoutExpired)
+	up, down, gone := liveDeviceUp, liveDeviceDown, liveDeviceGone
+	for _, tc := range []struct {
+		name    string
+		steps   []error           // the last one repeats
+		states  []liveDeviceState // the last one repeats
+		packets int
+		checks  int // expected number of device checks, if not zero
+		want    error
+		detail  string
+	}{
+		{name: "recovers", steps: []error{nil, first, timeout, first, nil, io.EOF}, states: []liveDeviceState{up}, packets: 2},
+		{name: "keeps failing", steps: []error{nil, first}, states: []liveDeviceState{down}, packets: 1, want: first},
+		{name: "device removed", steps: []error{nil, first, timeout}, states: []liveDeviceState{down, gone}, packets: 1, checks: 2, want: first, detail: "device is gone"},
+		{name: "device removed after a buffered packet", steps: []error{first, nil, timeout}, states: []liveDeviceState{down, gone}, packets: 1, checks: 2, want: first, detail: "device is gone"},
+		{name: "device up again", steps: []error{first, timeout}, states: []liveDeviceState{down, up, gone}, checks: 2},
+		{name: "not a read error", steps: []error{nil, io.ErrClosedPipe}, states: []liveDeviceState{up}, packets: 1, want: io.ErrClosedPipe},
+		{name: "input ends after a failure", steps: []error{first, second, io.EOF}, states: []liveDeviceState{up}, want: second},
+	} {
+		for _, private := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/private=%v", tc.name, private), func(t *testing.T) {
+				var events atomic.Int32
+				opts := []CaptureOption{WithOnProtocolMessage(func(*ProtocolEvent) { events.Add(1) })}
+				if !private {
+					opts = append(opts, WithEveryPacket(func(gopacket.Packet) {}))
+				}
+				a, err := NewPacketAnalyzer(opts...)
+				require.NoError(t, err)
+				require.True(t, a.conf.requiresExclusiveHandle())
+				steps, states, checks := tc.steps, tc.states, 0
+				policy := liveTestPolicy()
+				policy.device = func() liveDeviceState {
+					checks++
+					state := states[0]
+					if len(states) > 1 {
+						states = states[1:]
+					}
+					return state
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				defer cancel()
+				err = readLiveWorkerPackets(a.conf, ctx, func() ([]byte, gopacket.CaptureInfo, error) {
+					step := steps[0]
+					if len(steps) > 1 {
+						steps = steps[1:]
+					}
+					if step == timeout {
+						time.Sleep(time.Millisecond)
+					}
+					if step != nil {
+						return nil, gopacket.CaptureInfo{}, step
+					}
+					return raw, gopacket.CaptureInfo{Timestamp: time.Unix(1, 0), CaptureLength: len(raw), Length: len(raw)}, nil
+				}, layers.LinkTypeRaw, private, policy)
+				if tc.want == nil {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, tc.want)
+					require.ErrorContains(t, err, tc.detail)
+				}
+				if tc.checks > 0 {
+					require.Equal(t, tc.checks, checks)
+				}
+				require.NoError(t, a.Close())
+				require.EqualValues(t, tc.packets, events.Load())
+			})
+		}
+	}
+}
+
 // Opt in inside a disposable network namespace, for example:
 // PCAPX_LIVE_TEST_NETNS=1 unshare -Urn go test ./pcaputil -run TestLiveCaptureLink
 func TestLiveCaptureLinkDownAndRemoval(t *testing.T) {
 	if os.Getenv("PCAPX_LIVE_TEST_NETNS") == "" || runtime.GOOS != "linux" {
 		t.Skip("set PCAPX_LIVE_TEST_NETNS inside a disposable network namespace")
 	}
+	t.Run("shared", func(t *testing.T) { testLiveCaptureLinkDownAndRemoval(t, false) })
+	t.Run("exclusive", func(t *testing.T) {
+		testLiveCaptureLinkDownAndRemoval(t, true, WithOnProtocolMessage(func(*ProtocolEvent) {}))
+	})
+}
+
+func testLiveCaptureLinkDownAndRemoval(t *testing.T, exclusive bool, options ...CaptureOption) {
 	ip := func(args ...string) {
 		out, err := exec.Command("ip", args...).CombinedOutput()
 		require.NoError(t, err, "ip %v: %s", args, out)
@@ -133,13 +252,15 @@ func TestLiveCaptureLinkDownAndRemoval(t *testing.T) {
 	}
 	devices := cachedFindAllDevs
 	cachedFindAllDevs = utils.CacheFunc(60, pcap.FindAllDevs)
-	defer func() { cachedFindAllDevs = devices }()
+	t.Cleanup(func() { cachedFindAllDevs = devices })
 	start := func(devices ...string) (*atomic.Int64, chan error) {
 		packets, done := new(atomic.Int64), make(chan error, 1)
 		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
+		finished := make(chan struct{})
+		t.Cleanup(func() { cancel(); <-finished })
 		go func() {
-			done <- Start(WithContext(ctx), WithDevice(devices...), WithEveryPacket(func(gopacket.Packet) { packets.Add(1) }))
+			defer close(finished)
+			done <- Start(append(options[:len(options):len(options)], WithContext(ctx), WithDevice(devices...), WithEveryPacket(func(gopacket.Packet) { packets.Add(1) }))...)
 		}()
 		return packets, done
 	}
@@ -175,6 +296,18 @@ func TestLiveCaptureLinkDownAndRemoval(t *testing.T) {
 		require.ErrorContains(t, err, "shark0")
 	case <-time.After(5 * time.Second):
 		t.Fatal("capture did not report the removed device")
+	}
+	if exclusive {
+		// Losing one device ends a capture that owns its handles.
+		select {
+		case err := <-bothDone:
+			require.ErrorIs(t, err, pcap.NextErrorReadError)
+			require.ErrorContains(t, err, "shark0")
+		case <-time.After(5 * time.Second):
+			t.Fatal("capture did not report the removed device")
+		}
+		ip("link", "del", "shark1")
+		return
 	}
 	time.Sleep(1200 * time.Millisecond)
 	receives(both, "shark1")

@@ -12,14 +12,78 @@ import (
 	"github.com/yaklang/pcap"
 )
 
+// liveErrorPolicy decides how long a live capture rides out read errors. Both
+// live readers use it: livePacketReader and readLiveWorkerPackets.
+type liveErrorPolicy struct {
+	device func() liveDeviceState
+	retry  time.Duration // pause after a failed read
+	limit  time.Duration // longest uninterrupted run of read errors
+	poll   time.Duration // device check interval after a read error
+}
+
+type liveDeviceState uint8
+
+const (
+	liveDeviceUp liveDeviceState = iota
+	liveDeviceDown
+	liveDeviceGone
+)
+
+func (w *PcapHandleWrapper) liveErrorPolicy() liveErrorPolicy {
+	return liveErrorPolicy{device: w.deviceState, retry: 5 * time.Millisecond, limit: 10 * time.Second, poll: time.Second}
+}
+
+// readFailures is the current run of failed reads.
+type readFailures struct {
+	err         error // latest error of the run
+	since, last time.Time
+}
+
+// add reports whether capture must end. Only native read errors can recover.
+func (f *readFailures) add(p *liveErrorPolicy, err error, now time.Time) bool {
+	// A read that blocked before failing was an idle, working device.
+	if f.err == nil || now.Sub(f.last) > p.poll {
+		f.since = now
+	}
+	f.err, f.last = err, now
+	return !errors.Is(err, pcap.NextErrorReadError) || now.Sub(f.since) >= p.limit
+}
+
+// deviceWatch checks the device after a read error. libpcap may report a removed
+// device only once, as a link down, and then stay silent. The watch ends when
+// the device is up again, because its next failure is then a new read error. A
+// received packet does not end it: that packet can predate the failure.
+type deviceWatch struct {
+	err  error
+	next time.Time
+}
+
+func (w *deviceWatch) add(p *liveErrorPolicy, err error, now time.Time) {
+	if w.err == nil {
+		w.next = now.Add(p.poll)
+	}
+	w.err = err
+}
+
+func (w *deviceWatch) check(p *liveErrorPolicy, now time.Time) error {
+	if w.err == nil || now.Before(w.next) {
+		return nil
+	}
+	w.next = now.Add(p.poll)
+	switch p.device() {
+	case liveDeviceGone:
+		return fmt.Errorf("capture device is gone: %w", w.err)
+	case liveDeviceUp:
+		*w = deviceWatch{}
+	}
+	return nil
+}
+
 // livePacketReader keeps reading across transient errors such as a brief link
 // down, and reports an error once the device is gone or reads keep failing.
 type livePacketReader struct {
-	read  func() (gopacket.Packet, error)
-	gone  func() bool
-	retry time.Duration // pause after a failed read
-	limit time.Duration // longest uninterrupted run of read errors
-	poll  time.Duration // device check interval after a read error
+	liveErrorPolicy
+	read func() (gopacket.Packet, error)
 }
 
 type livePacket struct {
@@ -30,14 +94,11 @@ type livePacket struct {
 
 func newLivePacketReader(source *gopacket.PacketSource, handler *PcapHandleWrapper) *livePacketReader {
 	return &livePacketReader{
+		liveErrorPolicy: handler.liveErrorPolicy(),
 		read: func() (gopacket.Packet, error) {
 			packet, err := source.NextPacket()
 			return packet, handler.describeReadError(err)
 		},
-		gone:  handler.deviceGone,
-		retry: 5 * time.Millisecond,
-		limit: 10 * time.Second,
-		poll:  time.Second,
 	}
 }
 
@@ -48,10 +109,11 @@ func (r *livePacketReader) run(ctx context.Context, handle func(gopacket.Packet)
 	packets := make(chan livePacket, 1000)
 	go r.produce(ctx, packets)
 
-	// libpcap may report a removed device only once, as a link down, and then
-	// stay silent. Watch the device itself after the first read error.
-	var lastErr error
-	var poll <-chan time.Time
+	var watch deviceWatch
+	timer := time.NewTimer(r.poll)
+	timer.Stop()
+	defer timer.Stop()
+	var due <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -64,15 +126,21 @@ func (r *livePacketReader) run(ctx context.Context, handle func(gopacket.Packet)
 				handle(p.packet)
 				continue
 			}
-			lastErr = p.err
-			if poll == nil {
-				ticker := time.NewTicker(r.poll)
-				defer ticker.Stop()
-				poll = ticker.C
+			watch.add(&r.liveErrorPolicy, p.err, time.Now())
+			if due == nil {
+				timer.Reset(r.poll)
+				due = timer.C
 			}
-		case <-poll:
-			if len(packets) == 0 && r.gone() {
-				return fmt.Errorf("capture device is gone: %w", lastErr)
+		case <-due:
+			// Packets read before the device was lost come first.
+			if len(packets) == 0 {
+				if err := watch.check(&r.liveErrorPolicy, time.Now()); err != nil {
+					return err
+				}
+			}
+			if due = nil; watch.err != nil {
+				timer.Reset(r.poll)
+				due = timer.C
 			}
 		}
 	}
@@ -85,32 +153,25 @@ func (r *livePacketReader) produce(ctx context.Context, packets chan<- livePacke
 		case <-ctx.Done():
 		}
 	}
-	var failure error // first error of the current run
-	var since, last time.Time
+	var failures readFailures
 	for ctx.Err() == nil {
 		packet, err := r.read()
 		if err == nil {
-			failure = nil
+			failures = readFailures{}
 			send(livePacket{packet: packet})
 			continue
 		}
 		if errors.Is(err, io.EOF) {
-			send(livePacket{err: failure, final: true})
+			send(livePacket{err: failures.err, final: true})
 			return
 		}
 		if errors.Is(err, pcap.NextErrorTimeoutExpired) {
-			failure = nil
+			failures = readFailures{}
 			continue
 		}
-		now := time.Now()
-		// A read that blocked before failing was an idle, working device.
-		if failure == nil || now.Sub(last) > r.poll {
-			failure, since = err, now
-			send(livePacket{err: err})
-		}
-		last = now
-		if now.Sub(since) >= r.limit {
-			send(livePacket{err: err, final: true})
+		final := failures.add(&r.liveErrorPolicy, err, time.Now())
+		send(livePacket{err: err, final: final})
+		if final {
 			return
 		}
 		time.Sleep(r.retry)
@@ -127,23 +188,30 @@ func (w *PcapHandleWrapper) describeReadError(err error) error {
 	if w.isClose {
 		return err
 	}
+	if w.device == "" {
+		return fmt.Errorf("%w: %v", err, w.Error())
+	}
 	return fmt.Errorf("read device %s: %w: %v", w.device, err, w.Error())
 }
 
-// deviceGone matches by index: a renamed device still captures, while a
-// recreated device with the same name does not.
-func (w *PcapHandleWrapper) deviceGone() bool {
+// deviceState matches by index: a renamed device still captures, while a
+// recreated device with the same name does not. A handle without an index has
+// no device to watch.
+func (w *PcapHandleWrapper) deviceState() liveDeviceState {
 	if w.ifIndex == 0 {
-		return false
+		return liveDeviceUp
 	}
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return false
+		return liveDeviceDown
 	}
 	for _, i := range interfaces {
 		if i.Index == w.ifIndex {
-			return false
+			if i.Flags&net.FlagUp != 0 {
+				return liveDeviceUp
+			}
+			return liveDeviceDown
 		}
 	}
-	return true
+	return liveDeviceGone
 }

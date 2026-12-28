@@ -92,6 +92,14 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 	if conf.requiresExclusiveHandle() {
 		defLiveOpts = append(defLiveOpts, WithTimeout(20*time.Millisecond))
 	}
+	// A read that blocks in libpcap holds up close until a packet arrives, which
+	// never happens once the device is gone. Wait in slices of the same length
+	// BlockForever uses for buffering.
+	defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
+		if o.Timeout <= 0 {
+			o.Timeout = -pcap.BlockForever
+		}
+	})
 	if conf.mock == nil {
 		netIface, err := PcapIfaceNameToNetInterface(dev)
 		if err != nil {
@@ -130,13 +138,6 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		if conf.mock != nil {
 			operation = conf.mock
 		} else {
-			// A read that blocks in libpcap holds up close until a packet
-			// arrives. Wait in slices as long as BlockForever's buffering.
-			defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
-				if o.Timeout <= 0 {
-					o.Timeout = -pcap.BlockForever
-				}
-			})
 			pcapHandler, err := OpenIfaceLive(dev, defLiveOpts...)
 			if err != nil {
 				return "", nil, err
@@ -251,13 +252,6 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 		registerDaemonCache(cacheId, daemon)
 		return cacheId, daemon.handler, err
 	}
-	// A read that blocks in libpcap cannot be closed once the device is gone.
-	// Wait in slices of the same length BlockForever uses for buffering.
-	defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
-		if o.Timeout <= 0 {
-			o.Timeout = -pcap.BlockForever
-		}
-	})
 	pcapHandler, err := OpenIfaceLive(dev, defLiveOpts...)
 	if err != nil {
 		return "", nil, err
