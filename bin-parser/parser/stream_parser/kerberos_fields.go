@@ -29,6 +29,9 @@ func kerberosFieldsBoundaryError(err error) error {
 		message == "kerberos-fields: unsupported FAST choice" {
 		return &KerberosContextRequired{}
 	}
+	if strings.HasPrefix(message, "kerberos-fields: ") {
+		return err
+	}
 	return fmt.Errorf("kerberos-fields: %w", err)
 }
 
