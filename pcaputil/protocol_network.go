@@ -2,6 +2,7 @@ package pcaputil
 
 import (
 	"bytes"
+	"container/heap"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,13 +38,91 @@ type fragmentSet struct {
 	last     time.Time
 	cost     int64
 	rejected bool
+	key      fragmentKey
+	index    int // position in its domain's deadline heap; -1 for unknown time
 }
 type fragmentStore struct {
 	mu            sync.Mutex
 	sets          map[fragmentKey]*fragmentSet
+	deadlines     map[CaptureDomain]*fragmentDeadlines
 	blocked       bool
 	blockedDomain CaptureDomain
 	blockedUntil  time.Time
+}
+
+// Lifetimes are only compared within one capture domain, and capture time may
+// step backwards, so each domain keeps a min-heap ordered by first arrival.
+// Expiry pops only what has expired instead of visiting every pending set.
+type fragmentDeadlines []*fragmentSet
+
+func (h fragmentDeadlines) Len() int           { return len(h) }
+func (h fragmentDeadlines) Less(i, j int) bool { return h[i].last.Before(h[j].last) }
+func (h fragmentDeadlines) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *fragmentDeadlines) Push(x any) {
+	v := x.(*fragmentSet)
+	v.index = len(*h)
+	*h = append(*h, v)
+}
+func (h *fragmentDeadlines) Pop() any {
+	old := *h
+	v := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	v.index = -1
+	return v
+}
+
+func (s *fragmentStore) add(key fragmentKey, v *fragmentSet) {
+	v.key, v.index = key, -1
+	s.sets[key] = v
+	if v.last.IsZero() {
+		return // Unknown time never proves a lease expired.
+	}
+	if s.deadlines == nil {
+		s.deadlines = map[CaptureDomain]*fragmentDeadlines{}
+	}
+	h := s.deadlines[key.domain]
+	if h == nil {
+		h = &fragmentDeadlines{}
+		s.deadlines[key.domain] = h
+	}
+	heap.Push(h, v)
+}
+
+func (s *fragmentStore) remove(key fragmentKey) {
+	v := s.sets[key]
+	if v == nil {
+		return
+	}
+	delete(s.sets, key)
+	if v.index < 0 {
+		return
+	}
+	h := s.deadlines[key.domain]
+	heap.Remove(h, v.index)
+	if h.Len() == 0 {
+		delete(s.deadlines, key.domain)
+	}
+}
+
+// Keys of every set in domain whose lease expired by now, removed from the
+// heap but still present in sets.
+func (s *fragmentStore) expired(domain CaptureDomain, now time.Time) []fragmentKey {
+	h := s.deadlines[domain]
+	if h == nil || now.IsZero() {
+		return nil
+	}
+	var keys []fragmentKey
+	for h.Len() > 0 && now.Sub((*h)[0].last) > 30*time.Second {
+		keys = append(keys, heap.Pop(h).(*fragmentSet).key)
+	}
+	if h.Len() == 0 {
+		delete(s.deadlines, domain)
+	}
+	return keys
 }
 
 func networkCarrierProfile(p gopacket.Packet) (inner gopacket.NetworkLayer, networks, tunnels int, unsupported bool) {
@@ -954,15 +1033,10 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	if s.sets == nil {
 		s.sets = map[fragmentKey]*fragmentSet{}
 	}
-	var expired []fragmentKey
-	for k, v := range s.sets {
-		// Interfaces, sections and tunnels can have independent capture clocks.
-		// Only this domain's actual timestamp can prove a known lease expired.
-		// Unknown time remains unknown within the existing count/byte bounds.
-		if k.domain == key.domain && !ci.Timestamp.IsZero() && !v.last.IsZero() && ci.Timestamp.Sub(v.last) > 30*time.Second {
-			expired = append(expired, k)
-		}
-	}
+	// Interfaces, sections and tunnels can have independent capture clocks.
+	// Only this domain's actual timestamp can prove a known lease expired.
+	// Unknown time remains unknown within the existing count/byte bounds.
+	expired := s.expired(key.domain, ci.Timestamp)
 	sortFragmentKeys(expired)
 	for _, k := range expired {
 		v := s.sets[k]
@@ -987,9 +1061,9 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 			a.buffered.Add(-(v.cost - 128))
 			v.parts, v.header, v.cost, v.rejected = nil, nil, 128, true
 		} else {
-			delete(s.sets, key) // An unreserved, empty provisional set owns no bytes.
+			s.remove(key) // An unreserved, empty provisional set owns no bytes.
 			if len(s.sets) < a.budget.MaxCollectionElements && a.reserveEvidence(128) {
-				s.sets[key] = &fragmentSet{last: ci.Timestamp, cost: 128, rejected: true}
+				s.add(key, &fragmentSet{last: ci.Timestamp, cost: 128, rejected: true})
 			} else {
 				// Without space to remember a rejected ID, fail closed for fragment
 				// admission for one bounded lifetime. Unfragmented traffic and IPv6
@@ -1025,7 +1099,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 			return nil, true
 		}
 		v = &fragmentSet{end: -1, last: ci.Timestamp}
-		s.sets[key] = v
+		s.add(key, v)
 	}
 	for _, part := range v.parts {
 		if off == part.start && bytes.Equal(part.data, payload) {
@@ -1089,7 +1163,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	}
 	if !a.reserveEvidence(cost) {
 		if len(v.parts) == 0 {
-			delete(s.sets, key)
+			s.remove(key)
 		}
 		a.networkDiagnostic(e, ci, "limited", "FragmentByteBudget")
 		return nil, true
@@ -1131,7 +1205,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	}
 	header = v.header
 	a.buffered.Add(-v.cost)
-	delete(s.sets, key)
+	s.remove(key)
 	e.refs = refs
 	e.parents = parents
 	if e.carrierOwned {
@@ -1343,7 +1417,7 @@ func (a *binParser) closeFragments() {
 		a.buffered.Add(-v.cost)
 		a.fragmentDiagnostic(v, "FragmentCaptureEnded")
 	}
-	s.sets = nil
+	s.sets, s.deadlines = nil, nil
 	s.blocked, s.blockedDomain, s.blockedUntil = false, CaptureDomain{}, time.Time{}
 }
 

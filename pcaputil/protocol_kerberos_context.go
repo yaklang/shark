@@ -11,7 +11,12 @@ func (e *ProtocolEvent) normalizeKerberosContext() {
 		return
 	}
 	e.kerberosClassified = true
-	if metadata, ok := e.Metadata.(map[string]any); ok && (e.Status == "decoded" || e.Status == "deferred") {
+	// Eager TCP parsing classifies the result before emit sets Metadata.
+	metadata, _ := e.Metadata.(map[string]any)
+	if metadata == nil {
+		metadata, _ = e.Structured["metadata"].(map[string]any)
+	}
+	if e.Status == "decoded" || e.Status == "deferred" {
 		if facts, ok := metadata["Semantic Summary"].(map[string]any); ok {
 			e.kerberosSummaryFacts = cloneSession(facts)
 			return
