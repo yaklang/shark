@@ -125,7 +125,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 		}
 		e := *base
 		e.Protocol, e.Profile = "quic", retiredProfile
-		if long {
+		if long && !first.vn {
 			e.Profile = quicNativeProfile(first.version)
 		}
 		e.nativeQUICObservation = true
@@ -240,7 +240,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			for _, route := range zeroTuples {
 				mergeProfile(route.element)
 			}
-			if long {
+			if long && !first.vn {
 				e.Profile = quicNativeProfile(first.version)
 			}
 			e.nativeQUICObservation = true
@@ -359,7 +359,6 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			err = f.reserveSession(f.quic.initialMemory() + int64(len(raw))*32)
 		}
 		if err == nil {
-			abandoned = abandoned || el != nil && f.quic.abandonedBy(dir, h)
 			e.Session, err = f.quic.consumePacket(dir, raw, a.budget.MaxCollectionElements, h, a.view)
 		}
 		if bounded && !rejectedCID && el != nil {
@@ -380,6 +379,9 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 				err = budgetError
 			}
 		}
+		// A refused packet retires the connection instead, and its CID history
+		// must stay in the table.
+		abandoned = el != nil && err == nil && e.Session["Attempt Abandoned"] == true
 		if el == nil && err == nil && e.Session["Authentication Verified"] == true {
 			f.id = a.flows.Add(1)
 			el = s.lru.PushBack(&binUDPEntry{key, f, base.Timestamp})
