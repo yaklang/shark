@@ -148,6 +148,9 @@ func (t *TrafficConnection) CloseFlow() bool {
 
 // Release detaches the connection from its flow.
 func (t *TrafficConnection) Release() {
+	if len(t.waitGroup) > 0 {
+		t.Flow.pool.releasePending(t.pendingBytes, len(t.waitGroup))
+	}
 	t.timestamps.clear()
 	*t = TrafficConnection{}
 }
