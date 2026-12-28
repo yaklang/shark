@@ -159,9 +159,12 @@ func kerberosWireEvidence(raw []byte, maxBytes int) bool {
 		return false
 	}
 	fields := body[1+h:]
-	first, second := byte(0xa1), byte(0xa2)
-	if raw[0] == 0x7e {
-		first, second = 0xa0, 0xa1
+	// RFC 4120 uses [1] pvno / [2] msg-type only in KDC-REQ (AS-REQ 0x6a,
+	// TGS-REQ 0x6c); KDC-REP (0x6b, 0x6d), AP-REQ (0x6e), AP-REP (0x6f), and
+	// KRB-ERROR (0x7e) all encode [0] pvno / [1] msg-type.
+	first, second := byte(0xa0), byte(0xa1)
+	if raw[0] == 0x6a || raw[0] == 0x6c {
+		first, second = 0xa1, 0xa2
 	}
 	// RFC 4120 pvno=5 and msg-type matching the APPLICATION tag.
 	for _, want := range []struct{ tag, value byte }{{first, 5}, {second, raw[0] & 31}} {
