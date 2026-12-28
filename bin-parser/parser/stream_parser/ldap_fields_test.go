@@ -156,3 +156,26 @@ func TestLDAPFieldsLimitsAndIsolation(t *testing.T) {
 func TestLDAPFieldsBridgeTransactions(t *testing.T) {
 	testExactByteFieldsBridgeTransactions(t, []string{"bind-request"}, func(string) []byte { return bytes.Clone(ldapFieldsTestFixtures()[1]) }, parseLDAPFields)
 }
+
+func TestLDAPFieldsSicilyAuthenticationChoices(t *testing.T) {
+	ntlmNegotiate := append([]byte("NTLMSSP\x00\x01\x00\x00\x00"), []byte{0x97, 0x82, 0x08, 0xe2, 0xff, 0xfe}...)
+	ntlmAuth := append([]byte("NTLMSSP\x00\x03\x00\x00\x00"), bytes.Repeat([]byte{0xab, 0xcd, 0x80, 0xff}, 40)...)
+	for _, tc := range []struct {
+		tag    byte
+		choice string
+		creds  []byte
+	}{
+		{tag: 0x89, choice: "sicilyPackageDiscovery", creds: []byte{}},
+		{tag: 0x8a, choice: "sicilyNegotiate", creds: ntlmNegotiate},
+		{tag: 0x8b, choice: "sicilyResponse", creds: ntlmAuth},
+	} {
+		wire := ldapFieldsTestBind([]byte{1}, []byte("NTLM"), ldapFieldsTestTLV(tc.tag, tc.creds), nil)
+		fs, info, err := decodeLDAPFields(wire, "bind-request")
+		require.NoError(t, err, tc.choice)
+		tlsCertificateTestCoverage(t, fs, len(wire))
+		require.Equal(t, tc.choice, info["Choice"])
+		credsMap, ok := info["Sicily Credentials"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, bytes.Clone(tc.creds), credsMap["Value"])
+	}
+}
