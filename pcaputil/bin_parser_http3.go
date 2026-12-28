@@ -22,7 +22,8 @@ type h3StreamState struct {
 	fieldFailure      [2]ProtocolErrorKind
 	framingFailure    [2]bool
 	tunnelFailure     [2]bool
-	duplicate         bool // refused second control or QPACK stream
+	undecodable       [2]bool // the frame at parsed was rejected after reading entries
+	duplicate         bool    // refused second control or QPACK stream
 	tunnelTypes       [2]*h3TunnelTypeObservation
 	body              [2]h3MessageBody
 	requestMethod     int
@@ -266,7 +267,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 		return nil
 	}
 	var frames []map[string]any
-	for len(buf) > 0 {
+	for len(buf) > 0 && !h3.undecodable[dir] {
 		ft, n1, err := quicVarint(buf)
 		if quicNeedMore(err) {
 			break
@@ -322,6 +323,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 				return protocolError(ErrMalformedMessage, "HTTP3 SETTINGS on request stream")
 			}
 		}
+		itemsBefore := q.h3Items
 		hf, herr := q.h3DecodeFrame(dir, ft, payload, h3, uni, max, st.earlyQPACKFieldPrefix(dir, payload, uint64(h3.parsed[dir]+n1+n2)))
 		if herr != nil {
 			if q.native && !uni && ft == 1 && isQPACKArithmeticError(herr) {
@@ -331,7 +333,7 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 				return q.waitQPACKFieldSettings(st, dir, sid, fr, info, max, herr)
 			}
 			var pe *ProtocolError
-			if q.native && errors.As(herr, &pe) && pe.Kind == ErrContextRequired {
+			if errors.As(herr, &pe) && q.native && pe.Kind == ErrContextRequired {
 				blocked := 0
 				for _, other := range q.streams {
 					if other.h3 != nil && other.h3.blocked[dir] && !other.h3.settingsWaiting[dir] {
@@ -359,6 +361,12 @@ func (q *binQUIC) feedHTTP3(dir int, sid, off uint64, data []byte, fin bool, max
 			if h3.kind == "" && (ft == 0x01 || ft == 0x04) {
 				return herr
 			}
+			if pe != nil && pe.Kind == ErrResourceExceeded {
+				return herr
+			}
+			// The QPACK context was sufficient once an entry was read, so later
+			// bytes cannot make this frame valid. Do not decode it again.
+			h3.undecodable[dir] = !q.native && q.h3Items > itemsBefore
 			break
 		}
 		if h3.kind == "" {
@@ -596,11 +604,10 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 				return nil, err
 			}
 		}
-		headers, meta, err := q.qpack.decodeSection(dir, payload, max-q.h3Items)
+		headers, meta, err := q.qpack.decodeSection(dir, payload, &q.h3Items, max)
 		if err != nil {
 			return nil, err
 		}
-		q.h3Items += len(headers)
 		out["Headers"] = headers
 		for k, v := range meta {
 			out[k] = v
@@ -610,11 +617,10 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 		if h3.kind == "request" {
 			return nil, protocolError(ErrMalformedMessage, "http3: SETTINGS is not permitted on a request stream")
 		}
-		settings, err := h3ParseSettings(payload, max-q.h3Items)
+		settings, err := h3ParseSettings(payload, &q.h3Items, max)
 		if err != nil {
 			return nil, err
 		}
-		q.h3Items += len(settings)
 		peer := 1 - dir
 		if dir != 0 && dir != 1 {
 			peer = 1
@@ -655,15 +661,16 @@ func (q *binQUIC) h3DecodeFrame(dir int, ft uint64, payload []byte, h3 *h3Stream
 	}
 }
 
-// h3ParseSettings refuses a frame with more than maxItems entries.
-func h3ParseSettings(payload []byte, maxItems int) ([]map[string]any, error) {
+// h3ParseSettings counts entries in items the same way as decodeSection.
+func h3ParseSettings(payload []byte, items *int, maxItems int) ([]map[string]any, error) {
 	var out []map[string]any
 	seen := map[uint64]bool{}
 	off := 0
 	for off < len(payload) {
-		if len(out) >= maxItems {
+		if *items >= maxItems {
 			return nil, protocolError(ErrResourceExceeded, "HTTP/3 SETTINGS entry budget exceeded")
 		}
+		*items++
 		id, n, err := quicVarint(payload[off:])
 		if err != nil {
 			return nil, fmt.Errorf("http3: truncated SETTINGS identifier")

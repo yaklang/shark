@@ -14,7 +14,7 @@ type binQUIC struct {
 	applyingEarly     bool   // private current authenticated packet scope; never a public DTO fact
 	version           uint32 // observed packet-protection version; zero is unbound
 	eventID           uint64
-	h3Items           int // field lines and SETTINGS entries decoded for the current packet
+	h3Items           int // field lines and SETTINGS entries read for the current packet, rejected ones included
 	eventRefs         []PacketReference
 	keyPhase          [2]int
 	previousKeys      [2][]quicPriorKey
