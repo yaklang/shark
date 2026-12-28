@@ -48,12 +48,16 @@ func (s *streamTimestamps) add(size int, ts time.Time, consumed int) {
 	s.items = append(s.items, streamTimestamp{end: end, time: ts})
 }
 
-// thin halves the table when unread data exceeds it. Each pair keeps its later
-// entry, so a byte is never reported as captured before it was.
+// thin keeps each pair's larger offset and later capture time. Reassembly
+// delivers bytes in sequence order, which can differ from capture order.
 func (s *streamTimestamps) thin() {
 	n := len(s.items) / 2
 	for i := range n {
-		s.items[i] = s.items[2*i+1]
+		left, right := s.items[2*i], s.items[2*i+1]
+		if left.time.After(right.time) {
+			right.time = left.time
+		}
+		s.items[i] = right
 	}
 	s.items = s.items[:n]
 }

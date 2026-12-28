@@ -105,3 +105,17 @@ func TestQueuedHTTPResponseKeepsItsTimestamp(t *testing.T) {
 	})
 	require.True(t, called)
 }
+
+func TestStreamTimestampsThinAfterReordering(t *testing.T) {
+	s := &streamTimestamps{}
+	later := time.Unix(3, 0)
+	s.add(1, later, 0)
+	s.add(1, time.Unix(2, 0), 0)
+	for i := 2; i <= maxStreamTimestamps; i++ {
+		s.add(1, time.Unix(int64(i+2), 0), 0)
+	}
+	require.Equal(t, later, s.at(1))
+	require.Equal(t, later, s.at(2))
+	require.Equal(t, time.Unix(5, 0), s.at(3))
+	require.Equal(t, time.Unix(maxStreamTimestamps+2, 0), s.at(maxStreamTimestamps+1))
+}
