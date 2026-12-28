@@ -115,12 +115,46 @@ func (r *ldapFieldsReader) uriList(name string) {
 	}
 }
 
+func (r *ldapFieldsReader) hasSicilyServerCreds() bool {
+	if r.err != nil || r.at+2 > r.end || r.wire[r.at] != 4 {
+		return false
+	}
+	at := r.at + 1
+	hdr := r.wire[at]
+	at++
+	var n uint64
+	if hdr < 128 {
+		n = uint64(hdr)
+	} else {
+		width := int(hdr & 127)
+		if width == 0 || width > 4 || at+width > r.end {
+			return false
+		}
+		for i := 0; i < width; i++ {
+			n = n<<8 | uint64(r.wire[at+i])
+		}
+		at += width
+	}
+	if n < 8 || n > uint64(r.end-at) {
+		return false
+	}
+	return string(r.wire[at:at+8]) == "NTLMSSP\x00"
+}
+
 func (r *ldapFieldsReader) result(info map[string]any) {
+	r.resultWithSicily(info, false)
+}
+
+func (r *ldapFieldsReader) resultWithSicily(info map[string]any, bindResponse bool) {
 	// ENUMERATED is extensible; unknown nonnegative result codes stay numeric.
 	code := r.enumeration("Result Code", 2147483647)
 	info["Result Code"] = code
 	referral := false
-	r.octets(4, "Matched DN", true)
+	if bindResponse && r.hasSicilyServerCreds() {
+		info["Sicily Server Credentials"] = r.octets(4, "Sicily Server Credentials", false)
+	} else {
+		r.octets(4, "Matched DN", true)
+	}
 	r.octets(4, "Diagnostic Message", true)
 	if r.err == nil && r.at < r.end && r.wire[r.at] == 0xa3 {
 		referral = true
@@ -413,7 +447,7 @@ func decodeLDAPOperationFields(wire []byte, profile string) ([]tlsCertificateFie
 		r.within(op, func() {
 			switch tag {
 			case 0x61, 0x65, 0x67, 0x69, 0x6b, 0x6d, 0x6f:
-				r.result(info)
+				r.resultWithSicily(info, tag == 0x61)
 				if tag == 0x61 && r.err == nil && r.at < r.end {
 					r.octets(0x87, "Server SASL Credentials", false)
 				}

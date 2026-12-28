@@ -475,3 +475,27 @@ func testExactByteFieldsBridgeTransactions(t *testing.T, profiles []string, make
 		}
 	}
 }
+
+func TestKerberosFieldsBoundaryErrorDoesNotDuplicatePrefix(t *testing.T) {
+	bodyWithField15 := krbTestTLV(
+		0x30,
+		krbTestCtx(0, krbTestTLV(3, []byte{0, 0x40, 0x80, 0, 0})),
+		krbTestCtx(1, krbTestPrincipal()),
+		krbTestCtx(2, krbTestString("EXAMPLE")),
+		krbTestCtx(3, krbTestPrincipal()),
+		krbTestCtx(5, krbTestTime()),
+		krbTestCtx(7, krbTestInt(12345)),
+		krbTestCtx(8, krbTestTLV(0x30, krbTestInt(23))),
+		krbTestCtx(15, krbTestInt(1)),
+	)
+	wire := krbTestRequest(10, bodyWithField15)
+	_, _, err := decodeKerberosFields(wire, false)
+	require.Error(t, err)
+	require.Equal(t, "kerberos-fields: unsupported field 15 in KDC Request Body", err.Error())
+	require.NotContains(t, err.Error(), "kerberos-fields: kerberos-fields:")
+
+	_, _, err = decodeKerberosFields([]byte{0x6a, 0x05, 0x30, 0x00}, false)
+	require.Error(t, err)
+	require.True(t, bytes.HasPrefix([]byte(err.Error()), []byte("kerberos-fields: ")))
+	require.NotContains(t, err.Error(), "kerberos-fields: kerberos-fields:")
+}

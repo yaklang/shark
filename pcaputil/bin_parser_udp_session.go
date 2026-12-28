@@ -519,7 +519,8 @@ func (a *binParser) decodeSTUNDatagram(e *ProtocolEvent, w []byte, explicitTurn 
 	knownTURNPort := udpEndpointPort(e.Source, 3478) || udpEndpointPort(e.Destination, 3478)
 	coap := probeCoAP(w, len(w)).Verdict == ProbeAccept
 	gtpv2Port := gtpv2ControlPortEnvelope(e, w)
-	channelAdmitted := channelHeader && (selectedTurn || channel || validTURNChannelDataDatagram(w) && (knownTURNPort || (!coap && !gtpv2Port)))
+	kerberosPort := kerberosPortASN1Envelope(e, w)
+	channelAdmitted := channelHeader && (selectedTurn || channel || validTURNChannelDataDatagram(w) && (knownTURNPort || (!coap && !gtpv2Port && !kerberosPort)))
 	if selectedTurn && channelHeader {
 		channelAdmitted = true // explicit DecodeAs selects the envelope; its framing is still validated below.
 	}
@@ -658,6 +659,25 @@ func gtpv2ControlPortEnvelope(e *ProtocolEvent, w []byte) bool {
 		}
 	}
 	return false
+}
+
+// kerberosPortASN1Envelope recognizes ASN.1 BER/DER APPLICATION CONSTRUCTED
+// envelopes (0x60..0x7f, such as AP-REQ 0x6e, AP-REP 0x6f, KRB-SAFE 0x74,
+// KRB-PRIV 0x75, KRB-CRED 0x76, or KRB-ERROR 0x7e) on Kerberos / kpasswd
+// ports UDP/88 and UDP/464. Because a 2-byte DER length [0x6x, 0x82, hi, lo]
+// satisfies 4 + uint16(w[2:4]) == len(w), it coincides identically with an
+// RFC 8656 TURN ChannelData header (0x4000..0x7fff) unless excluded from
+// unestablished heuristic TURN admission.
+func kerberosPortASN1Envelope(e *ProtocolEvent, w []byte) bool {
+	if e == nil || (!udpEndpointPort(e.Source, 88) && !udpEndpointPort(e.Destination, 88) &&
+		!udpEndpointPort(e.Source, 464) && !udpEndpointPort(e.Destination, 464)) {
+		return false
+	}
+	if len(w) < 4 || w[0]&0xe0 != 0x60 {
+		return false
+	}
+	n, hdr, err := berLength(w[1:])
+	return err == nil && hdr > 0 && 1+hdr+n == len(w)
 }
 
 func validTURNChannelDataDatagram(w []byte) bool {

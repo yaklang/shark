@@ -228,6 +228,15 @@ func decodeLDAPFields(wire []byte, profile string) ([]tlsCertificateField, map[s
 					}
 				})
 				r.close(sasl, "SASL", false)
+			case 0x89:
+				info["Choice"] = "sicilyPackageDiscovery"
+				info["Sicily Credentials"] = r.octets(0x89, "Sicily Credentials", false)
+			case 0x8a:
+				info["Choice"] = "sicilyNegotiate"
+				info["Sicily Credentials"] = r.octets(0x8a, "Sicily Credentials", false)
+			case 0x8b:
+				info["Choice"] = "sicilyResponse"
+				info["Sicily Credentials"] = r.octets(0x8b, "Sicily Credentials", false)
 			default:
 				r.fail("unsupported bind choice")
 			}

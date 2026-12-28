@@ -553,7 +553,7 @@ func (f *binFlow) frame(w []byte) (int, *binSpec, error) {
 }
 
 func kerberosTag(tag byte) bool {
-	return tag == 0x6a || tag == 0x6b || tag == 0x6c || tag == 0x6d || tag == 0x7e
+	return tag == 0x6a || tag == 0x6b || tag == 0x6c || tag == 0x6d || tag == 0x6e || tag == 0x6f || tag == 0x7e
 }
 func dnsHeader(w []byte) bool {
 	if len(w) < 12 {
