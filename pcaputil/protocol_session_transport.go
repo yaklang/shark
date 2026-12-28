@@ -118,7 +118,7 @@ func probeDatagram(raw []byte, maxBytes int) ProbeResult {
 	if dnsDatagramEvidence(raw) {
 		return probeAccept("dns", "rfc1035", 98)
 	}
-	if _, ok := inspectBACnetIP(raw); ok {
+	if envelope, ok := inspectBACnetIP(raw, DefaultParserBudget().MaxCollectionElements); ok && envelope.apduOffset != 0 {
 		return probeAccept("bacnet", "bvlc-npdu", 98)
 	}
 	if len(raw) >= 13 && (raw[0] >= 20 && raw[0] <= 24) && raw[1] == 0xfe && (raw[2] == 0xfd || raw[2] == 0xff) {

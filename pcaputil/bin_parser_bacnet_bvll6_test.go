@@ -49,7 +49,7 @@ func TestBACnetBVLL6RejectsNearSignatures(t *testing.T) {
 		"annex-j-forwarded-layout": bacnet6TestPacket(0x04, []byte{10, 0, 0, 7, 0xba, 0xc1}, whoIs),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, ok := inspectBACnetIP(wire)
+			_, ok := inspectBACnetIP(wire, 4096)
 			require.False(t, ok)
 			e := bacnetReplayOne(t, wire)
 			require.NotEqual(t, "bacnet", e.Protocol)

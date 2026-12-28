@@ -84,7 +84,7 @@ var bacnetSingleNetworkMessages = map[uint8][2]int{
 // layout its type defines, and keeps the network numbers it names.
 // Reserved types 0x14-0x7F are refused; proprietary types 0x80-0xFF
 // carry a vendor ID before an opaque body; security messages stay opaque.
-func (out *bacnetIPEnvelope) readNetworkMessage(nsdu []byte) bool {
+func (out *bacnetIPEnvelope) readNetworkMessage(nsdu []byte, maxElements int) bool {
 	t, body := nsdu[0], nsdu[1:]
 	out.messageType, out.nsdu = t, body
 	if shape, ok := bacnetSingleNetworkMessages[t]; ok {
@@ -96,13 +96,13 @@ func (out *bacnetIPEnvelope) readNetworkMessage(nsdu []byte) bool {
 	}
 	switch {
 	case t == 0x00: // optional DNET
-		return len(body) <= 2 && out.readNetworkList(body)
+		return len(body) <= 2 && out.readNetworkList(body, maxElements)
 	case t == 0x01: // one or more DNETs
-		return len(body) >= 2 && out.readNetworkList(body)
+		return len(body) >= 2 && out.readNetworkList(body, maxElements)
 	case t == 0x04 || t == 0x05: // DNETs, empty meaning all
-		return out.readNetworkList(body)
+		return out.readNetworkList(body, maxElements)
 	case t == 0x06 || t == 0x07:
-		return out.readRoutingTable(body)
+		return out.readRoutingTable(body, maxElements)
 	case t == 0x12:
 		return len(body) == 0
 	case t <= 0x11:
@@ -113,8 +113,8 @@ func (out *bacnetIPEnvelope) readNetworkMessage(nsdu []byte) bool {
 	return false
 }
 
-func (out *bacnetIPEnvelope) readNetworkList(b []byte) bool {
-	if len(b)%2 != 0 {
+func (out *bacnetIPEnvelope) readNetworkList(b []byte, maxElements int) bool {
+	if len(b)%2 != 0 || len(b)/2 > maxElements {
 		return false
 	}
 	for ; len(b) > 0; b = b[2:] {
@@ -124,8 +124,8 @@ func (out *bacnetIPEnvelope) readNetworkList(b []byte) bool {
 }
 
 // Number of ports, then per port DNET, port ID, info length and info.
-func (out *bacnetIPEnvelope) readRoutingTable(b []byte) bool {
-	if len(b) == 0 {
+func (out *bacnetIPEnvelope) readRoutingTable(b []byte, maxElements int) bool {
+	if len(b) == 0 || int(b[0]) > maxElements {
 		return false
 	}
 	ports := int(b[0])

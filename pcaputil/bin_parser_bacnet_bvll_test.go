@@ -32,7 +32,7 @@ func TestBACnetBVLLRejectsNearSignatures(t *testing.T) {
 		"distribute-no-apdu":   bacnetTestPacket(0x09, []byte{1, 0}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, ok := inspectBACnetIP(wire)
+			_, ok := inspectBACnetIP(wire, 4096)
 			require.False(t, ok)
 			e := bacnetReplayOne(t, wire)
 			require.NotEqual(t, "bacnet", e.Protocol)

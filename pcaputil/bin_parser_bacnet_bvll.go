@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"net/netip"
 )
 
 // BVLL function names of ASHRAE 135 Annex J.2, indexed by function code.
@@ -37,7 +38,7 @@ var bacnetBVLCResultNames = map[uint16]string{
 
 // readBVLL admits a BVLL message that carries no NPDU when its body has
 // the exact layout its function defines. BDT and FDT entries are ten bytes.
-func (out *bacnetIPEnvelope) readBVLL() bool {
+func (out *bacnetIPEnvelope) readBVLL(maxElements int) bool {
 	n := len(out.bvll)
 	switch out.bvlcFunction {
 	case 0x00:
@@ -47,7 +48,7 @@ func (out *bacnetIPEnvelope) readBVLL() bool {
 		_, ok := bacnetBVLCResultNames[binary.BigEndian.Uint16(out.bvll)]
 		return ok
 	case 0x01, 0x03, 0x07:
-		return n%10 == 0 && n/10 <= DefaultParserBudget().MaxCollectionElements
+		return n%10 == 0 && n/10 <= maxElements
 	case 0x02, 0x06:
 		return n == 0
 	case 0x05:
@@ -103,7 +104,8 @@ func projectBACnetBVLL(out map[string]any, envelope bacnetIPEnvelope) {
 // B/IPv6 address a sixteen-byte IPv6 address and the port.
 func bacnetBIPAddress(b []byte) (string, uint16) {
 	n := len(b) - 2
-	return net.IP(b[:n]).String(), binary.BigEndian.Uint16(b[n:])
+	address, _ := netip.AddrFromSlice(b[:n])
+	return address.String(), binary.BigEndian.Uint16(b[n:])
 }
 
 func (envelope bacnetIPEnvelope) label() string {

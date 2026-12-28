@@ -8,6 +8,10 @@ import (
 
 const bacnetIPv4UDPPort = 47808
 
+// bacnetPort reports the sixteen UDP ports 0xBAC0-0xBACF that BACnet/IP
+// networks sharing one IP network are assigned from (ASHRAE 135 Annex J.1.2).
+func bacnetPort(port uint16) bool { return port&0xfff0 == bacnetIPv4UDPPort }
+
 type bacnetIPEnvelope struct {
 	bvlcType     uint8
 	bvlcFunction uint8
@@ -43,11 +47,10 @@ type bacnetIPEnvelope struct {
 const bacnetMaxMACLength = 7
 
 // inspectBACnetIP recognizes a BACnet/IP (ASHRAE 135 Annex J) or
-// BACnet/IPv6 (Annex U) BVLL message. The UDP port narrows candidates, but
-// these complete BVLC, NPDU, and APDU checks decide whether the datagram is
-// admitted. Functions without an NPDU must have the exact body their
-// function defines.
-func inspectBACnetIP(wire []byte) (bacnetIPEnvelope, bool) {
+// BACnet/IPv6 (Annex U) BVLL message by complete BVLC, NPDU, and APDU checks.
+// Functions without an NPDU must have the exact body their function defines.
+// maxElements bounds the table entries and network numbers one message lists.
+func inspectBACnetIP(wire []byte, maxElements int) (bacnetIPEnvelope, bool) {
 	var out bacnetIPEnvelope
 	if len(wire) < 4 || int(binary.BigEndian.Uint16(wire[2:4])) != len(wire) {
 		return out, false
@@ -56,18 +59,36 @@ func inspectBACnetIP(wire []byte) (bacnetIPEnvelope, bool) {
 	npdu, ok := 0, false
 	switch wire[0] {
 	case 0x81:
-		npdu, ok = out.readBVLC(wire)
+		npdu, ok = out.readBVLC(wire, maxElements)
 	case 0x82:
 		npdu, ok = out.readBVLC6(wire)
 	}
 	if !ok || out.bvll != nil {
 		return out, ok
 	}
-	return out, out.readNPDU(wire, npdu)
+	return out, out.readNPDU(wire, npdu, maxElements)
+}
+
+// admitBACnet names the evidence that admits a datagram, or returns "".
+// Without an APDU to check, a message is a few constrained bytes that RTP and
+// other traffic repeat, so it needs a BACnet port or an explicit selection.
+func (a *binParser) admitBACnet(wire []byte, src, dst uint16) (bacnetIPEnvelope, string) {
+	envelope, ok := inspectBACnetIP(wire, a.budget.MaxCollectionElements)
+	switch {
+	case !ok:
+		return envelope, ""
+	case a.protocolDatagramSelection(src, dst) == "bacnet":
+		return envelope, "explicit-decode-as"
+	case bacnetPort(src) || bacnetPort(dst):
+		return envelope, "wire-and-port-hint"
+	case envelope.apduOffset != 0:
+		return envelope, "wire-signature"
+	}
+	return envelope, ""
 }
 
 // readBVLC reads the Annex J header and returns the offset of the NPDU.
-func (out *bacnetIPEnvelope) readBVLC(wire []byte) (int, bool) {
+func (out *bacnetIPEnvelope) readBVLC(wire []byte, maxElements int) (int, bool) {
 	switch wire[1] {
 	case 0x04: // Forwarded-NPDU: original source B/IP address, then the NPDU.
 		if len(wire) < 10 {
@@ -79,10 +100,10 @@ func (out *bacnetIPEnvelope) readBVLC(wire []byte) (int, bool) {
 		return 4, true
 	}
 	out.bvll = wire[4:]
-	return 0, out.readBVLL()
+	return 0, out.readBVLL(maxElements)
 }
 
-func (out *bacnetIPEnvelope) readNPDU(wire []byte, npdu int) bool {
+func (out *bacnetIPEnvelope) readNPDU(wire []byte, npdu, maxElements int) bool {
 	if len(wire) < npdu+3 || wire[npdu] != 0x01 {
 		return false
 	}
@@ -102,7 +123,7 @@ func (out *bacnetIPEnvelope) readNPDU(wire []byte, npdu int) bool {
 		return false
 	}
 	if control&0x80 != 0 {
-		return out.readNetworkMessage(wire[at:])
+		return out.readNetworkMessage(wire[at:], maxElements)
 	}
 
 	apdu := wire[at:]
@@ -173,9 +194,9 @@ func bacnetIPServiceName(pduType, service uint8) string {
 	return ""
 }
 
-func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
-	envelope, ok := inspectBACnetIP(wire)
-	if !ok {
+func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte, src, dst uint16) bool {
+	envelope, admission := a.admitBACnet(wire, src, dst)
+	if admission == "" {
 		return false
 	}
 	spec := a.specs["application-layer.extended_protocols/BACnetIP"]
@@ -185,7 +206,7 @@ func (a *binParser) decodeBACnetDatagram(e *ProtocolEvent, wire []byte) bool {
 
 	e.Protocol = "bacnet"
 	e.Profile = "bacnet-ip-envelope"
-	e.Admission = "wire-and-port-hint"
+	e.Admission = admission
 	e.Rule, e.Entry, e.plan = spec.rule, spec.entry, spec.plan
 	e.Raw = bytes.Clone(wire)
 	e.Length = len(wire)
