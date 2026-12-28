@@ -175,13 +175,17 @@ func (f *binFlow) retainGRPCSource(stream *binH2Stream, dir int, refs []PacketRe
 	return nil
 }
 
-// The HTTP/2 wire validator already checked the padding and frame length.
+// grpcDATAPayload returns the DATA payload without padding, or nil when raw is
+// not a DATA frame or its padding does not fit.
 func grpcDATAPayload(raw []byte) []byte {
 	if len(raw) < 9 || raw[3] != 0 {
 		return nil
 	}
 	payload := raw[9:]
 	if raw[4]&8 != 0 {
+		if len(payload) == 0 || int(payload[0]) >= len(payload) {
+			return nil
+		}
 		payload = payload[1 : len(payload)-int(payload[0])]
 	}
 	return payload

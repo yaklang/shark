@@ -196,9 +196,21 @@ type Field struct {
 	base         uint32
 }
 
+// Value returns the payload bytes the descriptor refers to. An empty field
+// yields an empty slice; a range outside the payload yields nil.
 func (f Field) Value() []byte {
-	offset := f.BufferOffset - f.base
-	return (*f.payload)[offset : offset+uint32(f.Length)]
+	if f.Length == 0 {
+		return []byte{}
+	}
+	if f.payload == nil || f.BufferOffset < f.base {
+		return nil
+	}
+	start := uint64(f.BufferOffset - f.base)
+	end := start + uint64(f.Length)
+	if end > uint64(len(*f.payload)) {
+		return nil
+	}
+	return (*f.payload)[start:end]
 }
 func (n *NegotiateMessage) Marshal() ([]byte, error) {
 	res, err := GenSubProtocol(n, "NegotiateMessage")
