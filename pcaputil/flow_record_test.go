@@ -478,3 +478,26 @@ func TestFlowRecordFinalACKBoundary(t *testing.T) {
 		require.Equal(t, [2]uint64{3, 3}, (*records)[0].Packets)
 	})
 }
+
+func TestFlowRecordL2TPVLAN(t *testing.T) {
+	w, records := recordAnalyzer(t, true)
+	feed := func(raw []byte) {
+		w.now = w.now.Add(time.Second)
+		raw = n14AuditVLAN(raw, 42)
+		require.NoError(t, w.a.Feed(raw, gopacket.CaptureInfo{Timestamp: w.now, CaptureLength: len(raw), Length: len(raw)}, layers.LinkTypeEthernet))
+	}
+	for i, control := range l2tp3TestSetup(false, 100, 200, 300, 400, nil, nil, 0) {
+		feed(l2tp3TestCarrier(t, control, false, []int{0, 1, 0, 0, 1, 0}[i], i == 0))
+	}
+	inner := l2tp3TestEthernet(t, nil, layers.IPProtocolTCP, "198.51.100.1", "198.51.100.2", 41000, 1883, true)
+	data := append(l2tp3TestData(false, 400, nil, 0)[:8], n14AuditVLAN(inner, 99)...)
+	feed(l2tp3TestCarrier(t, data, false, 0, false))
+	require.NoError(t, w.a.Close())
+	for _, r := range *records {
+		if r.Transport == "tcp" {
+			require.Equal(t, uint16(42), r.VLAN)
+			return
+		}
+	}
+	t.Fatal("missing pseudowire TCP flow")
+}

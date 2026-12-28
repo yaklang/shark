@@ -152,7 +152,7 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 				e.Ref.Domain.Encapsulation += fmt.Sprintf("/aggregation:%d", v.interfaceID)
 			}
 		case *layers.Dot1Q:
-			if network == nil && !tagged {
+			if network == nil && !tagged && e.normalizedTunnels == 0 {
 				e.vlan, tagged = v.VLANIdentifier, true
 			}
 			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vlan:%d", v.VLANIdentifier)
