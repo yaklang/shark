@@ -436,10 +436,10 @@ func ldapReadTLV(wire []byte) (ldapTLV, []byte, error) {
 }
 
 func ldapRedactedProjection(value any) any {
-	return ldapRedactedProjectionContext(value, false)
+	return ldapRedactedProjectionContext(value, false, true)
 }
 
-func ldapRedactedProjectionContext(value any, inheritedSensitive bool) any {
+func ldapRedactedProjectionContext(value any, inheritedSensitive, checkAttributes bool) any {
 	switch current := value.(type) {
 	case map[string]any:
 		name := ""
@@ -449,7 +449,7 @@ func ldapRedactedProjectionContext(value any, inheritedSensitive bool) any {
 		if field, ok := current["Field"].(string); ok {
 			name = field
 		}
-		sensitive := inheritedSensitive || ldapSensitiveFieldName(name) || ldapContainsSensitiveAttribute(current)
+		sensitive := inheritedSensitive || ldapSensitiveFieldName(name) || checkAttributes && ldapContainsSensitiveAttribute(current)
 		for _, key := range []string{"Attribute Description", "Attribute Type", "Attribute Selector"} {
 			if field, ok := current[key]; ok && ldapSensitiveFieldName(ldapProjectionString(field)) {
 				sensitive = true
@@ -461,7 +461,9 @@ func ldapRedactedProjectionContext(value any, inheritedSensitive bool) any {
 				out[key] = ldapSecretSummary(child)
 				continue
 			}
-			out[key] = ldapRedactedProjectionContext(child, sensitive && !ldapAttributeNameField(key))
+			// A negative recursive attribute scan covers all descendants.
+			// Attribute names break inheritance, so rescan below a sensitive parent.
+			out[key] = ldapRedactedProjectionContext(child, sensitive && !ldapAttributeNameField(key), sensitive)
 		}
 		if sensitive {
 			out["Redacted"] = true
@@ -470,13 +472,13 @@ func ldapRedactedProjectionContext(value any, inheritedSensitive bool) any {
 	case []any:
 		out := make([]any, len(current))
 		for i, child := range current {
-			out[i] = ldapRedactedProjectionContext(child, inheritedSensitive)
+			out[i] = ldapRedactedProjectionContext(child, inheritedSensitive, checkAttributes)
 		}
 		return out
 	case []map[string]any:
 		out := make([]map[string]any, len(current))
 		for i, child := range current {
-			out[i] = ldapRedactedProjectionContext(child, inheritedSensitive).(map[string]any)
+			out[i] = ldapRedactedProjectionContext(child, inheritedSensitive, checkAttributes).(map[string]any)
 		}
 		return out
 	case []byte:
@@ -547,7 +549,7 @@ func ldapSensitiveValueField(name string) bool {
 
 func ldapSensitiveFieldName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	attributeName := strings.SplitN(lower, ";", 2)[0]
+	attributeName, _, _ := strings.Cut(lower, ";")
 	switch attributeName {
 	case "krbprincipalkey", "krbmasterkey", "krbmkey", "krbextradata", "supplementalcredentials", "msds-managedpassword":
 		return true

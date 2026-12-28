@@ -13,9 +13,19 @@ import (
 // callers have the same meaning; Effective/Request/Connection keys are context
 // and never receive a fabricated wire range.
 func smb2HeaderFields(info map[string]any, pdu []byte, resp bool, flags uint32) {
-	h := make(map[string]any, 16)
-	h["Wire Field Ranges"] = make(map[string]any, 14)
-	field := func(key string, lo, hi int, value any) { smb2Literal(h, key, lo, hi, value) }
+	// At most 14 literals (a synchronous request). Flat and nested
+	// ranges are both rebased by the walker and must never alias.
+	h := make(map[string]any, 15)
+	flat, nested := make(map[string]any, 14), make(map[string]any, 14)
+	info["Header"], info["Wire Field Ranges"], h["Wire Field Ranges"] = h, flat, nested
+	spans := new([14][2][2]any)
+	field := func(key string, lo, hi int, value any) {
+		pair := &spans[len(nested)]
+		pair[0] = [2]any{uint64(lo), uint64(hi)}
+		pair[1] = pair[0]
+		flat[key], nested[key] = pair[0][:], pair[1][:]
+		info[key], h[key] = value, value
+	}
 	field("Protocol ID", 0, 4, binary.LittleEndian.Uint32(pdu[:4]))
 	field("Structure Size", 4, 6, binary.LittleEndian.Uint16(pdu[4:6]))
 	field("Credit Charge", 6, 8, binary.LittleEndian.Uint16(pdu[6:8]))
@@ -38,10 +48,7 @@ func smb2HeaderFields(info map[string]any, pdu []byte, resp bool, flags uint32) 
 	}
 	field("Session ID", 40, 48, binary.LittleEndian.Uint64(pdu[40:48]))
 	field("Signature", 48, 64, bytes.Clone(pdu[48:64]))
-	for key, value := range h {
-		info[key] = value
-	}
-	info["Header"] = cloneSession(h)
+	h["Signature"] = bytes.Clone(pdu[48:64])
 }
 
 func smb2Literal(m map[string]any, key string, lo, hi int, value any) {
