@@ -2,12 +2,19 @@ package pcaputil
 
 import (
 	"encoding/binary"
-	"unicode/utf16"
+	"math"
+	"unicode/utf8"
+
+	"github.com/yaklang/shark/internal/codec"
 )
 
-const bacnetObjectDevice = 8
+const (
+	bacnetObjectDevice     = 8
+	bacnetVendorIdentifier = 120
+)
 
 // Device object properties that identify the product (ASHRAE 135 clause 12.11).
+// Vendor Identifier is an Unsigned16, every other one a CharacterString.
 var bacnetDeviceProperties = map[uint32]string{
 	12:  "Application Software Version",
 	28:  "Description",
@@ -15,8 +22,9 @@ var bacnetDeviceProperties = map[uint32]string{
 	58:  "Location",
 	70:  "Model Name",
 	77:  "Object Name",
-	120: "Vendor Identifier",
 	121: "Vendor Name",
+
+	bacnetVendorIdentifier: "Vendor Identifier",
 }
 
 var bacnetSegmentation = [...]string{"segmented-both", "segmented-transmit", "segmented-receive", "no-segmentation"}
@@ -45,12 +53,17 @@ func bacnetIAm(out map[string]any, body []byte) {
 	if len(body) != 0 || values[0]["Object Type"] != uint32(bacnetObjectDevice) {
 		return
 	}
+	// Neither an APDU in one datagram nor an Unsigned16 vendor exceeds 65535.
+	maxAPDU, vendor := values[1]["Value"].(uint64), values[3]["Value"].(uint64)
+	if maxAPDU > math.MaxUint16 || vendor > math.MaxUint16 {
+		return
+	}
 	out["Device Instance"] = values[0]["Object Instance"]
-	out["Max APDU Length Accepted"] = uint32(values[1]["Value"].(uint64))
+	out["Max APDU Length Accepted"] = uint32(maxAPDU)
 	if segmentation := values[2]["Value"].(uint32); segmentation < uint32(len(bacnetSegmentation)) {
 		out["Segmentation Supported"] = bacnetSegmentation[segmentation]
 	}
-	out["Vendor ID"] = uint32(values[3]["Value"].(uint64))
+	out["Vendor ID"] = uint32(vendor)
 }
 
 // Context 0 object identifier, context 1 property, no array index, then one
@@ -77,27 +90,32 @@ func bacnetDeviceProperty(out map[string]any, body []byte) {
 	if err != nil || len(body) != n+2 || body[n+1] != 0x3f {
 		return
 	}
-	switch v["Type"] {
-	case "CharacterString":
+	if property == bacnetVendorIdentifier {
+		vendor, ok := v["Value"].(uint64)
+		if !ok || vendor > math.MaxUint16 {
+			return
+		}
+		out[key] = uint32(vendor)
+	} else {
+		if v["Type"] != "CharacterString" {
+			return
+		}
 		text, ok := bacnetText(v["Encoding"].(uint8), v["Value"].([]byte))
 		if !ok {
 			return
 		}
 		out[key] = text
-	case "Unsigned":
-		out[key] = uint32(v["Value"].(uint64))
-	default:
-		return
 	}
 	out["Object Type"], out["Object Instance"], out["Property Identifier"] = uint32(bacnetObjectDevice), object&0x3fffff, property
 }
 
 // bacnetText decodes the character sets an operator can read: UTF-8 (0),
 // UCS-4 (3), UCS-2 (4) and ISO 8859-1 (5). DBCS and JIS need code pages.
+// Text that is not valid in its declared character set is refused.
 func bacnetText(charset uint8, b []byte) (string, bool) {
 	switch charset {
 	case 0:
-		return string(b), true
+		return string(b), utf8.Valid(b)
 	case 3:
 		if len(b)%4 != 0 {
 			return "", false
@@ -105,17 +123,14 @@ func bacnetText(charset uint8, b []byte) (string, bool) {
 		r := make([]rune, len(b)/4)
 		for i := range r {
 			r[i] = rune(binary.BigEndian.Uint32(b[4*i:]))
+			if !utf8.ValidRune(r[i]) {
+				return "", false
+			}
 		}
 		return string(r), true
 	case 4:
-		if len(b)%2 != 0 {
-			return "", false
-		}
-		u := make([]uint16, len(b)/2)
-		for i := range u {
-			u[i] = binary.BigEndian.Uint16(b[2*i:])
-		}
-		return string(utf16.Decode(u)), true
+		text, err := codec.DecodeUTF16(binary.BigEndian, b)
+		return text, err == nil
 	case 5:
 		r := make([]rune, len(b))
 		for i, c := range b {

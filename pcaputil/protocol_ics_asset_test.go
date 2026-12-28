@@ -76,10 +76,62 @@ func TestBACnetText(t *testing.T) {
 		{4, "004a00", "", false},
 		{5, "4ae9", "Jé", true},
 		{1, "4a", "", false},
+		{0, "4aff", "", false},
+		{3, "0000d83d", "", false},
+		{3, "00110000", "", false},
+		{3, "8000004a", "", false},
+		{4, "d83dde00", "\U0001f600", true},
+		{4, "d83d0041", "", false},
+		{4, "de00", "", false},
 	} {
 		got, ok := bacnetText(c.charset, icsAssetHex(t, c.in))
 		require.Equal(t, c.ok, ok, c.in)
-		require.Equal(t, c.want, got, c.in)
+		if ok {
+			require.Equal(t, c.want, got, c.in)
+		}
+	}
+}
+
+func TestBACnetDevicePropertyTypes(t *testing.T) {
+	ack := func(property byte, value ...byte) []byte {
+		apdu := append([]byte{1, 0, 0x30, 1, 12, 0x0c, 2, 0, 0, 29, 0x19, property, 0x3e}, value...)
+		return bacnetTestPacket(0x0a, append(apdu, 0x3f))
+	}
+	for name, c := range map[string]struct {
+		wire []byte
+		key  string
+		want any
+	}{
+		"vendor":          {ack(120, 0x22, 0xff, 0xff), "Vendor Identifier", uint32(65535)},
+		"vendor-wide":     {ack(120, 0x23, 1, 0, 0), "Vendor Identifier", nil},
+		"vendor-64":       {ack(120, 0x25, 8, 1, 0, 0, 0, 0, 0, 0, 42), "Vendor Identifier", nil},
+		"vendor-text":     {ack(120, 0x73, 0, '4', '2'), "Vendor Identifier", nil},
+		"name":            {ack(77, 0x73, 0, 'P', '1'), "Object Name", "P1"},
+		"name-unsigned":   {ack(77, 0x21, 42), "Object Name", nil},
+		"name-octets":     {ack(77, 0x62, 'P', '1'), "Object Name", nil},
+		"name-not-utf8":   {ack(77, 0x73, 0, 'P', 0xff), "Object Name", nil},
+		"i-am":            {bacnetTestPacket(0x0b, []byte{1, 0, 0x10, 0, 0xc4, 2, 0, 0, 29, 0x22, 1, 0xe0, 0x91, 0, 0x21, 42}), "Vendor ID", uint32(42)},
+		"i-am-vendor-64":  {bacnetTestPacket(0x0b, []byte{1, 0, 0x10, 0, 0xc4, 2, 0, 0, 29, 0x22, 1, 0xe0, 0x91, 0, 0x25, 5, 1, 0, 0, 0, 42}), "Vendor ID", nil},
+		"i-am-max-apdu64": {bacnetTestPacket(0x0b, []byte{1, 0, 0x10, 0, 0xc4, 2, 0, 0, 29, 0x25, 5, 1, 0, 0, 1, 0xe0, 0x91, 0, 0x21, 42}), "Vendor ID", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := bacnetReplayOne(t, c.wire)
+			require.Equal(t, "decoded", e.Status, e.Error)
+			require.Equal(t, c.want, e.Session[c.key])
+			if c.want == nil {
+				require.NotContains(t, e.Session, "Object Instance")
+				require.NotContains(t, e.Session, "Device Instance")
+			}
+		})
+	}
+}
+
+// 65535 records of 65535 bytes overflow a 32-bit product.
+func TestS7SZLRecordCountBounds(t *testing.T) {
+	for _, w := range []string{"00110000ffffffff", "001100000002ffff0001", "0011000000000001", "00110000001c0001"} {
+		out := map[string]any{}
+		require.NotPanics(t, func() { projectS7SZL(out, icsAssetHex(t, w)) })
+		require.Len(t, out, 4, w)
 	}
 }
 

@@ -224,6 +224,9 @@ func TestNTLMCarrierBoundaries(t *testing.T) {
 	for _, header := range []string{"Basic " + value, `Basic realm="a, NTLM ` + value + `, b"`, "NTLM ?", "NTLM " + value + "!"} {
 		require.Nil(t, httpNTLMValue(header, true))
 	}
+	for _, header := range []string{`Basic realm="corp", NTLM ` + value, `Digest realm="a, \" b", nonce="x", NTLM ` + value} {
+		require.Equal(t, "10.0.19041", httpNTLMValue(header, true)["Version"], header)
+	}
 	info := map[string]any{}
 	ldapNTLMAuthentication(info, "PLAIN", ldapSessionTLV(4, token), 4)
 	ldapBindResponseNTLM(info, "GSS-SPNEGO", append([]byte{10, 1, 14, 4, 0}, ldapSessionTLV(4, token)...))

@@ -6,6 +6,9 @@ import (
 	"fmt"
 )
 
+// Transport size of data whose length counts bytes rather than bits.
+const s7OctetString = 9
+
 // s7SZLFragment holds a Read SZL response that the CPU split over several
 // userdata PDUs sharing one data unit reference.
 type s7SZLFragment struct {
@@ -42,12 +45,12 @@ func (s *binS7) userdata(dir int, p, data []byte, out map[string]any, bytesMax i
 	out["Userdata Service"] = "Read SZL"
 	payload := data[4 : 4+n]
 	if kind != 2 {
-		if kind == 1 && data[0] == 0xff && len(payload) >= 4 {
+		if kind == 1 && data[0] == 0xff && data[1] == s7OctetString && len(payload) >= 4 {
 			out["SZL ID"], out["SZL Index"] = binary.BigEndian.Uint16(payload), binary.BigEndian.Uint16(payload[2:])
 		}
 		return
 	}
-	if data[0] != 0xff || p[3] != 8 {
+	if data[0] != 0xff || data[1] != s7OctetString || p[3] != 8 {
 		s.szl[dir] = s7SZLFragment{}
 		return
 	}
@@ -61,7 +64,10 @@ func (s *binS7) userdata(dir int, p, data []byte, out map[string]any, bytesMax i
 	}
 	s.szl[dir] = s7SZLFragment{}
 	if !last {
-		s.szl[dir] = s7SZLFragment{ref: p[8], data: bytes.Clone(payload)}
+		// Reference zero names no sequence, so nothing could continue it.
+		if p[8] != 0 {
+			s.szl[dir] = s7SZLFragment{ref: p[8], data: bytes.Clone(payload)}
+		}
 		return
 	}
 	projectS7SZL(out, payload)
@@ -74,7 +80,7 @@ func projectS7SZL(out map[string]any, w []byte) {
 	id, size, count := binary.BigEndian.Uint16(w), int(binary.BigEndian.Uint16(w[4:])), int(binary.BigEndian.Uint16(w[6:]))
 	out["SZL ID"], out["SZL Index"], out["SZL Record Length"], out["SZL Record Count"] = id, binary.BigEndian.Uint16(w[2:]), uint16(size), uint16(count)
 	records := w[8:]
-	if size < 2 || count*size > len(records) {
+	if size < 2 || count > len(records)/size {
 		return
 	}
 	for i := 0; i < count; i++ {
@@ -106,20 +112,22 @@ func s7ModuleIdentification(out map[string]any, r []byte) {
 	}
 }
 
+var s7ComponentTexts = map[uint16]struct {
+	name  string
+	width int
+}{
+	1: {"PLC Name", 24}, 2: {"Module Name", 24}, 3: {"Plant Identification", 32}, 4: {"Copyright", 26},
+	5: {"Serial Number", 24}, 7: {"Module Type Name", 32}, 8: {"Memory Card Serial Number", 32}, 0x0b: {"Location", 32},
+}
+
 // SZL-ID W#16#xy1C: index, then a 32-byte text or identifier field.
 func s7ComponentIdentification(out map[string]any, r []byte) {
 	if len(r) < 34 {
 		return
 	}
-	text := map[uint16]string{1: "PLC Name", 2: "Module Name", 3: "Plant Identification", 4: "Copyright", 5: "Serial Number", 7: "Module Type Name", 8: "Memory Card Serial Number", 0x0b: "Location"}
-	widths := map[uint16]int{1: 24, 2: 24, 4: 26, 5: 24}
 	index := binary.BigEndian.Uint16(r)
-	if key := text[index]; key != "" {
-		width := widths[index]
-		if width == 0 {
-			width = 32
-		}
-		out[key] = s7Text(r[2 : 2+width])
+	if text, ok := s7ComponentTexts[index]; ok {
+		out[text.name] = s7Text(r[2 : 2+text.width])
 	} else if index == 9 {
 		out["Manufacturer ID"], out["Profile ID"], out["Profile Specific Type"] = binary.BigEndian.Uint16(r[2:]), binary.BigEndian.Uint16(r[4:]), binary.BigEndian.Uint16(r[6:])
 	}

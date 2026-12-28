@@ -671,11 +671,26 @@ func httpNTLMAuthentication(headers map[string]any, response bool) map[string]an
 	return nil
 }
 
+// cutHTTPChallenge splits at the first comma outside a quoted auth-param.
+func cutHTTPChallenge(value string) (challenge, rest string, more bool) {
+	quoted := false
+	for i := 0; i < len(value); i++ {
+		switch {
+		case quoted && value[i] == '\\':
+			i++
+		case value[i] == '"':
+			quoted = !quoted
+		case value[i] == ',' && !quoted:
+			return value[:i], value[i+1:], true
+		}
+	}
+	return value, "", false
+}
+
 func httpNTLMValue(value string, response bool) map[string]any {
 	for value != "" {
-		challenge, rest, more := strings.Cut(value, ",")
-		// A comma inside a quoted auth-param is not a challenge boundary.
-		if !response && more || strings.Contains(challenge, `"`) {
+		challenge, rest, more := cutHTTPChallenge(value)
+		if !response && more {
 			return nil
 		}
 		value = rest
