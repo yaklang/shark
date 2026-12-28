@@ -51,14 +51,17 @@ func scan(c *cli.Context) error {
 		report.Events++
 		return nil
 	}
-	opts := []shark.CaptureOption{
+	opts, err := captureSecretOptions(c)
+	if err != nil {
+		return err
+	}
+	opts = append(opts,
 		pcaputil.WithTCPReassemblyOptions(pcaputil.TCPReassemblyOptions{Workers: 1, AllowIncomplete: !c.Bool("strict")}),
 		pcaputil.WithOnTCPReassemblyStats(func(s pcaputil.TCPReassemblyStats) {
 			report.Packets, report.Captured = s.CapturedPackets, s.CapturedBytes
 		}),
-	}
+	)
 	var stats shark.Stats
-	var err error
 	if c.Bool("eager") {
 		stats, err = shark.Analyze(ctx, input, func(e *shark.Event) error {
 			return count(e.Protocol, e.Status)
