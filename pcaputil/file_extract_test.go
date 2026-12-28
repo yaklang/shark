@@ -479,3 +479,19 @@ func TestFileExtractionWithProtocolViews(t *testing.T) {
 		require.Equal(t, want, hashes(replayFiles(t, raw, WithProtocolDeferred(true), WithOnProtocolMessage(func(*ProtocolEvent) {}))))
 	}
 }
+
+func TestFileExtractionHTTPInterimResponses(t *testing.T) {
+	const request = "GET /dl/report.txt HTTP/1.1\r\nHost: example.test\r\n\r\n"
+	const response = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"
+	const hints = "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+	const cont = "HTTP/1.1 100 Continue\r\n\r\n"
+	for _, interim := range []string{"", hints, cont, cont + hints} {
+		files := replayFiles(t, httpFilePcap(t, request, interim+response))
+		require.Len(t, files, 1)
+		f := files[0]
+		require.Equal(t, "report.txt", f.Filename)
+		require.Equal(t, "/dl/report.txt", f.URI)
+		require.Equal(t, "example.test", f.Host)
+		require.Equal(t, fileSHA256([]byte("abc")), f.SHA256)
+	}
+}

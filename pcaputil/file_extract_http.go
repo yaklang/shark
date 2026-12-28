@@ -100,15 +100,19 @@ func (f *binFlow) finishHTTPFile(h *binHTTPState, why string) {
 // It returns nil for interim responses.
 func (x *fileExtractor) httpFile(e *ProtocolEvent) (*File, int, func(string) string) {
 	h := e.nativeHTTPMessage
+	status, _ := h.fields["Status Code"].(int)
 	var req httpFileRequest
 	if h.response {
-		req = x.takeRequest(e.ResponseTo)
+		// Interim responses share the final response's request ID. A 101
+		// ends the HTTP exchange and upgrades the connection.
+		if status >= 200 || status == 101 {
+			req = x.takeRequest(e.ResponseTo)
+		}
 	} else {
 		req.uri, _ = h.fields["Request URI"].(string)
 		req.host, _ = h.fields["Host"].(string)
 		x.rememberRequest(e.ID, req)
 	}
-	status, _ := h.fields["Status Code"].(int)
 	headers, _ := h.fields["Headers"].(map[string]any)
 	header := func(name string) string {
 		values, _ := headers[name].([]string)
