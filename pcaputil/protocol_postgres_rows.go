@@ -22,6 +22,15 @@ func WithPostgreSQLDataRows(enabled bool) CaptureOption {
 	}
 }
 
+// WithSessionPostgreSQLDataRows controls result row delivery for one session.
+// It has the same default and framing behavior as WithPostgreSQLDataRows.
+func WithSessionPostgreSQLDataRows(enabled bool) ProtocolSessionOption {
+	return func(s *captureSession) error {
+		s.f.a.config.DisablePostgreSQLDataRows = !enabled
+		return nil
+	}
+}
+
 // omitPostgresRow reports whether the framed message is a result row that
 // decodes without an error. A row changes nothing in the session but its clock.
 func (f *binFlow) omitPostgresRow(dir int, wire []byte, spec *binSpec) bool {
