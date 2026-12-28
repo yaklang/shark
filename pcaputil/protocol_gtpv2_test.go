@@ -207,3 +207,39 @@ func TestGTPv2NativeKnownIEPrefixesExtensionsAndInvalidValues(t *testing.T) {
 		})
 	}
 }
+
+func TestGTPv2PortUnselectedAndMPFlagNeverHijackedAsUnestablishedTURN(t *testing.T) {
+	unselectedT0 := []byte{0x40, 25, 0, 8, 0x01, 0x02, 0x03, 0x00, 1, 0, 0, 0}
+	unselectedT1 := []byte{0x48, 240, 0, 12, 0, 0, 0, 7, 0x01, 0x02, 0x03, 0x00, 1, 0, 0, 0}
+	unselectedMP := []byte{0x4c, 241, 0, 12, 0, 0, 0, 7, 0x01, 0x02, 0x03, 0x90, 1, 0, 0, 0}
+	malformedCSR := []byte{0x48, 32, 0, 17, 0, 0, 0, 0, 0, 0, 1, 0, 87, 0, 5, 0, 0x00, 1, 2, 3, 4}
+	piggybacked := append([]byte{0x58, 25, 0, 8, 0, 0, 0, 1, 0, 0, 2, 0}, unselectedT1...)
+
+	for _, v6 := range []bool{false, true} {
+		for _, swapPorts := range []bool{false, true} {
+			sport, dport := uint16(40000), uint16(2123)
+			if swapPorts {
+				sport, dport = 2123, 40000
+			}
+			var frames [][]byte
+			for _, payload := range [][]byte{unselectedT0, unselectedT1, unselectedMP, malformedCSR, piggybacked} {
+				frames = append(frames, espNATTFrame(t, payload, v6, sport, dport))
+			}
+			events, _ := espNATTReplay(t, frames)
+			require.Len(t, events, len(frames))
+			for i, ev := range events {
+				require.NotEqual(t, "turn", ev.Protocol, "v6=%v swap=%v frame=%d", v6, swapPorts, i)
+				require.Equal(t, "unrecognized", ev.Status, "v6=%v swap=%v frame=%d", v6, swapPorts, i)
+			}
+		}
+	}
+
+	explicitEvents, _ := espNATTReplay(t, [][]byte{espNATTFrame(t, unselectedT1, false, 40000, 2123)}, WithProtocolDecodeAs("udp", 2123, "turn"))
+	require.Len(t, explicitEvents, 1)
+	require.Equal(t, "turn", explicitEvents[0].Protocol)
+
+	port3478Events, _ := espNATTReplay(t, [][]byte{espNATTFrame(t, unselectedT1, false, 2123, 3478)})
+	require.Len(t, port3478Events, 1)
+	require.Equal(t, "turn", port3478Events[0].Protocol)
+	require.Equal(t, "context-required", port3478Events[0].Status)
+}
