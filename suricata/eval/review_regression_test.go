@@ -7,7 +7,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/suricata/data"
+	data "github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
 

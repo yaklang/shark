@@ -56,15 +56,15 @@ func TestCaptureTransportLayerProjectionLimitAndCopyOnWrite(t *testing.T) {
 	require.Nil(t, got)
 	require.False(t, complete, "a missing transport cannot produce a complete header path")
 	p := gopacket.NewPacket(tunnelAdmissionWire(t, "ipip", 1, "198.51.100.1", false, 1, false), CaptureLinkDecoder(layers.LinkTypeEthernet), gopacket.Default)
-	first := captureEvidence{networkPrefix: make([]gopacket.LayerType, 1, 8)}
-	first.networkPrefix[0] = layers.LayerTypeEthernet
+	first := captureEvidence{NetworkPrefix: make([]gopacket.LayerType, 1, 8)}
+	first.NetworkPrefix[0] = layers.LayerTypeEthernet
 	copyEvidence := first
-	copyEvidence.preserveNetworkPrefix(p, p.NetworkLayer())
-	require.Len(t, first.networkPrefix, 1)
-	require.Equal(t, gopacket.LayerType(0), first.networkPrefix[:cap(first.networkPrefix)][1], "extending a later observation cannot alter retained metadata")
-	e := captureEvidence{networkPrefix: make([]gopacket.LayerType, maxCaptureTransportLayers)}
-	for i := range e.networkPrefix {
-		e.networkPrefix[i] = layers.LayerTypeDot1Q
+	copyEvidence.PreserveNetworkPrefix(p, p.NetworkLayer())
+	require.Len(t, first.NetworkPrefix, 1)
+	require.Equal(t, gopacket.LayerType(0), first.NetworkPrefix[:cap(first.NetworkPrefix)][1], "extending a later observation cannot alter retained metadata")
+	e := captureEvidence{NetworkPrefix: make([]gopacket.LayerType, maxCaptureTransportLayers)}
+	for i := range e.NetworkPrefix {
+		e.NetworkPrefix[i] = layers.LayerTypeDot1Q
 	}
 	p.Metadata().CaptureInfo = withEvidence(p.Metadata().CaptureInfo, e)
 	got, complete = CaptureTransportLayers(p)

@@ -55,13 +55,13 @@ func pppoeHeaderRefusal(p gopacket.Packet, evidence captureEvidence, ci gopacket
 	peersKnown := false
 	carrierKnown := false
 	var carrier layers.EthernetType
-	names := make([]string, 0, len(evidence.networkPrefix)+8)
-	for _, typ := range evidence.networkPrefix {
+	names := make([]string, 0, len(evidence.NetworkPrefix)+8)
+	for _, typ := range evidence.NetworkPrefix {
 		if len(names) < maxCaptureTransportLayers {
 			names = append(names, typ.String())
 		}
 	}
-	limited := evidence.networkPrefixLimited
+	limited := evidence.NetworkPrefixLimited
 	for _, layer := range p.Layers() {
 		kind := layer.LayerType()
 		if kind != gopacket.LayerTypePayload && kind != gopacket.LayerTypeDecodeFailure {
@@ -133,7 +133,7 @@ func pppoeHeaderRefusal(p gopacket.Packet, evidence captureEvidence, ci gopacket
 			}
 			n := &pppoeHeaderObservation{fields: cloneSession(fields), status: status, code: code, summary: summary, domain: evidence.Ref.Domain, source: networkObservationSource(evidence)}
 			copy(n.raw[:], h)
-			return &ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: "ip", Profile: "network-encapsulation-refusal", Domain: evidence.Ref.Domain, Status: status, Completeness: "headers", ExpertCode: code, Summary: summary, Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: clonePPPoEHeaderSource(n.source), CarrierLayers: append([]string(nil), evidence.carrierLayers...), nativePPPoEHeader: n}
+			return &ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: "ip", Profile: "network-encapsulation-refusal", Domain: evidence.Ref.Domain, Status: status, Completeness: "headers", ExpertCode: code, Summary: summary, Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: clonePPPoEHeaderSource(n.source), CarrierLayers: append([]string(nil), evidence.CarrierLayers...), nativePPPoEHeader: n}
 		}
 	}
 	return nil

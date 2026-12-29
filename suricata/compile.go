@@ -11,14 +11,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/yaklang/shark/suricata/config"
-	"github.com/yaklang/shark/suricata/engine"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
-func buildRuleConfig(cfg Config) (*config.Config, error) {
+func buildRuleConfig(cfg Config) (*rule.RuleVarsConfig, error) {
 	doc := map[string]any{}
-	if err := yaml.Unmarshal([]byte(config.DefaultConfigYaml), &doc); err != nil {
+	if err := yaml.Unmarshal([]byte(rule.DefaultConfigYaml), &doc); err != nil {
 		return nil, fmt.Errorf("parse default suricata config: %w", err)
 	}
 	vars, _ := doc["vars"].(map[string]any)
@@ -56,7 +54,7 @@ func buildRuleConfig(cfg Config) (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode suricata config: %w", err)
 	}
-	return config.ParseSuricataConfig(string(out))
+	return rule.ParseSuricataConfig(string(out))
 }
 
 var (
@@ -274,7 +272,7 @@ func prepareRules(raw string, cfg Config) ([]*rule.Rule, []RuleMeta, []Validatio
 					Message:  fmt.Sprintf("duplicate stateful rule identity gid=%d sid=%d", r.Gid, r.Sid),
 					Raw:      r.Raw,
 				})
-			} else if _, compileErr := engine.CompileStatefulRule(r); compileErr != nil {
+			} else if _, compileErr := CompileStatefulRule(r); compileErr != nil {
 				keyword := "compile"
 				if strings.Contains(strings.ToLower(compileErr.Error()), "pcre") {
 					keyword = "pcre"
@@ -327,14 +325,14 @@ func ValidateRules(raw string, cfg Config) ([]RuleMeta, []ValidationIssue, error
 
 // CompiledRuleset owns one reference to a precompiled engine snapshot.
 type CompiledRuleset struct {
-	snapshot     *engine.CompiledSnapshot
+	snapshot     *CompiledSnapshot
 	metas        []RuleMeta
 	config       Config
 	refs         atomic.Int64
 	callerClosed atomic.Bool
 }
 
-func newCompiledRuleset(snapshot *engine.CompiledSnapshot, metas []RuleMeta, cfg Config) *CompiledRuleset {
+func newCompiledRuleset(snapshot *CompiledSnapshot, metas []RuleMeta, cfg Config) *CompiledRuleset {
 	rs := &CompiledRuleset{snapshot: snapshot, metas: metas, config: cfg}
 	rs.refs.Store(1)
 	return rs
@@ -403,7 +401,7 @@ func CompileRuleset(raw string, cfg Config) (*CompiledRuleset, []ValidationIssue
 	if err != nil {
 		return nil, issues, err
 	}
-	snapshot, err := engine.CompileSnapshot(eligible, engine.SnapshotConfig{})
+	snapshot, err := CompileSnapshot(eligible, SnapshotConfig{})
 	if err != nil {
 		issue := ValidationIssue{Severity: "error", Stage: "compile", Keyword: "compile", Message: err.Error()}
 		issues = append(issues, issue)

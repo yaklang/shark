@@ -3,7 +3,7 @@ package eval
 import (
 	"bytes"
 
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 // sshProtoParser exposes the SSH version banner as the ssh.proto sticky

@@ -186,7 +186,7 @@ func declaredVRRPWire(p gopacket.Packet) (wire []byte, srcIP, dstIP net.IP, ipv6
 }
 
 func (a *binParser) observeVRRP(p gopacket.Packet, evidence captureEvidence) bool {
-	if evidence.normalizedTunnels != 0 {
+	if evidence.NormalizedTunnels != 0 {
 		return false
 	}
 	wire, srcIP, dstIP, ipv6, selected := declaredVRRPWire(p)
@@ -208,7 +208,7 @@ func (a *binParser) observeVRRP(p gopacket.Packet, evidence captureEvidence) boo
 		Admission:            "observed-IP-protocol-112",
 		Completeness:         "message",
 		SourceBytes:          networkObservationSource(evidence),
-		CarrierLayers:        append([]string(nil), evidence.carrierLayers...),
+		CarrierLayers:        append([]string(nil), evidence.CarrierLayers...),
 		nativeSessionMessage: true,
 	}
 	if len(wire) > limit || len(p.Data()) > limit {

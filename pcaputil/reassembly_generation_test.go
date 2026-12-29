@@ -30,15 +30,13 @@ func generationInput(t *testing.T, name string, steps []generationTCP) []byte {
 func generationPoolsReleased(t *testing.T, pools map[*TrafficPool]bool) {
 	t.Helper()
 	for p := range pools {
-		require.True(t, p.closed)
-		require.Zero(t, p.pendingBytes)
-		require.Zero(t, p.pendingSegments)
-		if p.parallel != nil {
-			p.parallel.budget.mu.Lock()
-			require.Zero(t, p.parallel.budget.bytes)
-			require.Zero(t, p.parallel.budget.segments)
-			require.Zero(t, p.parallel.budget.flows)
-			p.parallel.budget.mu.Unlock()
+		require.True(t, p.IsClosed())
+		require.Zero(t, p.PendingBytes())
+		require.Zero(t, p.PendingSegments())
+		if p.CanSubmitWorkers() {
+			require.Zero(t, p.WorkerBudgetBytes())
+			require.Zero(t, p.WorkerBudgetSegments())
+			require.Zero(t, p.WorkerBudgetFlows())
 		}
 		p.Close()
 	}
@@ -76,7 +74,7 @@ func TestTCPGenerationRejectLateReverseACK(t *testing.T) {
 					frames := map[int][2]string{}
 					var stats TCPReassemblyStats
 					var seen atomic.Int64
-					opts := []CaptureOption{WithTCPReassemblyWorkers(workers), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); flows[f] = len(flows) + 1; pools[f.pool] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, c *TrafficConnection, fr *TrafficFrame) {
+					opts := []CaptureOption{WithTCPReassemblyWorkers(workers), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); flows[f] = len(flows) + 1; pools[f.Pool()] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, c *TrafficConnection, fr *TrafficFrame) {
 						mu.Lock()
 						defer mu.Unlock()
 						d := 1
@@ -129,7 +127,7 @@ func TestTCPGenerationAdjacentPassiveBoundaries(t *testing.T) {
 			var flow *TrafficFlow
 			pools := map[*TrafficPool]bool{}
 			var stats TCPReassemblyStats
-			require.NoError(t, ReplayPcap(bytes.NewReader(generationInput(t, tc.name, tc.steps)), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { require.Nil(t, flow); flow = f; pools[f.pool] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, c *TrafficConnection, fr *TrafficFrame) {
+			require.NoError(t, ReplayPcap(bytes.NewReader(generationInput(t, tc.name, tc.steps)), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { require.Nil(t, flow); flow = f; pools[f.Pool()] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, c *TrafficConnection, fr *TrafficFrame) {
 				d := 1
 				if c == f.ClientConn {
 					d = 0
@@ -168,7 +166,7 @@ func TestTCPHistoricalCarrierRefusalAndCorrection(t *testing.T) {
 			pools := map[*TrafficPool]bool{}
 			var reverse bytes.Buffer
 			var stats TCPReassemblyStats
-			require.NoError(t, ReplayPcap(bytes.NewReader(original), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { pools[f.pool] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
+			require.NoError(t, ReplayPcap(bytes.NewReader(original), WithTCPReassemblyStream(64), WithOnTrafficFlowCreated(func(f *TrafficFlow) { pools[f.Pool()] = true }), WithOnTrafficFlowOnDataFrameReassembled(func(f *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
 				if conn == f.ServerConn {
 					reverse.Write(frame.Payload)
 				}

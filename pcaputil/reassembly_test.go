@@ -37,9 +37,9 @@ func runTCP(t *testing.T, steps []tcpStep, ipv6 bool, port layers.TCPPort) (*Tra
 	t.Cleanup(p.Close)
 	var flow *TrafficFlow
 	var arrived, assembled []*TrafficFrame
-	p.onFlowCreated = func(f *TrafficFlow) { flow = f }
-	p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { arrived = append(arrived, f) })
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { assembled = append(assembled, f) })
+	p.SetOnFlowCreated(func(f *TrafficFlow) { flow = f })
+	p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { arrived = append(arrived, f) })
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { assembled = append(assembled, f) })
 	for i, step := range steps {
 		src, dst := net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2")
 		if ipv6 {
@@ -122,8 +122,8 @@ func TestTCPReassemblyDirectionsAndMetadata(t *testing.T) {
 			require.Equal(t, f.ClientConn.RemoteIP(), f.ServerConn.LocalIP())
 			require.Equal(t, f.ClientConn.RemotePort(), f.ServerConn.LocalPort())
 			require.Equal(t, f.ClientConn.Hash(), (*arrived)[0].ConnHash)
-			require.Equal(t, time.Unix(1700000003, 0), f.ClientConn.timestamps.at(3))
-			require.Equal(t, time.Unix(1700000002, 0), f.ClientConn.timestamps.at(4))
+			require.Equal(t, time.Unix(1700000003, 0), f.ClientConn.TimestampAt(3))
+			require.Equal(t, time.Unix(1700000002, 0), f.ClientConn.TimestampAt(4))
 		})
 	}
 }
@@ -154,7 +154,7 @@ func TestTCPReassemblyLimits(t *testing.T) {
 	for _, o := range []TCPReassemblyOptions{{MaxPendingBytes: 4}, {MaxPendingSegments: 1}} {
 		p := newTrafficPool(context.Background(), o)
 		var reason TrafficFlowCloseReason
-		p.onFlowClosed = func(r TrafficFlowCloseReason, _ *TrafficFlow) { reason = r }
+		p.SetOnFlowClosed(func(r TrafficFlowCloseReason, _ *TrafficFlow) { reason = r })
 		ip := &layers.IPv4{SrcIP: net.IPv4(1, 1, 1, 1), DstIP: net.IPv4(2, 2, 2, 2)}
 		tcp := &layers.TCP{SrcPort: 1000, DstPort: 80, SYN: true, Seq: 0}
 		p.Feed(nil, ip, tcp)
@@ -176,7 +176,7 @@ func TestTCPReassemblyLimits(t *testing.T) {
 			p := newTrafficPool(context.Background(), opts)
 			defer p.Close()
 			closed := make(chan TrafficFlowCloseReason, 4)
-			p.onFlowClosed = func(r TrafficFlowCloseReason, _ *TrafficFlow) { closed <- r }
+			p.SetOnFlowClosed(func(r TrafficFlowCloseReason, _ *TrafficFlow) { closed <- r })
 			ip := &layers.IPv4{SrcIP: net.IPv4(1, 1, 1, 1), DstIP: net.IPv4(2, 2, 2, 2)}
 			p.Feed(nil, ip, &layers.TCP{SrcPort: 1000, DstPort: 80, SYN: true})
 			if capacity {
@@ -197,7 +197,7 @@ func TestTCPReassemblyConcurrentFeed(t *testing.T) {
 	defer p.Close()
 	var wg sync.WaitGroup
 	var received int
-	p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
+	p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
 	for worker := 0; worker < 8; worker++ {
 		wg.Add(1)
 		go func(worker int) {
@@ -222,10 +222,10 @@ func TestTCPReassemblyLargeStream(t *testing.T) {
 	p := newTrafficPool(context.Background(), TCPReassemblyOptions{Stream: true, MaxFrameBytes: 64 << 10})
 	defer p.Close()
 	var flow *TrafficFlow
-	p.onFlowCreated = func(f *TrafficFlow) { flow = f }
+	p.SetOnFlowCreated(func(f *TrafficFlow) { flow = f })
 	gotHash, wantHash := sha256.New(), sha256.New()
 	var received uint64
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
 		if len(f.Payload) > 64<<10 {
 			t.Errorf("oversized chunk: %d", len(f.Payload))
 		}
@@ -260,10 +260,10 @@ func TestTCPReassemblyLargeStream(t *testing.T) {
 	p.Close()
 	require.Equal(t, total, received)
 	require.Equal(t, wantHash.Sum(nil), gotHash.Sum(nil))
-	require.Nil(t, flow.ClientConn.stream)
-	require.Nil(t, flow.ClientConn.timestamps)
-	require.Empty(t, flow.ClientConn.waitGroup)
-	require.Nil(t, flow.frame)
+	require.Nil(t, flow.ClientConn.Stream())
+	require.False(t, flow.ClientConn.HasTimestamps())
+	require.Empty(t, flow.ClientConn.PendingSegments())
+	require.False(t, flow.HasPendingFrame())
 	if first > 0 {
 		require.Less(t, peak-first, uint64(16<<20))
 	}
@@ -275,13 +275,13 @@ func TestTCPReassemblyGlobalBudgetAndChurn(t *testing.T) {
 	defer p.Close()
 	ip := &layers.IPv4{SrcIP: net.IPv4(1, 1, 1, 1), DstIP: net.IPv4(2, 2, 2, 2)}
 	var closed int
-	p.onFlowClosed = func(reason TrafficFlowCloseReason, f *TrafficFlow) {
+	p.SetOnFlowClosed(func(reason TrafficFlowCloseReason, f *TrafficFlow) {
 		require.True(t, f.IsClosed()) // Close callbacks may inspect closure safely.
 		f.Close()                     // Idempotent and reentrant.
 		if reason == TrafficFlowCloseReason_RESOURCE_LIMIT {
 			closed++
 		}
-	}
+	})
 	for port := 1000; port < 1002; port++ {
 		p.Feed(nil, ip, &layers.TCP{SrcPort: layers.TCPPort(port), DstPort: 80, SYN: true})
 		tcp := &layers.TCP{SrcPort: layers.TCPPort(port), DstPort: 80, Seq: 10}
@@ -289,16 +289,16 @@ func TestTCPReassemblyGlobalBudgetAndChurn(t *testing.T) {
 		p.Feed(nil, ip, tcp)
 	}
 	require.Equal(t, 1, closed)
-	require.Equal(t, 3, p.pendingBytes)
+	require.Equal(t, 3, p.PendingBytes())
 	for port := 2000; port < 22000; port++ {
 		p.Feed(nil, ip, &layers.TCP{SrcPort: layers.TCPPort(port), DstPort: 80, SYN: true})
-		require.LessOrEqual(t, p.flowCache.Count(), 64)
+		require.LessOrEqual(t, p.FlowCount(), 64)
 	}
-	require.Empty(t, p.flowCache.retired)
-	require.Zero(t, p.pendingBytes)
-	require.Zero(t, p.pendingSegments)
+	require.Empty(t, p.RetiredFlowCount())
+	require.Zero(t, p.PendingBytes())
+	require.Zero(t, p.PendingSegments())
 	p.Close()
-	require.Zero(t, p.flowCache.Count())
+	require.Zero(t, p.FlowCount())
 }
 
 func TestTCPReassemblyReuseTuple(t *testing.T) {
@@ -319,15 +319,15 @@ func TestTCPReassemblyCallbackClose(t *testing.T) {
 	defer p.Close()
 	var count int
 	var flow *TrafficFlow
-	p.onFlowCreated = func(f *TrafficFlow) { flow = f }
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(f *TrafficFlow, _ *TrafficConnection, _ *TrafficFrame) { count++; f.Close() })
+	p.SetOnFlowCreated(func(f *TrafficFlow) { flow = f })
+	p.AddFrameReassembledHandler(func(f *TrafficFlow, _ *TrafficConnection, _ *TrafficFrame) { count++; f.Close() })
 	ip := &layers.IPv4{SrcIP: net.IPv4(1, 1, 1, 1), DstIP: net.IPv4(2, 2, 2, 2)}
 	tcp := &layers.TCP{SrcPort: 1000, DstPort: 80, Seq: 100}
 	tcp.Payload = []byte("abcdef")
 	p.Feed(nil, ip, tcp)
 	p.Close()
 	require.Equal(t, 1, count)
-	require.Nil(t, flow.frame)
+	require.False(t, flow.HasPendingFrame())
 }
 
 func TestTCPReassemblySharedCancellation(t *testing.T) {
@@ -335,13 +335,13 @@ func TestTCPReassemblySharedCancellation(t *testing.T) {
 	p := NewTrafficPool(ctx)
 	defer p.Close()
 	var closed int
-	p.onFlowClosed = func(reason TrafficFlowCloseReason, _ *TrafficFlow) {
+	p.SetOnFlowClosed(func(reason TrafficFlowCloseReason, _ *TrafficFlow) {
 		require.Equal(t, TrafficFlowCloseReason_CTX_CANCEL, reason)
 		closed++
-	}
+	})
 	ip := &layers.IPv4{SrcIP: net.IPv4(1, 1, 1, 1), DstIP: net.IPv4(2, 2, 2, 2)}
 	var f *TrafficFlow
-	p.onFlowCreated = func(flow *TrafficFlow) { f = flow }
+	p.SetOnFlowCreated(func(flow *TrafficFlow) { f = flow })
 	p.Feed(nil, ip, &layers.TCP{SrcPort: 1000, DstPort: 80, SYN: true})
 	f.ClientConn.Close()
 	require.False(t, f.IsClosed(), "one FIN must not close the other direction")
@@ -352,7 +352,7 @@ func TestTCPReassemblySharedCancellation(t *testing.T) {
 	require.True(t, f.IsClosed())
 	require.Equal(t, 1, closed)
 	p.Feed(nil, ip, &layers.TCP{SrcPort: 1001, DstPort: 80, SYN: true})
-	require.Equal(t, 1, p.flowCache.Count())
+	require.Equal(t, 1, p.FlowCount())
 	p.Close()
 	require.Equal(t, 1, closed)
 }
@@ -362,10 +362,10 @@ func TestTCPReassemblyAddressOwnershipAndHash(t *testing.T) {
 	defer p.Close()
 	f, err := p.NewFlow("tcp6", "[2001:0db8:0:0::1]:1234", "[2001:db8::2]:80")
 	require.NoError(t, err)
-	require.Equal(t, p.flowhash("tcp6", "[2001:0db8:0:0::1]:1234", "[2001:db8::2]:80"), f.Hash)
+	require.Equal(t, p.FlowHash("tcp6", "[2001:0db8:0:0::1]:1234", "[2001:db8::2]:80"), f.Hash)
 	require.Equal(t, codec.Sha256("[2001:db8::1]:1234 -> [2001:db8::2]:80"), f.ClientConn.Hash())
 	var captured *TrafficFlow
-	p.onFlowCreated = func(flow *TrafficFlow) { captured = flow }
+	p.SetOnFlowCreated(func(flow *TrafficFlow) { captured = flow })
 	ip := &layers.IPv4{SrcIP: net.IP{192, 0, 2, 1}, DstIP: net.IP{192, 0, 2, 2}}
 	p.Feed(nil, ip, &layers.TCP{SrcPort: 1234, DstPort: 80, SYN: true})
 	ip.SrcIP[3], ip.DstIP[3] = 9, 10
@@ -378,7 +378,7 @@ func TestTCPReassemblyStreamChunkOwnership(t *testing.T) {
 	p := newTrafficPool(context.Background(), TCPReassemblyOptions{Stream: true, MaxFrameBytes: 64})
 	defer p.Close()
 	var chunks []*TrafficFrame
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { chunks = append(chunks, f) })
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { chunks = append(chunks, f) })
 	ip := &layers.IPv4{SrcIP: net.IP{192, 0, 2, 1}, DstIP: net.IP{192, 0, 2, 2}}
 	var want []byte
 	for i := 0; i < 100; i++ {

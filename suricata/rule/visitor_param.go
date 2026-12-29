@@ -7,10 +7,8 @@ import (
 
 	"github.com/yaklang/antlr/v4"
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/numrange"
-	"github.com/yaklang/shark/suricata/parser"
 	"github.com/yaklang/shark/suricata/pcre"
+	"github.com/yaklang/shark/suricata/rule/parser"
 )
 
 var flowTokens = map[string]struct{}{
@@ -497,7 +495,7 @@ func parseStateMetric(keyword, raw string, parts []string) (*StateMetricRule, er
 			return nil, fmt.Errorf("%s requires a range with optional direction", keyword)
 		}
 	}
-	numericRange, err := numrange.ParseNumRange(strings.TrimSpace(value))
+	numericRange, err := ParseNumRange(strings.TrimSpace(value))
 	if err != nil {
 		return nil, fmt.Errorf("parse %s range %q: %w", keyword, value, err)
 	}
@@ -515,122 +513,122 @@ func dnsRRTypeNumber(raw string) string {
 	return raw
 }
 
-func modifierMapping(str string) modifier.Modifier {
+func modifierMapping(str string) Modifier {
 	switch str {
 	case "file_data", "file.data":
-		return modifier.FileData
+		return FileData
 	case "file.magic":
-		return modifier.FileMagic
+		return FileMagic
 	case "dcerpc.stub_data", "dcerpc_stub_data":
-		return modifier.DCERPCStubData
+		return DCERPCStubData
 	case "http_content_type", "http.content_type":
-		return modifier.HTTPContentType
+		return HTTPContentType
 	case "http_content_len", "http.content_len":
-		return modifier.HTTPContentLen
+		return HTTPContentLen
 	case "http_start", "http.start":
-		return modifier.HTTPStart
+		return HTTPStart
 	case "http_protocol", "http.protocol":
-		return modifier.HTTPProtocol
+		return HTTPProtocol
 	case "http_header_names", "http.header_names":
-		return modifier.HTTPHeaderNames
+		return HTTPHeaderNames
 	case "http_request_line", "http.request_line":
-		return modifier.HTTPRequestLine
+		return HTTPRequestLine
 	case "http_accept", "http.accept":
-		return modifier.HTTPAccept
+		return HTTPAccept
 	case "http_accept_enc", "http.accept_enc":
-		return modifier.HTTPAcceptEnc
+		return HTTPAcceptEnc
 	case "http_accept_lang", "http.accept_lang":
-		return modifier.HTTPAcceptLang
+		return HTTPAcceptLang
 	case "http_referer", "http.referer":
-		return modifier.HTTPReferer
+		return HTTPReferer
 	case "http_connection", "http.connection":
-		return modifier.HTTPConnection
+		return HTTPConnection
 	case "http_response_line", "http.response_line":
-		return modifier.HTTPResponseLine
+		return HTTPResponseLine
 	case "dns_query", "dns.query":
-		return modifier.DNSQuery
+		return DNSQuery
 	case "dns.queries.rrname", "dns.query.name":
-		return modifier.DNSQuestionName
+		return DNSQuestionName
 	case "http_header", "http.header":
-		return modifier.HTTPHeader
+		return HTTPHeader
 	case "http_raw_header", "http.raw_header", "http.header.raw":
-		return modifier.HTTPHeaderRaw
+		return HTTPHeaderRaw
 	case "http_request_header", "http.request_header":
-		return modifier.HTTPRequestHeader
+		return HTTPRequestHeader
 	case "http_response_header", "http.response_header":
-		return modifier.HTTPResponseHeader
+		return HTTPResponseHeader
 	case "http_cookie", "http.cookie":
-		return modifier.HTTPCookie
+		return HTTPCookie
 	case "http_uri", "http.uri":
-		return modifier.HTTPUri
+		return HTTPUri
 	case "http_raw_uri", "http.uri.raw":
-		return modifier.HTTPUriRaw
+		return HTTPUriRaw
 	case "http_method", "http.method":
-		return modifier.HTTPMethod
+		return HTTPMethod
 	case "http_user_agent", "http.user_agent":
-		return modifier.HTTPUserAgent
+		return HTTPUserAgent
 	case "http_host", "http.host":
-		return modifier.HTTPHost
+		return HTTPHost
 	case "http_raw_host", "http.raw_host", "http.host.raw":
-		return modifier.HTTPHostRaw
+		return HTTPHostRaw
 	case "http_stat_msg", "http.stat_msg":
-		return modifier.HTTPStatMsg
+		return HTTPStatMsg
 	case "http_stat_code", "http.stat_code":
-		return modifier.HTTPStatCode
+		return HTTPStatCode
 	case "http_client_body", "http.client_body", "http_request_body", "http.request_body":
-		return modifier.HTTPRequestBody
+		return HTTPRequestBody
 	case "http_server_body", "http.server_body", "http.response_body":
-		return modifier.HTTPResponseBody
+		return HTTPResponseBody
 	case "http_server", "http.server":
-		return modifier.HTTPServer
+		return HTTPServer
 	case "http_location", "http.location":
-		return modifier.HTTPLocation
+		return HTTPLocation
 	case "ipv4.hdr", "ipv4_hdr":
-		return modifier.IPv4HDR
+		return IPv4HDR
 	case "ipv6.hdr", "ipv6_hdr":
-		return modifier.IPv6HDR
+		return IPv6HDR
 	case "tcp.hdr", "tcp_hdr":
-		return modifier.TCPHDR
+		return TCPHDR
 	case "udp.hdr", "udp_hdr":
-		return modifier.UDPHDR
+		return UDPHDR
 	case "icmpv4.hdr", "icmpv4_hdr":
-		return modifier.ICMPV4HDR
+		return ICMPV4HDR
 	case "icmpv6.hdr", "icmpv6_hdr":
-		return modifier.ICMPV6HDR
+		return ICMPV6HDR
 	case "ja3.hash", "ja3_hash":
-		return modifier.JA3Hash
+		return JA3Hash
 	case "ja3s.hash", "ja3s_hash":
-		return modifier.JA3SHash
+		return JA3SHash
 	case "ja3.string", "ja3_string":
-		return modifier.JA3String
+		return JA3String
 	case "ja3s.string", "ja3s_string":
-		return modifier.JA3SString
+		return JA3SString
 	case "tls.cert_subject", "tls_cert_subject":
-		return modifier.TLSCertSubject
+		return TLSCertSubject
 	case "tls.cert_issuer", "tls_cert_issuer":
-		return modifier.TLSCertIssuer
+		return TLSCertIssuer
 	case "tls.cert_serial", "tls_cert_serial":
-		return modifier.TLSCertSerial
+		return TLSCertSerial
 	case "tls.cert_fingerprint", "tls_cert_fingerprint":
-		return modifier.TLSCertFingerprint
+		return TLSCertFingerprint
 	case "tls.certs", "tls_certs":
-		return modifier.TLSCerts
+		return TLSCerts
 	case "tls.sni", "tls_sni":
-		return modifier.TLSSNI
+		return TLSSNI
 	case "tls.random", "tls_random":
-		return modifier.TLSRandom
+		return TLSRandom
 	case "tls.random_time", "tls_random_time":
-		return modifier.TLSRandomTime
+		return TLSRandomTime
 	case "tls.random_bytes", "tls_random_bytes":
-		return modifier.TLSRandomBytes
+		return TLSRandomBytes
 	case "base64_data", "base64.data":
-		return modifier.Base64Data
+		return Base64Data
 	case "ssh.proto", "ssh_proto":
-		return modifier.SSHProto
+		return SSHProto
 	case "ssh.software", "ssh_software":
-		return modifier.SSHSoftware
+		return SSHSoftware
 	}
-	return modifier.Default
+	return Default
 }
 func (v *RuleSyntaxVisitor) settingTokensText(qTok, nqTok antlr.Token) string {
 	switch {
@@ -663,7 +661,7 @@ func parseSoloSetting(hasSetting, hasNonQuoted bool, trimmed string) (bool, stri
 }
 
 type MultipleBufferMatching struct {
-	last       modifier.Modifier
+	last       Modifier
 	subDir     uint8
 	instance   uint32
 	sticky     bool
@@ -684,16 +682,16 @@ func parseSubDirection(raw string) (uint8, error) {
 	}
 }
 
-func isAlwaysStickyModifier(mdf modifier.Modifier) bool {
+func isAlwaysStickyModifier(mdf Modifier) bool {
 	switch mdf {
-	case modifier.DNSQuery, modifier.DNSQuestionName, modifier.FileData, modifier.HTTPHeader,
-		modifier.HTTPHeaderRaw, modifier.HTTPRequestHeader, modifier.HTTPResponseHeader,
-		modifier.HTTPHeaderNames, modifier.HTTPHost, modifier.HTTPHostRaw,
-		modifier.TLSSNI, modifier.TLSCertSubject, modifier.TLSCertIssuer,
-		modifier.TLSCertSerial, modifier.TLSCertFingerprint, modifier.TLSCerts,
-		modifier.TLSRandom, modifier.TLSRandomTime, modifier.TLSRandomBytes,
-		modifier.Base64Data, modifier.SSHProto, modifier.SSHSoftware,
-		modifier.FileMagic, modifier.DCERPCStubData:
+	case DNSQuery, DNSQuestionName, FileData, HTTPHeader,
+		HTTPHeaderRaw, HTTPRequestHeader, HTTPResponseHeader,
+		HTTPHeaderNames, HTTPHost, HTTPHostRaw,
+		TLSSNI, TLSCertSubject, TLSCertIssuer,
+		TLSCertSerial, TLSCertFingerprint, TLSCerts,
+		TLSRandom, TLSRandomTime, TLSRandomBytes,
+		Base64Data, SSHProto, SSHSoftware,
+		FileMagic, DCERPCStubData:
 		return true
 	default:
 		return false
@@ -703,7 +701,7 @@ func isAlwaysStickyModifier(mdf modifier.Modifier) bool {
 // start records a newly selected sticky buffer. Transforms only apply to the
 // buffer that follows them, so a new buffer clears pending transforms and any
 // previous sticky sub-direction.
-func (m *MultipleBufferMatching) start(mdf modifier.Modifier, sticky bool) {
+func (m *MultipleBufferMatching) start(mdf Modifier, sticky bool) {
 	m.last = mdf
 	m.subDir = SubDirAny
 	m.instance++
@@ -715,7 +713,7 @@ func (m *MultipleBufferMatching) start(mdf modifier.Modifier, sticky bool) {
 // reset returns the active sticky buffer to the default packet/stream payload
 // (used by pkt_data).
 func (m *MultipleBufferMatching) reset() {
-	m.last = modifier.Default
+	m.last = Default
 	m.subDir = SubDirAny
 	m.sticky = false
 	m.dotPrefix = false
@@ -730,19 +728,19 @@ func (m *MultipleBufferMatching) addTransform(name string) {
 }
 
 func (m *MultipleBufferMatching) transfer(contentRule *ContentRule) {
-	if contentRule.Modifier == modifier.Default {
+	if contentRule.Modifier == Default {
 		contentRule.Modifier = m.last
 		if contentRule.SubDirection == SubDirAny {
 			contentRule.SubDirection = m.subDir
 		}
 	} else if !m.sticky && !isAlwaysStickyModifier(contentRule.Modifier) {
-		m.last = modifier.Default
+		m.last = Default
 		m.subDir = SubDirAny
 	}
 	if contentRule.Modifier == m.last && contentRule.SubDirection == SubDirAny {
 		contentRule.SubDirection = m.subDir
 	}
-	if contentRule.Modifier == m.last && modifier.IsMultiBuffer(m.last) {
+	if contentRule.Modifier == m.last && IsMultiBuffer(m.last) {
 		contentRule.BufferInstance = m.instance
 	}
 	if m.dotPrefix {
@@ -915,7 +913,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 		}
 		switch STATUS {
 		case HasNone:
-			if modifierMapping(key) != modifier.Default {
+			if modifierMapping(key) != Default {
 				STATUS = HasModif
 			} else if key == "content" {
 				STATUS = HasContent
@@ -925,8 +923,8 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				STATUS = HasNone
 			}
 		case HasContent:
-			if mdf := modifierMapping(key); mdf != modifier.Default {
-				if key == "base64_data" || multipleBufferMatching.sticky || modifier.IsMultiBuffer(mdf) || mdf == modifier.FileData || mdf == modifier.FileMagic || mdf == modifier.DCERPCStubData || vStr != "" {
+			if mdf := modifierMapping(key); mdf != Default {
+				if key == "base64_data" || multipleBufferMatching.sticky || IsMultiBuffer(mdf) || mdf == FileData || mdf == FileMagic || mdf == DCERPCStubData || vStr != "" {
 					// Active sticky buffers and base64_data open a new buffer
 					// rather than attaching backwards to the preceding content.
 					multipleBufferMatching.transfer(contentRule)
@@ -953,7 +951,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			multipleBufferMatching.transfer(contentRule)
 			contents = append(contents, contentRule)
 			contentRule = allocContentRule()
-			if modifierMapping(key) != modifier.Default {
+			if modifierMapping(key) != Default {
 				STATUS = HasModif
 			} else if key == "content" {
 				STATUS = HasContent
@@ -963,7 +961,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				STATUS = HasNone
 			}
 		case HasModif:
-			if modifierMapping(key) != modifier.Default {
+			if modifierMapping(key) != Default {
 				multipleBufferMatching.transfer(contentRule)
 				contents = append(contents, contentRule)
 				contentRule = allocContentRule()
@@ -974,7 +972,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				STATUS = SavingPCRE
 			}
 		case ModifContent, ContentModif:
-			if modifierMapping(key) != modifier.Default {
+			if modifierMapping(key) != Default {
 				multipleBufferMatching.transfer(contentRule)
 				contents = append(contents, contentRule)
 				contentRule = allocContentRule()
@@ -1058,7 +1056,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				parseError = fmt.Errorf("parse %s: missing numeric range", key)
 				return
 			}
-			nr, err := numrange.ParseNumRange(trimmed)
+			nr, err := ParseNumRange(trimmed)
 			if err != nil {
 				v.Errorf("parse %s %q: %v", key, vStr, err)
 				parseError = fmt.Errorf("parse %s %q: %w", key, vStr, err)
@@ -1108,7 +1106,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.DNS == nil {
 				rule.ContentRuleConfig.DNS = &DNSRule{}
 			}
-			rcode, err := numrange.ParseNumRange(vStr)
+			rcode, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse dns rcode %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse dns rcode %q: %w", vStr, err)
@@ -1120,7 +1118,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				rule.ContentRuleConfig.DNS = &DNSRule{}
 			}
 			rrtypeValue := dnsRRTypeNumber(vStr)
-			rrtype, err := numrange.ParseNumRange(rrtypeValue)
+			rrtype, err := ParseNumRange(rrtypeValue)
 			if err != nil {
 				v.Errorf("parse dns rrtype %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse dns rrtype %q: %w", vStr, err)
@@ -1145,7 +1143,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IPConfig == nil {
 				rule.ContentRuleConfig.IPConfig = &IPLayerRule{}
 			}
-			ttl, err := numrange.ParseNumRange(vStr)
+			ttl, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse ttl %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse ttl %q: %w", vStr, err)
@@ -1183,7 +1181,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IPConfig == nil {
 				rule.ContentRuleConfig.IPConfig = &IPLayerRule{}
 			}
-			id, err := numrange.ParseNumRange(vStr)
+			id, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse id %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse id %q: %w", vStr, err)
@@ -1204,7 +1202,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IPConfig == nil {
 				rule.ContentRuleConfig.IPConfig = &IPLayerRule{}
 			}
-			fragOffset, err := numrange.ParseNumRange(vStr)
+			fragOffset, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse fragoffset %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse fragoffset %q: %w", vStr, err)
@@ -1215,7 +1213,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IPConfig == nil {
 				rule.ContentRuleConfig.IPConfig = &IPLayerRule{}
 			}
-			tos, err := numrange.ParseNumRange(vStr)
+			tos, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse tos %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse tos %q: %w", vStr, err)
@@ -1305,7 +1303,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IcmpConfig == nil {
 				rule.ContentRuleConfig.IcmpConfig = &ICMPLayerRule{}
 			}
-			numRange, err := numrange.ParseNumRange(vStr)
+			numRange, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse icmp icode %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse icmp icode %q: %w", vStr, err)
@@ -1320,7 +1318,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.IcmpConfig == nil {
 				rule.ContentRuleConfig.IcmpConfig = &ICMPLayerRule{}
 			}
-			numRange, err := numrange.ParseNumRange(vStr)
+			numRange, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse icmp itype %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse icmp itype %q: %w", vStr, err)
@@ -1353,7 +1351,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			if rule.ContentRuleConfig.HTTPConfig == nil {
 				rule.ContentRuleConfig.HTTPConfig = &HTTPConfig{}
 			}
-			numRange, err := numrange.ParseNumRange(vStr)
+			numRange, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse urilen %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse urilen %q: %w", vStr, err)
@@ -1454,14 +1452,14 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				return
 			}
 			contentRule.PCREParsed = parsed
-			if parsed.Modifier() != modifier.Default {
+			if parsed.Modifier() != Default {
 				contentRule.Modifier = parsed.Modifier()
 			}
 		case "tcp.mss":
 			if rule.ContentRuleConfig.TcpConfig == nil {
 				rule.ContentRuleConfig.TcpConfig = &TCPLayerRule{}
 			}
-			numRange, err := numrange.ParseNumRange(vStr)
+			numRange, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse tcp.mss %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse tcp.mss %q: %w", vStr, err)
@@ -1489,8 +1487,8 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			contentRule.Base64Decode = vStr
 		case "base64_data":
 			contentRule.Base64Data = true
-			contentRule.Modifier = modifier.Base64Data
-			multipleBufferMatching.start(modifier.Base64Data, true)
+			contentRule.Modifier = Base64Data
+			multipleBufferMatching.start(Base64Data, true)
 		case "flowint":
 			flowInt, err := parseStateValueOption(key, vStr, parseCommaParts(vStr))
 			if err != nil {
@@ -1547,8 +1545,8 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 					contents = append(contents, contentRule)
 					contentRule = allocContentRule()
 				}
-				contentRule.Modifier = modifier.FileMagic
-				multipleBufferMatching.start(modifier.FileMagic, true)
+				contentRule.Modifier = FileMagic
+				multipleBufferMatching.start(FileMagic, true)
 				STATUS = HasModif
 			} else {
 				pattern := vStr
@@ -1563,7 +1561,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				}
 				contents = append(contents, &ContentRule{
 					Content:  []byte(pattern),
-					Modifier: modifier.FileMagic,
+					Modifier: FileMagic,
 				})
 			}
 		case "filesize":
@@ -1583,7 +1581,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 				}
 				rangeSpec = strings.Join(rem, ",")
 			}
-			nr, err := numrange.ParseNumRange(rangeSpec)
+			nr, err := ParseNumRange(rangeSpec)
 			if err != nil {
 				v.Errorf("parse filesize %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse filesize %q: %w", vStr, err)
@@ -1605,7 +1603,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			rule.ContentRuleConfig.HTTP2Config.FrameTypeSet = true
 			rule.ContentRuleConfig.HTTP2Config.FrameTypeNegated = neg
 		case "http2.window", "http2_window":
-			nr, err := numrange.ParseNumRange(vStr)
+			nr, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse http2.window %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse http2.window %q: %w", vStr, err)
@@ -1616,7 +1614,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			}
 			rule.ContentRuleConfig.HTTP2Config.Window = nr
 		case "snmp.version", "snmp_version":
-			nr, err := numrange.ParseNumRange(vStr)
+			nr, err := ParseNumRange(vStr)
 			if err != nil {
 				v.Errorf("parse snmp.version %q: %v", vStr, err)
 				parseError = fmt.Errorf("parse snmp.version %q: %w", vStr, err)
@@ -1652,7 +1650,7 @@ func (v *RuleSyntaxVisitor) visitParamsTokens(prm *parser.ParamsContext, rule *R
 			rule.ContentRuleConfig.DCERPCConfig.Opnum = ranges
 			rule.ContentRuleConfig.DCERPCConfig.OpnumNegated = neg
 		default:
-			if mdf := modifierMapping(key); mdf != modifier.Default {
+			if mdf := modifierMapping(key); mdf != Default {
 				subDir, err := parseSubDirection(vStr)
 				if err != nil {
 					v.Errorf("parse %s %q: %v", key, vStr, err)
@@ -1744,7 +1742,7 @@ func normalizeDCERPCUUID(raw string) (string, error) {
 	return hexOnly[0:8] + "-" + hexOnly[8:12] + "-" + hexOnly[12:16] + "-" + hexOnly[16:20] + "-" + hexOnly[20:32], nil
 }
 
-func parseDCERPCIface(raw string) (string, *numrange.NumRange, bool, error) {
+func parseDCERPCIface(raw string) (string, *NumRange, bool, error) {
 	parts := parseCommaParts(raw)
 	if len(parts) == 0 {
 		return "", nil, false, fmt.Errorf("empty dcerpc.iface")
@@ -1753,7 +1751,7 @@ func parseDCERPCIface(raw string) (string, *numrange.NumRange, bool, error) {
 	if err != nil {
 		return "", nil, false, err
 	}
-	var ver *numrange.NumRange
+	var ver *NumRange
 	var anyFrag bool
 	for _, p := range parts[1:] {
 		tok := strings.ToLower(strings.TrimSpace(p))
@@ -1764,7 +1762,7 @@ func parseDCERPCIface(raw string) (string, *numrange.NumRange, bool, error) {
 			anyFrag = true
 			continue
 		}
-		nr, err := numrange.ParseNumRange(tok)
+		nr, err := ParseNumRange(tok)
 		if err != nil {
 			return "", nil, false, fmt.Errorf("invalid dcerpc.iface option %q: %w", p, err)
 		}
@@ -1773,7 +1771,7 @@ func parseDCERPCIface(raw string) (string, *numrange.NumRange, bool, error) {
 	return uuid, ver, anyFrag, nil
 }
 
-func parseDCERPCOpnum(raw string) ([]*numrange.NumRange, bool, error) {
+func parseDCERPCOpnum(raw string) ([]*NumRange, bool, error) {
 	s := strings.TrimSpace(raw)
 	neg := false
 	if strings.HasPrefix(s, "!") {
@@ -1784,13 +1782,13 @@ func parseDCERPCOpnum(raw string) ([]*numrange.NumRange, bool, error) {
 	if len(parts) == 0 {
 		return nil, false, fmt.Errorf("empty dcerpc.opnum")
 	}
-	ranges := make([]*numrange.NumRange, 0, len(parts))
+	ranges := make([]*NumRange, 0, len(parts))
 	for _, p := range parts {
 		tok := strings.TrimSpace(p)
 		if tok == "" {
 			continue
 		}
-		nr, err := numrange.ParseNumRange(tok)
+		nr, err := ParseNumRange(tok)
 		if err != nil {
 			return nil, false, fmt.Errorf("invalid dcerpc.opnum %q: %w", p, err)
 		}

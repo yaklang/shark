@@ -18,8 +18,10 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 
+	"github.com/yaklang/shark/flowrecord"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/internal/utils"
+	"github.com/yaklang/shark/reassembly"
 )
 
 var tsconst = uuid.New().String()
@@ -63,7 +65,11 @@ type CaptureConfig struct {
 	onNetInterfaceCreated       func(handle *PcapHandleWrapper)
 	onReassemblyStats           func(TCPReassemblyStats)
 	onFlowCreated               func(*TrafficFlow)
+	onFlowClosed                func(TrafficFlowCloseReason, *TrafficFlow)
 	onFlowPacket                []func(*TrafficFlow, *TrafficConnection, []PacketReference, time.Time)
+	onFrameArrived              []func(*TrafficFlow, *TrafficConnection, *TrafficFrame)
+	onFrameReassembled          []func(*TrafficFlow, *TrafficConnection, *TrafficFrame)
+	onHTTPFlow                  func(*TrafficFlow, *http.Request, *http.Response)
 	wg                          *sync.WaitGroup
 	Filename                    string
 	OverrideCacheId             string
@@ -74,7 +80,8 @@ type CaptureConfig struct {
 	onEveryPacket               []func(packet gopacket.Packet)
 	beforeTransportPacket       []func(gopacket.Packet)
 	onUDPDatagram               []func(UDPDatagramObservation)
-	flowRecords                 *flowRecorder
+	flowRecords                 *flowrecord.Recorder
+	flowRecordLimits            FlowRecordLimits
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool
@@ -272,9 +279,7 @@ func WithBPFFilter(bpf string) CaptureOption {
 // ```
 func WithOnTrafficFlowCreated(h func(flow *TrafficFlow)) CaptureOption {
 	return func(capturer *CaptureConfig) error {
-		capturer.onPoolCreated = append(capturer.onPoolCreated, func(pool *TrafficPool) {
-			pool.onFlowCreated = h
-		})
+		capturer.onFlowCreated = h
 		return nil
 	}
 }
@@ -293,9 +298,10 @@ func WithOnTrafficFlowCreated(h func(flow *TrafficFlow)) CaptureOption {
 // pcapx.StartSniff("eth0", pcapx.pcap_onFlowClosed(func(reason, flow) { println("flow closed") }))~
 // ```
 func WithOnTrafficFlowClosed(h func(reason TrafficFlowCloseReason, flow *TrafficFlow)) CaptureOption {
-	return withPool(func(pool *TrafficPool) {
-		pool.onFlowClosed = h
-	})
+	return func(c *CaptureConfig) error {
+		c.onFlowClosed = h
+		return nil
+	}
 }
 
 // pcap_onFlowDataFrameNoReassembled 注册一个回调，当数据帧到达(未经流重组)时触发
@@ -312,9 +318,10 @@ func WithOnTrafficFlowClosed(h func(reason TrafficFlowCloseReason, flow *Traffic
 // pcapx.StartSniff("eth0", pcapx.pcap_onFlowDataFrameNoReassembled(func(flow, conn, frame) { println("data frame arrived") }))~
 // ```
 func WithOnTrafficFlowOnDataFrameArrived(h func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)) CaptureOption {
-	return withPool(func(pool *TrafficPool) {
-		pool.onFlowFrameDataFrameArrived = append(pool.onFlowFrameDataFrameArrived, h)
-	})
+	return func(c *CaptureConfig) error {
+		c.onFrameArrived = append(c.onFrameArrived, h)
+		return nil
+	}
 }
 
 // pcap_onFlowDataFrame 注册一个回调，当数据帧经过流重组后触发
@@ -331,9 +338,10 @@ func WithOnTrafficFlowOnDataFrameArrived(h func(flow *TrafficFlow, conn *Traffic
 // pcapx.StartSniff("eth0", pcapx.pcap_onFlowDataFrame(func(flow, conn, frame) { println("reassembled data frame") }))~
 // ```
 func WithOnTrafficFlowOnDataFrameReassembled(h func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)) CaptureOption {
-	return withPool(func(pool *TrafficPool) {
-		pool.onFlowFrameDataFrameReassembled = append(pool.onFlowFrameDataFrameReassembled, h)
-	})
+	return func(c *CaptureConfig) error {
+		c.onFrameReassembled = append(c.onFrameReassembled, h)
+		return nil
+	}
 }
 
 func withPool(h func(pool *TrafficPool)) CaptureOption {
@@ -427,17 +435,18 @@ func (c *CaptureConfig) Save(pk gopacket.Packet) {
 // pcapx.StartSniff("eth0", pcapx.pcap_onHTTPRequest(func(flow, req) { println("got http request") }))~
 // ```
 func WithHTTPRequest(h func(flow *TrafficFlow, req *http.Request)) CaptureOption {
-	return withFullStreamPool(func(pool *TrafficPool) {
-		pool.onFlowFrameDataFrameReassembled = append(pool.onFlowFrameDataFrameReassembled, func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
+	return func(c *CaptureConfig) error {
+		c.requiresFullStream = true
+		c.onFrameReassembled = append(c.onFrameReassembled, func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
 			if len(frame.Payload) <= 0 {
 				return
 			}
-
 			if req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(frame.Payload))); err == nil {
 				h(flow, req)
 			}
 		})
-	})
+		return nil
+	}
 }
 
 // pcap_onHTTPFlow 注册一个回调，当从流量中解析出完整的 HTTP 请求-响应对时触发
@@ -454,16 +463,16 @@ func WithHTTPRequest(h func(flow *TrafficFlow, req *http.Request)) CaptureOption
 // pcapx.StartSniff("eth0", pcapx.pcap_onHTTPFlow(func(flow, req, rsp) { println("got http flow") }))~
 // ```
 func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Response)) CaptureOption {
-	return withFullStreamPool(func(pool *TrafficPool) {
-		pool._onHTTPFlow = h
-		pool.onFlowFrameDataFrameReassembled = append(pool.onFlowFrameDataFrameReassembled, func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
+	return func(c *CaptureConfig) error {
+		c.requiresFullStream = true
+		c.onHTTPFlow = h
+		c.onFrameReassembled = append(c.onFrameReassembled, func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame) {
 			if len(frame.Payload) <= 0 {
 				return
 			}
-
 			if !conn.IsMarkedAsHttpPacket() {
 				if _, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(frame.Payload))); err == nil {
-					flow.httpState().wg.Add(2)
+					flow.HTTPWGAdd(2)
 					if flow.ClientConn == conn {
 						flow.ClientConn.MarkAsHttpRequestConn(true)
 						flow.ServerConn.MarkAsHttpRequestConn(false)
@@ -472,7 +481,7 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 						flow.ServerConn.MarkAsHttpRequestConn(true)
 					}
 				} else if rsp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(frame.Payload)), nil); err == nil && strings.HasPrefix(rsp.Proto, "HTTP/") {
-					flow.httpState().wg.Add(2)
+					flow.HTTPWGAdd(2)
 					if flow.ClientConn == conn {
 						flow.ClientConn.MarkAsHttpRequestConn(false)
 						flow.ServerConn.MarkAsHttpRequestConn(true)
@@ -482,49 +491,47 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 					}
 				}
 			}
-
 			if conn.IsMarkedAsHttpPacket() {
-				// recognized http packet direction
-				flow.httpState().started.Do(func() {
+				flow.HTTPOnceDo(func() {
 					requestConn := flow.GetHTTPRequestConnection()
 					responseConn := flow.GetHTTPResponseConnection()
 					go func() {
-						defer flow.httpState().wg.Done()
+						defer flow.HTTPWGDone()
 						defer func() {
-							if flow.pool.parallel != nil {
+							if flow.Pool().HasWorkers() {
 								if err := recover(); err != nil {
-									flow.pool.notePanic(err)
+									flow.Pool().NotePanic(err)
 								}
 							}
 						}()
-						reader := bufio.NewReader(requestConn.stream)
+						reader := bufio.NewReader(requestConn.Stream())
 						for {
-							req, err := readRequest(reader)
+							req, err := reassembly.ReadHTTPRequest(reader)
 							if err != nil {
 								return
 							}
-							offset := requestConn.stream.Count() - reader.Buffered()
-							*req = *req.WithContext(context.WithValue(req.Context(), requestOffsetKey{}, offset))
+							offset := requestConn.StreamCount() - reader.Buffered()
+							*req = *reassembly.RequestWithOffset(req, offset)
 							flow.StashHTTPRequest(req)
 							flow.AutoTriggerHTTPFlow(h)
 						}
 					}()
 					go func() {
-						defer flow.httpState().wg.Done()
+						defer flow.HTTPWGDone()
 						defer func() {
 							if err := recover(); err != nil {
 								log.Errorf("http flow panic with: %v", err)
-								flow.pool.notePanic(err)
+								flow.Pool().NotePanic(err)
 							}
 						}()
-						reader := bufio.NewReader(responseConn.stream)
+						reader := bufio.NewReader(responseConn.Stream())
 						for {
-							rsp, err := readResponse(reader)
+							rsp, err := reassembly.ReadHTTPResponse(reader)
 							if err != nil {
 								return
 							}
-							offset := responseConn.stream.Count() - reader.Buffered()
-							rsp.Header.Set(tsconst, fmt.Sprint(offset))
+							offset := responseConn.StreamCount() - reader.Buffered()
+							reassembly.SetResponseOffsetHeader(rsp.Header, offset)
 							flow.StashHTTPResponse(rsp)
 							flow.AutoTriggerHTTPFlow(h)
 						}
@@ -532,7 +539,8 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 				})
 			}
 		})
-	})
+		return nil
+	}
 }
 
 func (c *CaptureConfig) assemblyWithTS(flow gopacket.Packet, networkLayer gopacket.SerializableLayer, tcp *layers.TCP, ts time.Time, evidence captureEvidence) {
@@ -543,12 +551,12 @@ func (c *CaptureConfig) assemblyWithTS(flow gopacket.Packet, networkLayer gopack
 	defer func() {
 		if err := recover(); err != nil {
 			log.Errorf("assembly panic with: %s\n    FLOW: %v\n    TCP: \n%v\n    Payload:\n%v", err, flow.String(), spew.Sdump(tcp.LayerContents()), spew.Sdump(tcp.Payload))
-			c.trafficPool.notePanic(err)
+			c.trafficPool.NotePanic(err)
 			utils.PrintCurrentGoroutineRuntimeStack()
 		}
 	}()
 	raw, _ := flow.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
-	c.trafficPool.feedEvidence(raw, networkLayer, tcp, evidence, ts)
+	c.trafficPool.FeedEvidence(raw, networkLayer, tcp, evidence, ts)
 }
 
 func (c *CaptureConfig) normalizer() *binParser {
@@ -566,7 +574,7 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			if c.trafficPool != nil {
-				c.trafficPool.notePanic(err)
+				c.trafficPool.NotePanic(err)
 			}
 			spew.Dump(err)
 			utils.PrintCurrentGoroutineRuntimeStack()
@@ -609,7 +617,7 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 				// Publish the precise diagnostic while preserving the capture API's
 				// existing decoder-error accounting and final error result. Later
 				// valid packets still drain normally; invalid bytes enter no state.
-				c.trafficPool.malformedPacket(rejectedVersion.Error())
+				c.trafficPool.MalformedPacket(rejectedVersion.Error())
 			}
 			return
 		}
@@ -622,18 +630,18 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	}
 	if failure := packet.ErrorLayer(); failure != nil {
 		if _, refused := packet.(*ipv4IPIPExtentRefusedPacket); refused {
-			c.trafficPool.malformedPacket(failure.Error().Error())
+			c.trafficPool.MalformedPacket(failure.Error().Error())
 			return
 		}
 		if hasUnselectedEtherIP(packet) {
 			// networkPacket already published the parent refusal. Keep the
 			// original decoder failure for strict capture/error accounting, but
 			// do not publish a second generic diagnostic or admit a child.
-			c.trafficPool.malformedPacket(failure.Error().Error())
+			c.trafficPool.MalformedPacket(failure.Error().Error())
 			return
 		}
 		if _, observedIGMP := packet.(*igmpObservedErrorPacket); observedIGMP {
-			c.trafficPool.malformedPacket(failure.Error().Error())
+			c.trafficPool.MalformedPacket(failure.Error().Error())
 			return
 		}
 		var pptp *pptpHeaderError
@@ -648,7 +656,7 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 			// packet; do not redispatch those bytes as an outer UDP application.
 			// Other unselected parents returned above; an EtherIP failure has
 			// already retained its original accounting without redispatch.
-			c.trafficPool.malformedPacket(failure.Error().Error())
+			c.trafficPool.MalformedPacket(failure.Error().Error())
 			return
 		}
 	}
@@ -658,7 +666,7 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 		if c.binParser != nil {
 			if udp, ok := packet.TransportLayer().(*layers.UDP); ok {
 				if !c.binParser.config.DisableCrossTransportSync {
-					c.trafficPool.synchronizeProtocolContext()
+					c.trafficPool.SynchronizeProtocolContext()
 				}
 				c.binParser.datagram(packet, udp)
 			}
@@ -672,7 +680,7 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 			c.binParser.networkDiagnostic(packetEvidence(packet), packet.Metadata().CaptureInfo, "unrecognized", "UnsupportedOrMalformedNetworkLayer")
 			return
 		}
-		c.trafficPool.malformedPacket(failure.Error().Error())
+		c.trafficPool.MalformedPacket(failure.Error().Error())
 		return
 	}
 	if !isOk || ret == nil {
@@ -682,21 +690,21 @@ func (c *CaptureConfig) handlePacket(packet gopacket.Packet, native bool) {
 	if packet.Metadata().Truncated {
 		missing, ok := capturedTCPPayloadMissing(packet, ret)
 		if !ok {
-			c.trafficPool.malformedPacket("truncated or wire-invalid TCP headers")
+			c.trafficPool.MalformedPacket("truncated or wire-invalid TCP headers")
 			return
 		}
-		evidence.tcpMissingTail = missing
+		evidence.TCPMissingTail = missing
 	}
 
 	if netIPv4Layer, ipv4ok := packet.NetworkLayer().(*layers.IPv4); ipv4ok {
 		if netIPv4Layer.Version != 4 || netIPv4Layer.FragOffset != 0 || netIPv4Layer.Flags&layers.IPv4MoreFragments != 0 {
-			c.trafficPool.malformedPacket("invalid IPv4 version or fragmented TCP packet")
+			c.trafficPool.MalformedPacket("invalid IPv4 version or fragmented TCP packet")
 			return
 		}
 		c.assemblyWithTS(packet, netIPv4Layer, ret, ts, evidence)
 	} else if netIPv6Layer, ipv6ok := packet.NetworkLayer().(*layers.IPv6); ipv6ok {
 		if netIPv6Layer.Version != 6 || packet.Layer(layers.LayerTypeIPv6Fragment) != nil {
-			c.trafficPool.malformedPacket("invalid IPv6 version or fragmented TCP packet")
+			c.trafficPool.MalformedPacket("invalid IPv6 version or fragmented TCP packet")
 			return
 		}
 		c.assemblyWithTS(packet, netIPv6Layer, ret, ts, evidence)

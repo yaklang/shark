@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/pcaputil"
 	"golang.org/x/term"
 )
@@ -130,7 +129,7 @@ type tui struct {
 	fieldSelection, fieldTop, hexTop int
 	fieldLeft                        int
 	hexStart, hexEnd                 int
-	displayFilter                    *pcap.BPF
+	displayFilter                    pcaputil.NativeBPF
 	filterText                       string
 	searchText                       string
 	search                           *packetSearch
@@ -477,9 +476,9 @@ func (u *tui) key(key string, src *captureSource) bool {
 			if u.editor == "protocol" {
 				expr, err = buildFilter([]string{expr}, "")
 			}
-			var filter *pcap.BPF
+			var filter pcaputil.NativeBPF
 			if err == nil && strings.TrimSpace(expr) != "" {
-				filter, err = pcap.NewBPF(src.link, 262144, expr)
+				filter, err = pcaputil.CompileNativeBPF(src.link, 262144, expr)
 			}
 			if err != nil {
 				u.notice = "Filter error: " + err.Error()

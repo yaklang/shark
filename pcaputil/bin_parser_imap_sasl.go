@@ -212,7 +212,7 @@ func (f *binFlow) consumeIMAP(dir int, e *ProtocolEvent) error {
 		if dir == 1 {
 			peer = tf.ClientConn
 		}
-		s.peerCaptureGap = s.peerCaptureGap || tf.reassemblyIncomplete || peer != nil && peer.pendingBytes > 0
+		s.peerCaptureGap = s.peerCaptureGap || tf.ReassemblyIncomplete() || peer != nil && peer.PendingBytes() > 0
 	}
 	before := s.sasl
 	beforeIdle := s.idle

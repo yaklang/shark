@@ -3,7 +3,7 @@ package eval
 import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 func udpParser(c *matchContext) error {

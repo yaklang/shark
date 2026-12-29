@@ -6,7 +6,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 // ftpBounceMatcher implements the ftpbounce keyword: a PORT command whose

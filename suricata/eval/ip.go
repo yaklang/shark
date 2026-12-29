@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/protocol"
+	modifier "github.com/yaklang/shark/suricata/pcre"
+	protocol "github.com/yaklang/shark/suricata/rule"
 )
 
 func ipParser(c *matchContext) error {

@@ -10,7 +10,7 @@ import (
 	"github.com/yaklang/antlr/v4"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/internal/utils"
-	"github.com/yaklang/shark/suricata/parser"
+	"github.com/yaklang/shark/suricata/rule/parser"
 )
 
 type ruleWithConfig struct {

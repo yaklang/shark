@@ -16,8 +16,8 @@ func TestTCPAsymmetricCaptureReuseAfterObservedClose(t *testing.T) {
 			defer p.Close()
 			var ids []uint64
 			var bodies []string
-			p.onFlowCreated = func(f *TrafficFlow) { ids = append(ids, f.Index) }
-			p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
+			p.SetOnFlowCreated(func(f *TrafficFlow) { ids = append(ids, f.Index) })
+			p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
 				bodies = append(bodies, string(f.Payload))
 			})
 			ip := &layers.IPv4{SrcIP: net.ParseIP("192.0.2.1"), DstIP: net.ParseIP("192.0.2.2")}

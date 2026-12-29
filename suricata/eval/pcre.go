@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/yaklang/shark/suricata/data"
-	"github.com/yaklang/shark/suricata/data/modifier"
 	"github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
@@ -15,7 +13,7 @@ type pcreStepSpec struct {
 	matcher    *pcre.Matcher
 	pattern    string
 	transforms []string
-	modifier   modifier.Modifier
+	modifier   pcre.Modifier
 	rawBytes   bool
 	relative   bool
 	anchored   bool
@@ -61,14 +59,14 @@ func evalPCREMatch(c *matchContext, s *pcreStepSpec) error {
 		return nil
 	}
 
-	var hits []data.Matched
+	var hits []pcre.Matched
 	var err error
 	if hasJump && s.anchored {
 		hits, err = s.matcher.MatchAt(buffer, jumpPosition)
 	} else {
 		hits, err = s.matcher.Match(buffer)
 		if hasJump {
-			hits = slices.DeleteFunc(hits, func(hit data.Matched) bool { return hit.Pos < jumpPosition })
+			hits = slices.DeleteFunc(hits, func(hit pcre.Matched) bool { return hit.Pos < jumpPosition })
 		}
 	}
 	if err != nil {
@@ -91,9 +89,9 @@ func newPCREMatch(r *rule.ContentRule) (matchHandler, error) {
 	}, nil
 }
 
-func matchRelativePCRE(c *matchContext, mdf modifier.Modifier, negative bool, matcher *pcre.Matcher, buffer []byte, anchors []data.Matched) error {
-	var hits, current []data.Matched
-	var evidence map[data.Matched]int
+func matchRelativePCRE(c *matchContext, mdf pcre.Modifier, negative bool, matcher *pcre.Matcher, buffer []byte, anchors []pcre.Matched) error {
+	var hits, current []pcre.Matched
+	var evidence map[pcre.Matched]int
 	if negative {
 		hits, evidence = anchors[:0], c.prevEvidence
 	}
@@ -147,7 +145,7 @@ func matchRelativePCRE(c *matchContext, mdf modifier.Modifier, negative bool, ma
 		return nil
 	}
 	if !negative && len(anchors) > 1 {
-		slices.SortFunc(hits, func(a, b data.Matched) int {
+		slices.SortFunc(hits, func(a, b pcre.Matched) int {
 			if byEnd := cmp.Compare(a.End(), b.End()); byEnd != 0 {
 				return byEnd
 			}

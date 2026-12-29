@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	pcre2lite "github.com/VillanCh/go-pcre2-lite"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
 

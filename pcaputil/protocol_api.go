@@ -8,8 +8,6 @@ import (
 	"os/signal"
 	"sync"
 	"time"
-
-	"github.com/yaklang/pcap"
 )
 
 // pcap_onProtocolMessage 注册协议消息回调，配合 StartSniff 或 OpenPcapFile 使用。
@@ -169,7 +167,6 @@ func NewProtocolInspector(limits ...int) (*ProtocolInspector, error) {
 // ```
 // for _, device = range pcapx.ListDevices()~ { println(device.Name, device.Description) }
 // ```
-func ListDevices() ([]pcap.Interface, error) { return pcap.FindAllDevs() }
 
 // CaptureContext 创建支持 Ctrl-C 和可选超时的捕获上下文，需通过 pcap_context 传给捕获入口。
 // stop() 主动请求停止，同时释放定时器和信号订阅，应在成功创建后 defer stop()。

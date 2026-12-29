@@ -10,7 +10,7 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/pcap"
+	"github.com/yaklang/shark/pcaputil"
 )
 
 func searchFixture(t *testing.T) *tui {
@@ -66,7 +66,7 @@ func TestSearchProtocolPartialExactCIDRPortsAndContent(t *testing.T) {
 		})
 	}
 	// Search intersects BPF; clearing one leaves the other intact.
-	bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, "udp")
+	bpf, err := pcaputil.CompileNativeBPF(layers.LinkTypeEthernet, 65535, "udp")
 	require.NoError(t, err)
 	u.displayFilter = bpf
 	require.NoError(t, u.applySearch("ip:10.223"))

@@ -26,13 +26,13 @@ func TestTCPWorkersOrderedIntegrity(t *testing.T) {
 				var got [flows][2]bytes.Buffer
 				var indices sync.Map
 				var created atomic.Int64
-				p.onFlowCreated = func(f *TrafficFlow) {
+				p.SetOnFlowCreated(func(f *TrafficFlow) {
 					if _, exists := indices.LoadOrStore(f.Index, true); exists {
 						t.Errorf("duplicate stream index %d", f.Index)
 					}
 					created.Add(1)
-				}
-				p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, c *TrafficConnection, f *TrafficFrame) {
+				})
+				p.AddFrameReassembledHandler(func(_ *TrafficFlow, c *TrafficConnection, f *TrafficFrame) {
 					ip := c.LocalIP()
 					if !ipv6 {
 						ip = ip.To4()
@@ -40,7 +40,7 @@ func TestTCPWorkersOrderedIntegrity(t *testing.T) {
 					id, dir := int(ip[len(ip)-2]), int(ip[len(ip)-1])-1
 					got[id][dir].Write(f.Payload)
 				})
-				p.startWorkers()
+				p.StartWorkers()
 				var wg sync.WaitGroup
 				for id := 0; id < flows; id++ {
 					wg.Add(1)
@@ -96,9 +96,9 @@ func TestTCPWorkersOrderedIntegrity(t *testing.T) {
 				require.Equal(t, s.AcceptedPackets, s.ProcessedPackets)
 				require.Zero(t, s.RejectedPackets)
 				require.Equal(t, uint64(flows*2*parts*17), s.DeliveredBytes)
-				require.Zero(t, p.parallel.budget.bytes)
-				require.Zero(t, p.parallel.budget.segments)
-				require.Zero(t, p.parallel.budget.flows)
+				require.Zero(t, p.WorkerBudgetBytes())
+				require.Zero(t, p.WorkerBudgetSegments())
+				require.Zero(t, p.WorkerBudgetFlows())
 			})
 		}
 	}
@@ -130,11 +130,11 @@ func TestTCPWorkersBackpressureCancelDrain(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var received atomic.Int64
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) {
 		once.Do(func() { close(entered); <-release })
 		received.Add(int64(len(f.Payload)))
 	})
-	p.startWorkers()
+	p.StartWorkers()
 	ip := &layers.IPv4{SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 2}}
 	feed := func(seq uint32) {
 		tcp := &layers.TCP{SrcPort: 1000, DstPort: 80, Seq: seq}
@@ -180,7 +180,7 @@ func TestTCPWorkersBackpressureCancelDrain(t *testing.T) {
 func TestTCPWorkersFailuresAreVisible(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Workers: 2, WorkerBatchBytes: 32})
-		p.startWorkers()
+		p.StartWorkers()
 		ip := &layers.IPv4{SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 2}}
 		tcp := &layers.TCP{SrcPort: 1000, DstPort: 80}
 		tcp.Payload = make([]byte, 33)
@@ -192,20 +192,18 @@ func TestTCPWorkersFailuresAreVisible(t *testing.T) {
 	})
 	t.Run("global-flows", func(t *testing.T) {
 		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Workers: 4, MaxFlows: 1})
-		p.startWorkers()
+		p.StartWorkers()
 		ip := &layers.IPv4{SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 2}}
 		for port := 1000; port < 1008; port++ {
 			p.Feed(nil, ip, &layers.TCP{SrcPort: layers.TCPPort(port), DstPort: 80, SYN: true})
 		}
 		require.Eventually(t, func() bool { s := p.Stats(); return s.AcceptedPackets == s.ProcessedPackets }, time.Second, time.Millisecond)
-		p.parallel.budget.mu.Lock()
-		count := p.parallel.budget.flows
-		p.parallel.budget.mu.Unlock()
+		count := p.WorkerBudgetFlows()
 		require.LessOrEqual(t, count, 1)
 		p.Close()
 		require.Error(t, p.Err())
 		require.Positive(t, p.Stats().ResourceLimitEvents)
-		require.Zero(t, p.parallel.budget.flows)
+		require.Zero(t, p.WorkerBudgetFlows())
 	})
 	t.Run("callback", func(t *testing.T) {
 		var stats TCPReassemblyStats
@@ -224,7 +222,7 @@ func TestTCPWorkersFailuresAreVisible(t *testing.T) {
 		t.Run(fmt.Sprintf("gap/limit=%v", limit), func(t *testing.T) {
 			opts := TCPReassemblyOptions{Workers: 2, Stream: true, MaxTotalPendingBytes: 10}
 			p := newTrafficPool(context.Background(), opts)
-			p.startWorkers()
+			p.StartWorkers()
 			defer p.Close()
 			ip := &layers.IPv4{SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 2}}
 			for port := 1000; port < 1002; port++ {
@@ -243,8 +241,8 @@ func TestTCPWorkersFailuresAreVisible(t *testing.T) {
 			if limit {
 				require.Positive(t, p.Stats().ResourceLimitEvents)
 			}
-			require.Zero(t, p.parallel.budget.bytes)
-			require.Zero(t, p.parallel.budget.segments)
+			require.Zero(t, p.WorkerBudgetBytes())
+			require.Zero(t, p.WorkerBudgetSegments())
 		})
 	}
 	require.Error(t, Start(WithTCPReassemblyWorkers(2), WithEnableCache(true)))

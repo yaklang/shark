@@ -62,7 +62,7 @@ func TestClassicPcapLegacyLengthSealed(t *testing.T) {
 					if c.Error != "" {
 						if c.Error == "length" {
 							require.ErrorContains(t, err, "invalid pcap record length")
-							require.Empty(t, r.classic.large)
+							require.Empty(t, r.ClassicReader().OverflowCapacity())
 						} else {
 							require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 						}

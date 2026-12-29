@@ -1,18 +1,12 @@
 package state
 
-import "time"
+import "github.com/yaklang/shark/bounded"
 
 // Clock supplies capture time. Replay callers should return the current packet
 // timestamp rather than wall-clock time.
-type Clock interface {
-	Now() time.Time
-}
+type Clock = bounded.Clock
 
 // ClockFunc adapts a function to Clock.
-type ClockFunc func() time.Time
+type ClockFunc = bounded.ClockFunc
 
-func (f ClockFunc) Now() time.Time { return f() }
-
-type wallClock struct{}
-
-func (wallClock) Now() time.Time { return time.Now() }
+func wallClock() Clock { return bounded.NewLiveClock() }

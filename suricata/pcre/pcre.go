@@ -8,8 +8,6 @@ import (
 
 	"errors"
 	pcre2lite "github.com/VillanCh/go-pcre2-lite"
-	"github.com/yaklang/shark/suricata/data"
-	"github.com/yaklang/shark/suricata/data/modifier"
 )
 
 const (
@@ -64,7 +62,7 @@ type PCRE struct {
 	multiline  bool
 	singleline bool
 	extended   bool
-	modifier   modifier.Modifier
+	modifier   Modifier
 
 	relative      bool
 	dollarEndOnly bool
@@ -137,25 +135,25 @@ func ParsePCREStr(pattern string) (*PCRE, error) {
 			case 'R':
 				pcre.relative = true
 			case 'U':
-				pcre.modifier = modifier.HTTPUri
+				pcre.modifier = HTTPUri
 			case 'I':
-				pcre.modifier = modifier.HTTPUriRaw
+				pcre.modifier = HTTPUriRaw
 			case 'P':
-				pcre.modifier = modifier.HTTPRequestBody
+				pcre.modifier = HTTPRequestBody
 			case 'Q':
-				pcre.modifier = modifier.HTTPResponseBody
+				pcre.modifier = HTTPResponseBody
 			case 'H':
-				pcre.modifier = modifier.HTTPHeader
+				pcre.modifier = HTTPHeader
 			case 'D':
-				pcre.modifier = modifier.HTTPHeaderRaw
+				pcre.modifier = HTTPHeaderRaw
 			case 'M':
-				pcre.modifier = modifier.HTTPMethod
+				pcre.modifier = HTTPMethod
 			case 'C':
-				pcre.modifier = modifier.HTTPCookie
+				pcre.modifier = HTTPCookie
 			case 'S':
-				pcre.modifier = modifier.HTTPStatCode
+				pcre.modifier = HTTPStatCode
 			case 'Y':
-				pcre.modifier = modifier.HTTPStatMsg
+				pcre.modifier = HTTPStatMsg
 			case 'B':
 				pcre.rawBytes = true
 			case 'O':
@@ -163,9 +161,9 @@ func ParsePCREStr(pattern string) (*PCRE, error) {
 				// limits. Matchers always enforce those limits here.
 
 			case 'V':
-				pcre.modifier = modifier.HTTPUserAgent
+				pcre.modifier = HTTPUserAgent
 			case 'W':
-				pcre.modifier = modifier.HTTPHost
+				pcre.modifier = HTTPHost
 			default:
 				return nil, fmt.Errorf("invalid pcre opt: %s", optstr)
 			}
@@ -219,7 +217,7 @@ func (p *PCRE) Matcher() (*Matcher, error) {
 	}, nil
 }
 
-func (p *PCRE) Modifier() modifier.Modifier {
+func (p *PCRE) Modifier() Modifier {
 	return p.modifier
 }
 
@@ -257,7 +255,7 @@ func (p *PCRE) IgnoreCase() bool {
 	return p.ignoreCase
 }
 
-func (p *Matcher) Match(content []byte) ([]data.Matched, error) {
+func (p *Matcher) Match(content []byte) ([]Matched, error) {
 	if p.anchored {
 		return p.MatchAt(content, 0)
 	}
@@ -272,7 +270,7 @@ func (p *Matcher) Match(content []byte) ([]data.Matched, error) {
 	if len(found) > DefaultResultLimit {
 		return nil, ErrResultLimit
 	}
-	matches := make([]data.Matched, 0, len(found))
+	matches := make([]Matched, 0, len(found))
 	for _, match := range found {
 		if len(match.Groups) == 0 {
 			continue
@@ -281,7 +279,7 @@ func (p *Matcher) Match(content []byte) ([]data.Matched, error) {
 		if span.IsUnset() {
 			continue
 		}
-		matches = append(matches, data.Matched{
+		matches = append(matches, Matched{
 			Pos: span.Start,
 			Len: span.End - span.Start,
 		})
@@ -291,7 +289,7 @@ func (p *Matcher) Match(content []byte) ([]data.Matched, error) {
 
 // MatchAt checks for a match starting at the given byte offset. PCRE2 retains
 // the original subject so lookbehind and absolute anchors see its full span.
-func (p *Matcher) MatchAt(content []byte, offset int) ([]data.Matched, error) {
+func (p *Matcher) MatchAt(content []byte, offset int) ([]Matched, error) {
 	if len(content) > DefaultSubjectLimit {
 		return nil, ErrSubjectLimit
 	}
@@ -303,5 +301,5 @@ func (p *Matcher) MatchAt(content []byte, offset int) ([]data.Matched, error) {
 		return nil, nil
 	}
 	span := match.Groups[0]
-	return []data.Matched{{Pos: span.Start, Len: span.End - span.Start}}, nil
+	return []Matched{{Pos: span.Start, Len: span.End - span.Start}}, nil
 }

@@ -286,8 +286,8 @@ func (a *binParser) observeVXLANGPEHeader(p gopacket.Packet, e captureEvidence, 
 
 func outerNetworkHeaderNames(p gopacket.Packet) []string {
 	e := evidenceFrom(p.Metadata().CaptureInfo)
-	names := make([]string, 0, len(e.networkPrefix)+8)
-	for _, typ := range e.networkPrefix {
+	names := make([]string, 0, len(e.NetworkPrefix)+8)
+	for _, typ := range e.NetworkPrefix {
 		names = append(names, typ.String())
 	}
 	for _, layer := range p.Layers() {
@@ -319,7 +319,7 @@ func (a *binParser) refuseUnselectedNetworkParent(p gopacket.Packet, e captureEv
 	case *layers.IPv6:
 		directGRE = ip.NextHeader == layers.IPProtocolGRE
 	}
-	if directGRE && e.normalizedTunnels < 4 {
+	if directGRE && e.NormalizedTunnels < 4 {
 		afterNetwork := false
 		for _, layer := range p.Layers() {
 			if layer == network {
@@ -359,16 +359,16 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 	if networks > 1 {
 		// Preserve the existing full observation domain before narrowing a
 		// rejected interpretation, including sources reconstructed from fragments.
-		e.refs = append([]PacketReference(nil), e.refs...)
-		if !e.carrierOwned {
-			for i := range e.refs {
-				e.refs[i].Domain = e.Ref.Domain
+		e.Refs = append([]PacketReference(nil), e.Refs...)
+		if !e.CarrierOwned {
+			for i := range e.Refs {
+				e.Refs[i].Domain = e.Ref.Domain
 			}
 		}
 	}
 	if failure := p.ErrorLayer(); failure != nil {
 		var vxlan *vxlanHeaderError
-		if errors.As(failure.Error(), &vxlan) && selectedVXLANEnclosingParent(p, vxlan.layer, e.normalizedTunnels) {
+		if errors.As(failure.Error(), &vxlan) && selectedVXLANEnclosingParent(p, vxlan.layer, e.NormalizedTunnels) {
 			a.refuseVXLANHeader(p, e, ci, vxlan)
 			// Retain the typed decoder error for strict API/accounting. The UDP
 			// ingress guard prevents redispatch as an outer application.
@@ -376,12 +376,12 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 		}
 	}
 	for _, layer := range p.Layers() {
-		if gpe, ok := layer.(*captureVXLANGPE); ok && selectedVXLANEnclosingParent(p, gpe, e.normalizedTunnels) {
+		if gpe, ok := layer.(*captureVXLANGPE); ok && selectedVXLANEnclosingParent(p, gpe, e.NormalizedTunnels) {
 			a.observeVXLANGPEHeader(p, e, ci, gpe)
 			return nil, true
 		}
 	}
-	if unsupportedTunnel || networks > 1 && (tunnels == 0 || tunnels+e.normalizedTunnels > 4 || networks != tunnels+1) {
+	if unsupportedTunnel || networks > 1 && (tunnels == 0 || tunnels+e.NormalizedTunnels > 4 || networks != tunnels+1) {
 		// Parent admission precedes every child observation, including ARP,
 		// topology/discovery codecs and errors in incomplete inner IP headers.
 		a.refuseUnselectedNetworkParent(p, e, ci)
@@ -441,8 +441,8 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 			if truncated.hasVersion {
 				fields["Observed IP Version"] = truncated.observed
 			}
-			names := make([]string, 0, len(e.networkPrefix)+8)
-			for _, typ := range e.networkPrefix {
+			names := make([]string, 0, len(e.NetworkPrefix)+8)
+			for _, typ := range e.NetworkPrefix {
 				names = append(names, typ.String())
 			}
 			for _, layer := range p.Layers() {
@@ -456,7 +456,7 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 				}
 				names = append(names, layer.LayerType().String())
 			}
-			if e.networkPrefixLimited {
+			if e.NetworkPrefixLimited {
 				fields["Header Layer Projection Limited"] = true
 			}
 			if len(names) > 0 {
@@ -475,11 +475,11 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 			// message, advance clocks, or create an application connection.
 			// Keep only the validated outer domain and literal physical source.
 			fields := map[string]any{"Observed IP Version": version.observed, "Expected IP Version": version.expected}
-			if e.networkPrefixLimited {
+			if e.NetworkPrefixLimited {
 				fields["Header Layer Projection Limited"] = true
 			}
-			names := make([]string, 0, len(e.networkPrefix)+8)
-			for _, typ := range e.networkPrefix {
+			names := make([]string, 0, len(e.NetworkPrefix)+8)
+			for _, typ := range e.NetworkPrefix {
 				names = append(names, typ.String())
 			}
 			for _, layer := range p.Layers() {
@@ -572,8 +572,8 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 	// gopacket exposes the outer NetworkLayer and TransportLayer. Normalize a
 	// supported tunnel to its innermost IP before transport dispatch.
 	if networks > 1 {
-		e.normalizedTunnels += tunnels
-		e.preserveNetworkPrefix(p, inner)
+		e.NormalizedTunnels += tunnels
+		e.PreserveNetworkPrefix(p, inner)
 		raw := bytes.Clone(inner.LayerContents())
 		if ip, ok := inner.(*layers.IPv6); ok && ip.HopByHop != nil {
 			// IPv6's Payload begins after its embedded first HBH. Keep that
@@ -583,7 +583,7 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 		raw = append(raw, inner.LayerPayload()...)
 		// Fragmentation of an outer carrier does not mean that the inner
 		// IPv6 ND message itself contained a Fragment header.
-		e.ipv6Fragment = false
+		e.IPv6Fragment = false
 		ci.CaptureLength, ci.Length = len(raw), len(raw)
 		ci = withEvidence(ci, e)
 		p = gopacket.NewPacket(raw, protocolPacketDecoder{decoder: layers.LinkTypeRaw, datagramDecodeAs: a.datagramDecodeAs}, gopacket.Default)
@@ -616,7 +616,7 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 		}
 	}
 	if off >= 0 {
-		e.preserveNetworkPrefix(p, p.NetworkLayer())
+		e.PreserveNetworkPrefix(p, p.NetworkLayer())
 		q, consumed := a.fragment(p, e, key, off, more, payload)
 		// fragment() releases its store mutex before this dispatch. A complete
 		// datagram must pass through tunnel normalization and native observation
@@ -667,7 +667,7 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 		err := protocolError(ErrResourceExceeded, "native network frame exceeds parser message limit")
 		status, typed := classifySessionError(err)
 		event := &ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: nativeProtocol, Domain: e.Ref.Domain, Length: len(p.Data()), Status: status, Completeness: status, ExpertCode: string(typed.Kind), Error: err.Error(), sessionError: typed, SourceBytes: networkObservationSource(e)}
-		event.CarrierLayers = append([]string(nil), e.carrierLayers...)
+		event.CarrierLayers = append([]string(nil), e.CarrierLayers...)
 		if n := p.NetworkLayer(); n != nil {
 			event.Source, event.Destination = n.NetworkFlow().Src().String(), n.NetworkFlow().Dst().String()
 		}
@@ -693,7 +693,7 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 		// RFC 6980 section 5 forbids a Fragment header on ND types133..137,
 		// including atomic fragments. Keep a diagnostic, never a valid ND
 		// projection. SEND CPA/message types outside this range are distinct.
-		if e.ipv6Fragment && icmp.TypeCode.Type() >= 133 && icmp.TypeCode.Type() <= 137 {
+		if e.IPv6Fragment && icmp.TypeCode.Type() >= 133 && icmp.TypeCode.Type() <= 137 {
 			a.malformed.Add(1)
 			a.networkDiagnostic(e, ci, "malformed", "NDFragmentForbidden")
 			return nil, true
@@ -803,12 +803,12 @@ func (a *binParser) networkPacket(p gopacket.Packet) (gopacket.Packet, bool) {
 // Preserve only available fields and their source on a refusal; quoted inner
 // decoder errors do not invalidate a complete outer ICMP message.
 func (a *binParser) emitNativeNetworkObservation(p gopacket.Packet, e captureEvidence, ci gopacket.CaptureInfo, protocol string, fields map[string]any, status, code string, mld ...*stream_parser.MLDWireResult) {
-	if e.carrierOwned {
+	if e.CarrierOwned {
 		// The logical native network PDU can consume the packet before the
 		// transport callback. Preserve its actual full header path for the
 		// UI instead of pairing an inner ICMP/ARP label with outer peers.
-		names := make([]string, 0, len(e.networkPrefix)+8)
-		for _, typ := range e.networkPrefix {
+		names := make([]string, 0, len(e.NetworkPrefix)+8)
+		for _, typ := range e.NetworkPrefix {
 			names = append(names, typ.String())
 		}
 		for _, layer := range p.Layers() {
@@ -842,7 +842,7 @@ func (a *binParser) emitNativeNetworkObservation(p gopacket.Packet, e captureEvi
 			event.Summary = "ICMPv6 " + name + "; invalid ND option length"
 		}
 	}
-	event.CarrierLayers = append([]string(nil), e.carrierLayers...)
+	event.CarrierLayers = append([]string(nil), e.CarrierLayers...)
 	if n := p.NetworkLayer(); n != nil {
 		event.Source, event.Destination = n.NetworkFlow().Src().String(), n.NetworkFlow().Dst().String()
 	}
@@ -949,22 +949,22 @@ func (a *binParser) decodeGOOSEEthernet(eth *layers.Ethernet, payload []byte, ev
 }
 
 func networkObservationSource(e captureEvidence) ByteSource {
-	if e.byteSourceKind != "" {
-		b := ByteSource{Kind: e.byteSourceKind, PacketRefs: append([]PacketReference(nil), e.refs...), ParentPDUs: append([]uint64(nil), e.parents...)}
-		if len(e.parents) > 0 {
-			b.ParentPDU = e.parents[len(e.parents)-1]
+	if e.ByteSourceKind != "" {
+		b := ByteSource{Kind: e.ByteSourceKind, PacketRefs: append([]PacketReference(nil), e.Refs...), ParentPDUs: append([]uint64(nil), e.Parents...)}
+		if len(e.Parents) > 0 {
+			b.ParentPDU = e.Parents[len(e.Parents)-1]
 		}
 		return b
 	}
-	if len(e.refs) != 0 {
-		return ByteSource{Kind: "reassembled", PacketRefs: append([]PacketReference(nil), e.refs...)}
+	if len(e.Refs) != 0 {
+		return ByteSource{Kind: "reassembled", PacketRefs: append([]PacketReference(nil), e.Refs...)}
 	}
 	return ByteSource{Kind: "captured", PacketRefs: []PacketReference{e.Ref}}
 }
 
 func (a *binParser) networkHeaderRefusal(p gopacket.Packet, evidence captureEvidence, ci gopacket.CaptureInfo, code, reason string) {
-	names := make([]string, 0, len(evidence.networkPrefix)+8)
-	for _, kind := range evidence.networkPrefix {
+	names := make([]string, 0, len(evidence.NetworkPrefix)+8)
+	for _, kind := range evidence.NetworkPrefix {
 		names = append(names, kind.String())
 	}
 	for _, layer := range p.Layers() {
@@ -979,7 +979,7 @@ func (a *binParser) networkHeaderRefusal(p gopacket.Packet, evidence captureEvid
 		names = append(names, kind.String())
 	}
 	fields := map[string]any{"Observed Header Layers": names, "Header Observation Scope": "validated network prefix before refused child header", "Child Header Identity": "unconfirmed", "Parent Header Refusal": code}
-	e := &ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: "ip", Profile: "network-header-refusal", Domain: evidence.Ref.Domain, Status: "malformed", Completeness: "malformed", ExpertCode: code, Error: reason, Summary: reason + "; child identity not admitted", Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.carrierLayers...)}
+	e := &ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: "ip", Profile: "network-header-refusal", Domain: evidence.Ref.Domain, Status: "malformed", Completeness: "malformed", ExpertCode: code, Error: reason, Summary: reason + "; child identity not admitted", Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.CarrierLayers...)}
 	for _, layer := range p.Layers() {
 		if layer.LayerType() == gopacket.LayerTypeDecodeFailure || layer.LayerType() == layers.LayerTypeICMPv4 || layer.LayerType() == layers.LayerTypeICMPv6 {
 			break
@@ -1138,7 +1138,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 		}
 		v.end = off + len(payload)
 	}
-	refs := e.refs
+	refs := e.Refs
 	if len(refs) == 0 {
 		refs = []PacketReference{e.Ref}
 	}
@@ -1151,7 +1151,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	}
 	// Reconstructed fragments can themselves contain reconstructed carriers.
 	// Retain and charge every physical contributor, not only the final arrival.
-	cost := int64(len(payload) + 128*len(refs) + 8*len(e.parents))
+	cost := int64(len(payload) + 128*len(refs) + 8*len(e.Parents))
 	var header []byte
 	if off == 0 {
 		var err error
@@ -1172,7 +1172,7 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	if header != nil {
 		v.header = header
 	}
-	v.parts = append(v.parts, ipFragment{start: off, data: bytes.Clone(payload), refs: append([]PacketReference(nil), refs...), more: more, parents: append([]uint64(nil), e.parents...)})
+	v.parts = append(v.parts, ipFragment{start: off, data: bytes.Clone(payload), refs: append([]PacketReference(nil), refs...), more: more, parents: append([]uint64(nil), e.Parents...)})
 	sort.Slice(v.parts, func(i, j int) bool { return v.parts[i].start < v.parts[j].start })
 	cursor := 0
 	for _, part := range v.parts {
@@ -1206,10 +1206,10 @@ func (a *binParser) fragment(p gopacket.Packet, e captureEvidence, key fragmentK
 	header = v.header
 	a.buffered.Add(-v.cost)
 	s.remove(key)
-	e.refs = refs
-	e.parents = parents
-	if e.carrierOwned {
-		e.byteSourceKind = "reassembled"
+	e.Refs = refs
+	e.Parents = parents
+	if e.CarrierOwned {
+		e.ByteSourceKind = "reassembled"
 	}
 	q, handled := a.reassembledPacket(header, raw, e, ci, key.v6)
 	if key.v6 && q != nil && len(header) == 40 && header[6] == 115 && len(v.parts) > 0 && v.parts[0].start == 0 {
@@ -1394,9 +1394,9 @@ func (a *binParser) reassembledPacket(header, payload []byte, e captureEvidence,
 		binary.BigEndian.PutUint16(raw[10:12], ^uint16(sum))
 	}
 	q := gopacket.NewPacket(raw, protocolPacketDecoder{decoder: layers.LinkTypeRaw, datagramDecodeAs: a.datagramDecodeAs}, gopacket.Default)
-	e.ipv6Fragment = v6
-	if len(e.refs) == 0 {
-		e.refs = []PacketReference{e.Ref}
+	e.IPv6Fragment = v6
+	if len(e.Refs) == 0 {
+		e.Refs = []PacketReference{e.Ref}
 	}
 	ci.CaptureLength, ci.Length = len(raw), len(raw)
 	ci = withEvidence(ci, e)
