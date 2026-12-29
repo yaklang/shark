@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	pcapx "github.com/yaklang/shark/suricata/internal/pcapxcompat"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
@@ -74,18 +73,18 @@ func TestCompileRuleRejectsUnsupportedSemantics(t *testing.T) {
 
 func buildHeaderTCPPacket(t *testing.T, src, dst string, srcPort, dstPort int, flags, payload string) []byte {
 	t.Helper()
-	packet, err := pcapx.PacketBuilder(
-		pcapx.WithEthernet_NextLayerType("ip"),
-		pcapx.WithEthernet_SrcMac("00:11:22:33:44:55"),
-		pcapx.WithEthernet_DstMac("00:11:22:33:44:66"),
-		pcapx.WithIPv4_SrcIP(src),
-		pcapx.WithIPv4_DstIP(dst),
-		pcapx.WithIPv4_ID(1),
-		pcapx.WithIPv4_TTL(64),
-		pcapx.WithTCP_SrcPort(srcPort),
-		pcapx.WithTCP_DstPort(dstPort),
-		pcapx.WithTCP_Flags(flags),
-		pcapx.WithPayload([]byte(payload)),
+	packet, err := PacketBuilder(
+		WithEthernet_NextLayerType("ip"),
+		WithEthernet_SrcMac("00:11:22:33:44:55"),
+		WithEthernet_DstMac("00:11:22:33:44:66"),
+		WithIPv4_SrcIP(src),
+		WithIPv4_DstIP(dst),
+		WithIPv4_ID(1),
+		WithIPv4_TTL(64),
+		WithTCP_SrcPort(srcPort),
+		WithTCP_DstPort(dstPort),
+		WithTCP_Flags(flags),
+		WithPayload([]byte(payload)),
 	)
 	require.NoError(t, err)
 	return packet

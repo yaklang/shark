@@ -60,6 +60,6 @@ func TestLiveCaptureContinuesAfterTransientReadError(t *testing.T) {
 	require.NoError(t, WithEveryPacket(func(gopacket.Packet) { packets++ })(conf))
 	conf.trafficPool = newTrafficPool(ctx, conf.tcpPoolOptions())
 	defer conf.trafficPool.Close()
-	require.NoError(t, _open(conf, ctx, WrapPcapHandle(handle)))
+	require.NoError(t, _open(conf, ctx, handle))
 	require.Equal(t, 2, packets, "capture must continue after the read error")
 }

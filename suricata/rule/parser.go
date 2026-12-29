@@ -9,8 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yaklang/antlr/v4"
-	config2 "github.com/yaklang/shark/suricata/config"
-	rule "github.com/yaklang/shark/suricata/parser"
+	rule "github.com/yaklang/shark/suricata/rule/parser"
 )
 
 const parseBatchMaxBytes = 128 << 10
@@ -193,18 +192,18 @@ func parseBatchChunk(
 
 // ParseWithConfig parses rules against an explicit, caller-owned variable
 // scope. The config is never mutated and may be shared across concurrent calls.
-func ParseWithConfig(data string, cfg *config2.Config, strict bool) ([]*Rule, []error, error) {
+func ParseWithConfig(data string, cfg *RuleVarsConfig, strict bool) ([]*Rule, []error, error) {
 	if cfg == nil {
-		cfg = config2.DefaultConfig
+		cfg = DefaultConfig
 	}
 	return parseRulesWithConfig(data, cfg, nil, strict)
 }
 
 func parseRules(data string, strict bool, envs ...string) ([]*Rule, []error, error) {
-	config := config2.DefaultConfig
+	config := DefaultConfig
 	var envErrors []error
 	if len(envs) > 0 {
-		config = config2.DefaultConfig.Clone()
+		config = DefaultConfig.Clone()
 		for _, env := range envs {
 			name, value, ok := strings.Cut(env, "=")
 			if !ok {
@@ -224,7 +223,7 @@ func parseRules(data string, strict bool, envs ...string) ([]*Rule, []error, err
 	return parseRulesWithConfig(data, config, envErrors, strict)
 }
 
-func parseRulesWithConfig(data string, config *config2.Config, envErrors []error, strict bool) ([]*Rule, []error, error) {
+func parseRulesWithConfig(data string, config *RuleVarsConfig, envErrors []error, strict bool) ([]*Rule, []error, error) {
 	var batches []ruleBatchSpec
 	if len(data) > 4096 {
 		batches = make([]ruleBatchSpec, 0, max(2, len(data)/parseBatchMaxBytes+1))

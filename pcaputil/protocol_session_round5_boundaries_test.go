@@ -53,7 +53,7 @@ func TestRound5CaptureProvenance(t *testing.T) {
 			require.Contains(t, c.Source, "https://")
 			if c.License != "" {
 				license, readErr := trafficfixture.ReadFile(filepath.Join(tc.root, c.License))
-				require.NoError(t, readErr, "%s",c.License)
+				require.NoError(t, readErr, "%s", c.License)
 				require.NotEmpty(t, license)
 			}
 			found++

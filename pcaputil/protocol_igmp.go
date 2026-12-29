@@ -72,7 +72,7 @@ func igmpIPv4Payload(p gopacket.Packet) (wire []byte, offset, declared int, ok b
 // This first profile deliberately does not use a lost GTP/unknown tunnel
 // context as evidence of an admitted inner IGMP message.
 func (a *binParser) observeIGMP(p gopacket.Packet, evidence captureEvidence) (observed, preserveDecodeError bool) {
-	if evidence.normalizedTunnels != 0 {
+	if evidence.NormalizedTunnels != 0 {
 		return false, false
 	}
 	wire, offset, _, ok := igmpIPv4Payload(p)
@@ -89,7 +89,7 @@ func (a *binParser) observeIGMP(p gopacket.Packet, evidence captureEvidence) (ob
 			Status: "limited", Completeness: "limited", ExpertCode: "ResourceExceeded", Error: "IGMP native frame exceeds parser message limit",
 			SourceBytes: networkObservationSource(evidence), nativeSessionMessage: true,
 			sessionError: typed}
-		e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
+		e.CarrierLayers = append([]string(nil), evidence.CarrierLayers...)
 		if ip := p.NetworkLayer(); ip != nil {
 			e.Source, e.Destination = ip.NetworkFlow().Src().String(), ip.NetworkFlow().Dst().String()
 		}
@@ -115,7 +115,7 @@ func (a *binParser) observeIGMP(p gopacket.Packet, evidence captureEvidence) (ob
 		Rule: "network_igmp", Entry: "IGMPFields", Profile: "igmp-membership-wire", Admission: "observed-IPv4-protocol2-only",
 		Length: len(p.Data()), Raw: bytes.Clone(p.Data()), Status: status, Completeness: completeness,
 		ExpertCode: code, Error: code, Summary: result.Summary, SourceBytes: networkObservationSource(evidence), nativeSessionMessage: true}
-	e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
+	e.CarrierLayers = append([]string(nil), evidence.CarrierLayers...)
 	if ip := p.NetworkLayer(); ip != nil {
 		e.Source, e.Destination = ip.NetworkFlow().Src().String(), ip.NetworkFlow().Dst().String()
 	}

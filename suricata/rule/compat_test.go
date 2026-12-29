@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/suricata/data/modifier"
 )
 
 func TestParseTargetAndCompatibilityAliases(t *testing.T) {
@@ -19,8 +18,8 @@ alert tcp-pkt any any -> any any (msg:"tcp packet"; content:"hello"; sid:9700103
 	tlsRule := rules[0]
 	require.Equal(t, "src_ip", tlsRule.Target)
 	require.Len(t, tlsRule.ContentRuleConfig.ContentRules, 2)
-	require.Equal(t, modifier.JA3Hash, tlsRule.ContentRuleConfig.ContentRules[0].Modifier)
-	require.Equal(t, modifier.TLSSNI, tlsRule.ContentRuleConfig.ContentRules[1].Modifier)
+	require.Equal(t, JA3Hash, tlsRule.ContentRuleConfig.ContentRules[0].Modifier)
+	require.Equal(t, TLSSNI, tlsRule.ContentRuleConfig.ContentRules[1].Modifier)
 	require.True(t, tlsRule.ContentRuleConfig.ContentRules[1].EndsWith)
 	require.Empty(t, ValidateRule(tlsRule))
 
@@ -28,7 +27,7 @@ alert tcp-pkt any any -> any any (msg:"tcp packet"; content:"hello"; sid:9700103
 	require.Equal(t, "dns", dnsRule.Protocol)
 	require.Len(t, dnsRule.ContentRuleConfig.ContentRules, 2)
 	for _, content := range dnsRule.ContentRuleConfig.ContentRules {
-		require.Equal(t, modifier.DNSQuery, content.Modifier, "sticky DNS buffer must survive both content matches")
+		require.Equal(t, DNSQuery, content.Modifier, "sticky DNS buffer must survive both content matches")
 		require.True(t, content.DotPrefix, "dotprefix must apply to both content matches")
 	}
 	require.True(t, dnsRule.ContentRuleConfig.ContentRules[1].EndsWith)
@@ -49,9 +48,9 @@ alert dns any any -> any any (msg:"query conflict"; flow:to_client; dns.query; c
 
 	query := rules[0]
 	require.Len(t, query.ContentRuleConfig.ContentRules, 1)
-	require.Equal(t, modifier.DNSQuestionName, query.ContentRuleConfig.ContentRules[0].Modifier)
+	require.Equal(t, DNSQuestionName, query.ContentRuleConfig.ContentRules[0].Modifier)
 	require.Nil(t, findDiagnostic(ValidateRule(query), ValidationStageModel, "dns.query"))
-	require.Equal(t, modifier.DNSQuestionName, rules[1].ContentRuleConfig.ContentRules[0].Modifier)
+	require.Equal(t, DNSQuestionName, rules[1].ContentRuleConfig.ContentRules[0].Modifier)
 	require.Nil(t, findDiagnostic(ValidateRule(rules[1]), ValidationStageModel, "dns.query"))
 
 	capability, ok := LookupKeywordCapability("dns.query.name")
@@ -71,7 +70,7 @@ func TestDotPrefixHTTPHostPersistence(t *testing.T) {
 	require.Len(t, rules, 1)
 	require.Len(t, rules[0].ContentRuleConfig.ContentRules, 2)
 	for _, content := range rules[0].ContentRuleConfig.ContentRules {
-		require.Equal(t, modifier.HTTPHost, content.Modifier)
+		require.Equal(t, HTTPHost, content.Modifier)
 		require.True(t, content.DotPrefix)
 		require.True(t, content.Negative)
 		require.True(t, content.EndsWith)

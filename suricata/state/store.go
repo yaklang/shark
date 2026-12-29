@@ -90,7 +90,7 @@ func NewStore(cfg Config, clock Clock) (*Store, error) {
 		return nil, ErrInvalidArgument
 	}
 	if clock == nil {
-		clock = wallClock{}
+		clock = wallClock()
 	}
 	s := &Store{
 		clock:      clock,

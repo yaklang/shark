@@ -3,7 +3,7 @@ package eval
 import (
 	"bytes"
 
-	"github.com/yaklang/shark/suricata/data"
+	data "github.com/yaklang/shark/suricata/pcre"
 )
 
 func negIf(flag bool, val bool) bool {

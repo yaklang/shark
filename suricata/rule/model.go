@@ -1,8 +1,6 @@
 package rule
 
 import (
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/numrange"
 	"github.com/yaklang/shark/suricata/pcre"
 )
 
@@ -114,7 +112,7 @@ type ContentRuleConfig struct {
 	HTTP2Config  *HTTP2Rule
 	SNMPConfig   *SNMPRule
 	DCERPCConfig *DCERPCRule
-	FileSize     *numrange.NumRange
+	FileSize     *NumRange
 	FileSizeDir  uint8
 
 	/* Application-layer protocol/event predicates */
@@ -192,9 +190,9 @@ type StateValueOption struct {
 // StateMetricRule models stream_size and flow.age/flow.pkts/flow.bytes. Some
 // keywords do not use Direction, in which case it remains empty.
 type StateMetricRule struct {
-	Raw       string             `json:"raw"`
-	Direction string             `json:"direction,omitempty"`
-	Range     *numrange.NumRange `json:"range"`
+	Raw       string    `json:"raw"`
+	Direction string    `json:"direction,omitempty"`
+	Range     *NumRange `json:"range"`
 }
 
 const (
@@ -267,7 +265,7 @@ type ContentRule struct {
 
 	ExtraFlags []string
 
-	Modifier modifier.Modifier
+	Modifier Modifier
 	// SubDirection records an explicit directional disambiguator on a sticky
 	// buffer (e.g. "http.connection: to_client;" or "file.data: to_server;").
 	SubDirection uint8

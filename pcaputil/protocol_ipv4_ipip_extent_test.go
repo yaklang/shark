@@ -118,7 +118,7 @@ func TestIPv4ZeroLengthIPIPParentCannotAdvanceFragmentState(t *testing.T) {
 	q, consumed := a.networkPacket(fragmentClockPacket(last, domain, 6, time.Unix(101, 0), false))
 	require.False(t, consumed)
 	require.NotNil(t, q)
-	require.Equal(t, []PacketReference{{Number: 1, Domain: activeDomain}, {Number: 6, Domain: activeDomain}}, packetEvidence(q).refs)
+	require.Equal(t, []PacketReference{{Number: 1, Domain: activeDomain}, {Number: 6, Domain: activeDomain}}, packetEvidence(q).Refs)
 }
 
 func TestIPv4ZeroLengthIPIPParentPreservesStrictChildDecoderError(t *testing.T) {
@@ -186,7 +186,7 @@ func FuzzIPv4ZeroLengthIPIPParentStateIsolation(f *testing.F) {
 		q, consumed := a.networkPacket(fragmentClockPacket(last, domain, uint64(len(ops)+2), time.Unix(101, 0), false))
 		require.False(t, consumed)
 		require.NotNil(t, q)
-		require.Equal(t, []PacketReference{{Number: 1, Domain: key.domain}, {Number: uint64(len(ops) + 2), Domain: key.domain}}, packetEvidence(q).refs)
+		require.Equal(t, []PacketReference{{Number: 1, Domain: key.domain}, {Number: uint64(len(ops) + 2), Domain: key.domain}}, packetEvidence(q).Refs)
 		for _, e := range events {
 			require.Equal(t, "IPv4CarrierExtentUnavailable", e.ExpertCode)
 		}

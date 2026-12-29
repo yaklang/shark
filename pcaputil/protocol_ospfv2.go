@@ -77,7 +77,7 @@ func (a *binParser) observeOSPFv2(p gopacket.Packet, evidence captureEvidence) b
 	e := &ProtocolEvent{Protocol: "ospf", Transport: "network", Domain: evidence.Ref.Domain,
 		Timestamp: ci.Timestamp, Source: ip.SrcIP.String(), Destination: ip.DstIP.String(),
 		Rule: "ospfv2_observed", Entry: "OSPFv2ControlFields", Profile: "ospfv2-bounded-control", Admission: "observed-IPv4-protocol-and-version",
-		Completeness: "message", SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.carrierLayers...), nativeSessionMessage: true}
+		Completeness: "message", SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.CarrierLayers...), nativeSessionMessage: true}
 	limit := min(a.budget.MaxFrameBytes, a.config.MaxMessageBytes)
 	if len(wire) > limit || len(p.Data()) > limit {
 		e.Length, e.Completeness = len(wire), "limited"

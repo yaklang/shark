@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 // smtpParser exposes the SMTP DATA body as file data, decoding RFC 5322 / MIME

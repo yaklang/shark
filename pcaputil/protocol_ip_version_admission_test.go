@@ -103,7 +103,7 @@ func TestInvalidIPVersionCannotExpireOrQuarantineValidFragments(t *testing.T) {
 			q, consumed := a.networkPacket(fragmentClockPacket(original[1], domain, 3, time.Unix(101, 0), false))
 			require.False(t, consumed)
 			require.NotNil(t, q)
-			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).refs)
+			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).Refs)
 		})
 	}
 }
@@ -177,7 +177,7 @@ func FuzzInvalidIPVersionCannotMutateFragmentState(f *testing.F) {
 		q, consumed := a.networkPacket(fragmentClockPacket(original[1], domain, 3, time.Unix(101, 0), false))
 		require.False(t, consumed)
 		require.NotNil(t, q)
-		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).refs)
+		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).Refs)
 	})
 }
 

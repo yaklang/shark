@@ -38,8 +38,8 @@ func TestTCPWorkersLargeStream(t *testing.T) {
 		want[i] = sha256.New()
 		got[i] = sha256.New()
 	}
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, c *TrafficConnection, f *TrafficFrame) { got[c.LocalPort()-1000].Write(f.Payload) })
-	p.startWorkers()
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, c *TrafficConnection, f *TrafficFrame) { got[c.LocalPort()-1000].Write(f.Payload) })
+	p.StartWorkers()
 	ip := &layers.IPv4{SrcIP: net.IP{10, 0, 0, 1}, DstIP: net.IP{10, 0, 0, 2}}
 	for port := 1000; port < 1004; port++ {
 		p.Feed(nil, ip, &layers.TCP{SrcPort: layers.TCPPort(port), DstPort: 80, SYN: true})
@@ -129,8 +129,8 @@ func TestTCPWorkersHTTPCallbackPanic(t *testing.T) {
 func TestTCPWorkersCaptureLossIsVisible(t *testing.T) {
 	for _, s := range []TCPDeviceCaptureStats{{Available: true, Dropped: 3}, {Available: true, InterfaceDropped: 1}, {Error: "not supported"}} {
 		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Workers: 2})
-		p.startWorkers()
-		p.parallel.recordDeviceStats(s)
+		p.StartWorkers()
+		p.RecordDeviceStats(s)
 		p.Close()
 		require.Error(t, p.Err())
 		require.Len(t, p.Stats().Devices, 1)

@@ -1109,7 +1109,7 @@ func (a *binParser) emit(e *BinParserEvent) {
 	if e.Protocol == "rtsp" {
 		a.observeRTSPMedia(e)
 	}
-	a.flowRecords.noteDatagramProtocol(e)
+	NoteDatagramProtocol(a.flowRecords, e)
 	if a.config.OnEvent == nil && len(a.observers) == 0 {
 		return
 	}
@@ -1215,7 +1215,8 @@ type binFlow struct {
 	captureCarriers   []string
 	parentID          uint64
 	captureTCP        bool
-	orderedTLSCarrier bool // separately validated reliable UDP carrier; never a TCP identity
+	Dissector         DissectorSession // optional pluggable dissector slot
+	orderedTLSCarrier bool             // separately validated reliable UDP carrier; never a TCP identity
 	tcpClientKnown    bool
 	tcpClientDir      int
 	syslogStreamProbe bool
@@ -1332,7 +1333,7 @@ type binFlow struct {
 }
 
 func (a *binParser) newFlow(t *TrafficFlow) *binFlow {
-	return &binFlow{domain: t.key.domain, a: a, transportFlow: t, captureTCP: true, tcpClientKnown: !t.IsHalfOpen, id: a.flows.Add(1), endpoints: [2]string{t.ClientConn.LocalAddr().String(), t.ServerConn.LocalAddr().String()}, ports: [2]uint16{uint16(t.ClientConn.LocalPort()), uint16(t.ServerConn.LocalPort())}}
+	return &binFlow{domain: t.CaptureDomain(), a: a, transportFlow: t, captureTCP: true, tcpClientKnown: !t.IsHalfOpen, id: a.flows.Add(1), endpoints: [2]string{t.ClientConn.LocalAddr().String(), t.ServerConn.LocalAddr().String()}, ports: [2]uint16{uint16(t.ClientConn.LocalPort()), uint16(t.ServerConn.LocalPort())}}
 }
 
 // ownMessage transfers a complete private reassembly buffer to the event.
@@ -1711,6 +1712,11 @@ func (f *binFlow) stop(dir int, wire []byte, status, reason string) {
 }
 
 func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
+	if f.Dissector != nil {
+		f.a.input.Add(uint64(len(data)))
+		f.Dissector.Frame(dir, data, ts)
+		return
+	}
 	a, d := f.a, &f.directions[dir]
 	defer func() {
 		if p := recover(); p != nil {
@@ -2433,6 +2439,10 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 }
 
 func (f *binFlow) close(reason TrafficFlowCloseReason) {
+	if f.Dissector != nil {
+		f.Dissector.Close(reason)
+		return
+	}
 	if f.ssh != nil {
 		f.closedSSHWarnings = f.ssh.identWarning
 	}

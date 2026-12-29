@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket"
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/protocol"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
@@ -566,13 +565,13 @@ func formatCertificateFingerprint(certificate *x509.Certificate) []byte {
 
 func tlsVersionString(version uint16) string {
 	switch version {
-	case protocol.TLSVersion10:
+	case rule.TLSVersion10:
 		return "1.0"
-	case protocol.TLSVersion11:
+	case rule.TLSVersion11:
 		return "1.1"
-	case protocol.TLSVersion12:
+	case rule.TLSVersion12:
 		return "1.2"
-	case protocol.TLSVersion13:
+	case rule.TLSVersion13:
 		return "1.3"
 	default:
 		return ""

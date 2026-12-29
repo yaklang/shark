@@ -222,22 +222,22 @@ func TestTCPCapturePrefixFINBudgetRelease(t *testing.T) {
 	ip := &layers.IPv4{SrcIP: net.IPv4(192, 0, 2, 1), DstIP: net.IPv4(192, 0, 2, 2)}
 	var flow *TrafficFlow
 	var reason TrafficFlowCloseReason
-	p.onFlowCreated = func(f *TrafficFlow) { flow = f }
-	p.onFlowClosed = func(r TrafficFlowCloseReason, _ *TrafficFlow) { reason = r }
+	p.SetOnFlowCreated(func(f *TrafficFlow) { flow = f })
+	p.SetOnFlowClosed(func(r TrafficFlowCloseReason, _ *TrafficFlow) { reason = r })
 	p.Feed(nil, ip, &layers.TCP{SrcPort: 12345, DstPort: 1883, SYN: true, Seq: 0})
 	future := &layers.TCP{SrcPort: 12345, DstPort: 1883, Seq: 10}
 	future.Payload = []byte("x")
 	p.Feed(nil, ip, future)
 	part := &layers.TCP{SrcPort: 12345, DstPort: 1883, Seq: 1, FIN: true}
 	part.Payload = []byte("1234567")
-	p.feedEvidence(nil, ip, part, captureEvidence{tcpMissingTail: 9}, time.Unix(100, 0))
+	p.FeedEvidence(nil, ip, part, captureEvidence{TCPMissingTail: 9}, time.Unix(100, 0))
 	require.True(t, flow.IsClosed())
 	require.Equal(t, TrafficFlowCloseReason_RESOURCE_LIMIT, reason)
-	require.Zero(t, p.pendingBytes)
-	require.Zero(t, p.pendingSegments)
+	require.Zero(t, p.PendingBytes())
+	require.Zero(t, p.PendingSegments())
 	p.Close()
-	require.Zero(t, p.pendingBytes)
-	require.Zero(t, p.pendingSegments)
+	require.Zero(t, p.PendingBytes())
+	require.Zero(t, p.PendingSegments())
 }
 
 func tcpCapturePrefixFile(t *testing.T, name string) []byte {

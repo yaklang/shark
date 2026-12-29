@@ -5,7 +5,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/yaklang/shark/suricata/engine"
+	engine "github.com/yaklang/shark/suricata"
 	"github.com/yaklang/shark/suricata/rule"
 	"github.com/yaklang/shark/suricata/state"
 )

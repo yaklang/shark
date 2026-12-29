@@ -3,7 +3,7 @@ package eval
 import (
 	"fmt"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 // match icmp
