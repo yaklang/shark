@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/yaklang/shark/internal/trafficfixture"
 )
 
 func TestRelativeContentOnReplay(t *testing.T) {
@@ -31,7 +33,11 @@ func TestRelativeContentOnReplay(t *testing.T) {
 }
 
 func TestYaklangDNSQueryCountOnPinnedCapture(t *testing.T) {
-	pcapPath := filepath.Join("testdata", "ndpi-dns.pcap")
+	pcapPath, err := trafficfixture.Materialize(
+		filepath.Join("..", "..", "bin-parser", "testdata", "protocol-corpus", "captures", "ndpi", "ndpi-dns.pcap"),
+		t.TempDir(),
+	)
+	require.NoError(t, err)
 
 	rulesPath := filepath.Join(t.TempDir(), "dns.rules")
 	require.NoError(t, os.WriteFile(rulesPath, []byte(`alert dns any any -> any any (dns.query; content:"www.github.com"; sid:9902001; rev:1;)`), 0o600))
