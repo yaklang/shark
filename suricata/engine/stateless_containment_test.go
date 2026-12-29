@@ -9,7 +9,7 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/rule"
 	"github.com/yaklang/shark/suricata/state"
 )
@@ -24,7 +24,7 @@ func TestEngineCompilationContainsMatcher(t *testing.T) {
 
 	matcherExecutable, engineExecutable := 0, 0
 	for _, current := range rules {
-		_, matcherErr := match.CompileRule(current)
+		_, matcherErr := eval.CompileRule(current)
 		_, engineErr := CompileStatefulRule(current)
 		if matcherErr == nil {
 			matcherExecutable++
@@ -50,7 +50,7 @@ func TestEngineCompilationCoversMatcherProtocols(t *testing.T) {
 	for _, raw := range cases {
 		rules, err := rule.ParseStrictRule(raw)
 		require.NoError(t, err)
-		_, matcherErr := match.CompileRule(rules[0])
+		_, matcherErr := eval.CompileRule(rules[0])
 		require.NoErrorf(t, matcherErr, "matcher rejected %s", raw)
 		_, engineErr := CompileStatefulRule(rules[0])
 		require.NoErrorf(t, engineErr, "engine rejected matcher rule %s", raw)
@@ -60,7 +60,7 @@ func TestEngineCompilationCoversMatcherProtocols(t *testing.T) {
 func TestEngineMatchesStatelessHTTPRule(t *testing.T) {
 	rules, err := rule.ParseStrictRule(`alert http any any -> any any (msg:"stateless http"; content:"GET"; http_method; content:"/stateless-proof"; http_uri; sid:9300001; rev:1;)`)
 	require.NoError(t, err)
-	matcher, err := match.CompileRule(rules[0])
+	matcher, err := eval.CompileRule(rules[0])
 	require.NoError(t, err)
 	engine, err := NewStatefulEngine(rules, Config{State: state.DefaultConfig()})
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestEngineMatchesStatelessHTTPRule(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched, "engine must contain the matcher's HTTP packet behavior")
 
-	matched, err = engine.MatchHTTPFlow(&match.HttpFlow{Req: payload})
+	matched, err = engine.MatchHTTPFlow(&eval.HttpFlow{Req: payload})
 	require.NoError(t, err)
 	require.True(t, matched, "engine must contain MatchHTTPFlow")
 }
@@ -83,7 +83,7 @@ func TestEngineMatchesStatelessHTTPRule(t *testing.T) {
 func TestEngineAcceptsStatefulHTTPRuleMatcherDoesNot(t *testing.T) {
 	rules, err := rule.ParseStrictRule(`alert http any any -> any any (msg:"stateful http"; flow:established,to_server; content:"GET"; http_method; sid:9300002; rev:1;)`)
 	require.NoError(t, err)
-	_, matcherErr := match.CompileRule(rules[0])
+	_, matcherErr := eval.CompileRule(rules[0])
 	require.Error(t, matcherErr, "legacy stateless matcher rejects stateful requirements")
 	engine, err := NewStatefulEngine(rules, Config{State: state.DefaultConfig()})
 	require.NoError(t, err)

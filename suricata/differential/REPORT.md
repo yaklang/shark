@@ -115,7 +115,7 @@ many limitations of the legacy packet matcher.
 Run the complete generated matrix:
 
 ```sh
-go run ./common/suricata/cmd/suricata-diff \
+go run ./cmd/suricata-diff \
   -work-dir /tmp/yak-suricata-audit > /tmp/yak-suricata-audit.json
 ```
 
@@ -129,7 +129,7 @@ jq '.[] | select(.comparison.equal == false)' /tmp/yak-suricata-audit.json
 Run a custom capture with:
 
 ```sh
-go run ./common/suricata/cmd/suricata-diff \
+go run ./cmd/suricata-diff \
   -rules /path/to/rules.rules \
   -pcap /path/to/capture.pcap
 ```

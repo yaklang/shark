@@ -8,7 +8,7 @@ The built-in matrix creates deterministic PCAP files for rule semantics, TCP
 stream reconstruction, alert counts, and malformed direction assumptions:
 
 ```sh
-go run ./common/suricata/cmd/suricata-diff \
+go run ./cmd/suricata-diff \
   -work-dir /tmp/yak-suricata-audit
 ```
 
@@ -20,7 +20,7 @@ statistics, local diagnostics, and the normalized comparison.
 A custom rules/PCAP pair can be compared with:
 
 ```sh
-go run ./common/suricata/cmd/suricata-diff \
+go run ./cmd/suricata-diff \
   -rules /path/to/rules.rules \
   -pcap /path/to/capture.pcap
 ```

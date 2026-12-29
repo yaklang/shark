@@ -13,7 +13,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
@@ -890,11 +890,11 @@ func (pf *enginePrefilter) collectHTTPStream(
 	meta packetHeaderMeta,
 	httpPayload []byte,
 	headResponse bool,
-) *match.HTTPBufferProvider {
+) *eval.HTTPBufferProvider {
 	if !pf.streamHTTP.hasPlans || len(httpPayload) == 0 {
 		return nil
 	}
-	sharedHTTP := match.ParseHTTPStreamFramed(pk, httpPayload, headResponse)
+	sharedHTTP := eval.ParseHTTPStreamFramed(pk, httpPayload, headResponse)
 	if sharedHTTP == nil {
 		return nil
 	}
@@ -905,7 +905,7 @@ func (pf *enginePrefilter) collectHTTPStream(
 func (pf *enginePrefilter) collectParsedHTTPStream(
 	collector *candidateCollector,
 	meta packetHeaderMeta,
-	sharedHTTP *match.HTTPBufferProvider,
+	sharedHTTP *eval.HTTPBufferProvider,
 ) {
 	if !pf.streamHTTP.hasPlans || sharedHTTP == nil {
 		return
@@ -959,7 +959,7 @@ func (pf *enginePrefilter) collectHTTPStreamCandidates(
 	meta packetHeaderMeta,
 	httpPayload []byte,
 	headResponse bool,
-) *match.HTTPBufferProvider {
+) *eval.HTTPBufferProvider {
 	return pf.collectHTTPStream(collector, pk, meta, httpPayload, headResponse)
 }
 
@@ -982,7 +982,7 @@ func (pf *enginePrefilter) collectDNSLayer(collector *candidateCollector, dns *l
 func (pf *enginePrefilter) collectDNSStreamCandidates(
 	collector *candidateCollector,
 	meta packetHeaderMeta,
-	dnsProvider *match.DNSBufferProvider,
+	dnsProvider *eval.DNSBufferProvider,
 ) {
 	if dnsProvider != nil {
 		pf.collectDNSLayer(collector, dnsProvider.DNS(), meta)
@@ -1003,16 +1003,16 @@ func (pf *enginePrefilter) collectStreamCandidates(
 	httpHeadResponse bool,
 	httpHasTrailing bool,
 	httpLooksLike bool,
-	sharedDNS *match.DNSBufferProvider,
+	sharedDNS *eval.DNSBufferProvider,
 	reloads uint64,
-) (*match.HTTPBufferProvider, *match.TLSBufferProvider, packetHeaderMeta, bool, bool) {
+) (*eval.HTTPBufferProvider, *eval.TLSBufferProvider, packetHeaderMeta, bool, bool) {
 	if pk == nil {
 		collector.addSlice(pf.allStreamPlans)
 		return nil, nil, packetHeaderMeta{}, false, false
 	}
 	meta := extractPacketHeaderMeta(pk)
 
-	var sharedHTTP *match.HTTPBufferProvider
+	var sharedHTTP *eval.HTTPBufferProvider
 	var httpFastFailed bool
 	if pf.streamHTTP.hasPlans {
 		if len(httpPayload) == 0 {
@@ -1027,20 +1027,20 @@ func (pf *enginePrefilter) collectStreamCandidates(
 		pf.collectDNSLayer(collector, sharedDNS.DNS(), meta)
 	}
 
-	var sharedTLS *match.TLSBufferProvider
+	var sharedTLS *eval.TLSBufferProvider
 	var tlsFastFailed bool
 	if pf.streamTLS.hasPlans && len(tlsStreamPayload) > 0 {
 		if flow != nil && direction >= 0 && direction <= 1 && flow.tlsHandshakeDone[direction] {
 			if flow.tlsDoneReloads[direction] != reloads || flow.tlsDoneStateVer[direction] != flow.stateMutations {
 				tlsInput := tlsStreamPayload[:min(len(tlsStreamPayload), max(flow.tlsPlaintextEnd[direction], 5))]
-				if match.LooksLikeTLS(tlsInput) {
-					sharedTLS = match.ParseTLSStream(pk, tlsInput)
+				if eval.LooksLikeTLS(tlsInput) {
+					sharedTLS = eval.ParseTLSStream(pk, tlsInput)
 				}
 			}
-		} else if !match.LooksLikeTLS(tlsStreamPayload) {
+		} else if !eval.LooksLikeTLS(tlsStreamPayload) {
 			tlsFastFailed = true
 		} else {
-			sharedTLS = match.ParseTLSStream(pk, tlsStreamPayload)
+			sharedTLS = eval.ParseTLSStream(pk, tlsStreamPayload)
 		}
 		if sharedTLS != nil {
 			for _, bg := range pf.streamTLS.buffers {
@@ -1059,14 +1059,14 @@ func (pf *enginePrefilter) collectStreamCandidates(
 		}
 	}
 
-	if len(pf.streamHTTP2) > 0 && match.LooksLikeHTTP2(tlsStreamPayload) {
+	if len(pf.streamHTTP2) > 0 && eval.LooksLikeHTTP2(tlsStreamPayload) {
 		pf.addFiltered(collector, pf.streamHTTP2, meta)
 	}
 
 	if pf.streamTCP.hasPlans {
 		pf.collectTCPLiteralCandidates(collector, flow, direction, streamPayload)
 		pf.streamTCP.group.scanRegex(streamPayload, collector)
-		if len(pf.tcpFileDataPlans) > 0 && match.LooksLikeHTTP(streamPayload) {
+		if len(pf.tcpFileDataPlans) > 0 && eval.LooksLikeHTTP(streamPayload) {
 			hdrProbe := streamPayload
 			if len(hdrProbe) > 1024 {
 				hdrProbe = hdrProbe[:1024]

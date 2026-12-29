@@ -11,7 +11,7 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/shark/pcaputil"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/state"
 )
 
@@ -25,32 +25,32 @@ type flowTag struct {
 type flowRuntime struct {
 	mu sync.Mutex
 
-	transport       uint8
-	clientDirection int
-	synDirection    int
-	synSequence     uint32
-	synAckSequence  uint32
-	synSeen         bool
-	synAckSeen      bool
-	established     bool
-	roleConfirmed   bool
-	closed          bool
-	incomplete      bool
-	stream          [2][]byte
-	streamOverflow  [2]bool
-	streamCursor      map[ruleDirection]int
-	streamOnceMatched map[ruleDirection]bool
-	tcpLiterals       [2]tcpLiteralCandidates
-	tcpMissingLit     [2]map[int]tcpMissingLitState
-	tcpMissingReloads [2]uint64
-	packetMatches     [2]map[*CompiledRulePlan]*gopacket.PacketMetadata
-	tlsMatched       map[ruleDirection]bool
-	tlsHandshakeDone [2]bool
-	tlsPlaintextEnd  [2]int
-	tlsDoneReloads   [2]uint64
-	tlsDoneStateVer  [2]uint64
-	stateMutations   uint64
-	appProto         string
+	transport          uint8
+	clientDirection    int
+	synDirection       int
+	synSequence        uint32
+	synAckSequence     uint32
+	synSeen            bool
+	synAckSeen         bool
+	established        bool
+	roleConfirmed      bool
+	closed             bool
+	incomplete         bool
+	stream             [2][]byte
+	streamOverflow     [2]bool
+	streamCursor       map[ruleDirection]int
+	streamOnceMatched  map[ruleDirection]bool
+	tcpLiterals        [2]tcpLiteralCandidates
+	tcpMissingLit      [2]map[int]tcpMissingLitState
+	tcpMissingReloads  [2]uint64
+	packetMatches      [2]map[*CompiledRulePlan]*gopacket.PacketMetadata
+	tlsMatched         map[ruleDirection]bool
+	tlsHandshakeDone   [2]bool
+	tlsPlaintextEnd    [2]int
+	tlsDoneReloads     [2]uint64
+	tlsDoneStateVer    [2]uint64
+	stateMutations     uint64
+	appProto           string
 	httpNextOffset     [2]int
 	httpPendingHead    [2][]bool
 	httpPendingConnect bool
@@ -58,23 +58,23 @@ type flowRuntime struct {
 	httpTunneled       bool
 	socks5Tunneled     bool
 	httpTunnelOffset   [2]int
-	httpReqQueue       []*match.HTTPBufferProvider
-	tlsHandshake       [2]*match.TLSBufferProvider
+	httpReqQueue       []*eval.HTTPBufferProvider
+	tlsHandshake       [2]*eval.TLSBufferProvider
 	tlsTxDoneReloads   uint64
 	tlsTxDoneStateVer  uint64
 	h2Confirmed        bool
-	h2Decoders         [2]*match.HTTP2StreamDecoder
+	h2Decoders         [2]*eval.HTTP2StreamDecoder
 	dnsNextOffset      [2]int
-	lastStreamPacket [2]gopacket.Packet
-	lastStreamData   [2][]byte
-	lastStreamTime   [2]time.Time
-	lastStreamRefs   [2][]pcaputil.PacketReference
-	dcerpcBindings     map[uint16]match.DCERPCBinding
-	smbTracker         *match.SMBStreamTracker
+	lastStreamPacket   [2]gopacket.Packet
+	lastStreamData     [2][]byte
+	lastStreamTime     [2]time.Time
+	lastStreamRefs     [2][]pcaputil.PacketReference
+	dcerpcBindings     map[uint16]eval.DCERPCBinding
+	smbTracker         *eval.SMBStreamTracker
 	smbStreamOffset    [2]int
 	dcerpcStreamOffset [2]int
-	dcerpcState        match.DCERPCFlowState
-	tags            []flowTag
+	dcerpcState        eval.DCERPCFlowState
+	tags               []flowTag
 
 	// flow.age / flow.pkts / flow.bytes runtime counters updated per normalized packet.
 	firstSeen time.Time
@@ -144,24 +144,24 @@ func (f *flowRuntime) observeProtocolEvent(ev *pcaputil.ProtocolEvent) {
 		if abstractHex == "" {
 			return
 		}
-		uuid, ok := match.DecodeDCERPCAbstractSyntaxHex(abstractHex)
+		uuid, ok := eval.DecodeDCERPCAbstractSyntaxHex(abstractHex)
 		if !ok {
 			return
 		}
 		if f.dcerpcBindings == nil {
-			f.dcerpcBindings = make(map[uint16]match.DCERPCBinding, 4)
+			f.dcerpcBindings = make(map[uint16]eval.DCERPCBinding, 4)
 		}
 		if _, exists := f.dcerpcBindings[ctxID]; !exists && len(f.dcerpcBindings) >= maxBindingsPerFlow {
 			return
 		}
-		b := match.DCERPCBinding{
+		b := eval.DCERPCBinding{
 			UUID:         uuid,
 			VersionMajor: major,
 			VersionMinor: minor,
 		}
 		f.dcerpcBindings[ctxID] = b
 		if f.dcerpcState.Bindings == nil {
-			f.dcerpcState.Bindings = make(map[uint16]match.DCERPCBinding, 4)
+			f.dcerpcState.Bindings = make(map[uint16]eval.DCERPCBinding, 4)
 		}
 		if _, exists := f.dcerpcState.Bindings[ctxID]; exists || len(f.dcerpcState.Bindings) < maxBindingsPerFlow {
 			f.dcerpcState.Bindings[ctxID] = b

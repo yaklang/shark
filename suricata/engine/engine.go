@@ -15,7 +15,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/shark/pcaputil"
 	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/rule"
 	"github.com/yaklang/shark/suricata/state"
 )
@@ -897,7 +897,7 @@ type httpStreamMessage struct {
 type dnsStreamMessage struct {
 	offset   int
 	wire     []byte
-	provider *match.DNSBufferProvider
+	provider *eval.DNSBufferProvider
 }
 
 func extractHTTPMessages(flow *flowRuntime, direction int, fullStreamPayload []byte, eof bool) (messages []httpStreamMessage, nextOffset int, hasTrailing bool, looksLike bool) {
@@ -911,33 +911,33 @@ func extractHTTPMessages(flow *flowRuntime, direction int, fullStreamPayload []b
 				skip++
 			}
 			if skip > 0 {
-				if !match.LooksLikeHTTP(fullStreamPayload[nextOffset+skip:]) {
+				if !eval.LooksLikeHTTP(fullStreamPayload[nextOffset+skip:]) {
 					break
 				}
 				nextOffset += skip
 			}
 		}
 		remaining := fullStreamPayload[nextOffset:]
-		if !match.LooksLikeHTTP(remaining) {
+		if !eval.LooksLikeHTTP(remaining) {
 			break
 		}
 		looksLike = true
 		headExpected := len(flow.httpPendingHead[direction]) > 0 && flow.httpPendingHead[direction][0]
-		isLineResp, method, statusCode, lineOK := match.InspectHTTPFirstLine(remaining)
+		isLineResp, method, statusCode, lineOK := eval.InspectHTTPFirstLine(remaining)
 		connectSuccessResp := flow.httpPendingConnect && direction != flow.httpConnectDir && lineOK && isLineResp && statusCode >= 200 && statusCode < 300
 		framingHead := headExpected || connectSuccessResp
-		length, complete, isResp, isHeadReq, isInterimResp := match.HTTPMessageFraming(remaining, framingHead, eof)
+		length, complete, isResp, isHeadReq, isInterimResp := eval.HTTPMessageFraming(remaining, framingHead, eof)
 		var msgPayload []byte
 		var advance int
 		if complete && length > 0 && nextOffset+length <= len(fullStreamPayload) {
 			msgPayload = fullStreamPayload[nextOffset : nextOffset+length]
 			advance = length
 		} else if eof {
-			synth, ok := match.TerminateTruncatedHTTPHeaders(remaining)
+			synth, ok := eval.TerminateTruncatedHTTPHeaders(remaining)
 			if !ok {
 				break
 			}
-			sl, sc, sr, sh, si := match.HTTPMessageFraming(synth, framingHead, true)
+			sl, sc, sr, sh, si := eval.HTTPMessageFraming(synth, framingHead, true)
 			if !sc || sl != len(synth) {
 				break
 			}
@@ -1022,7 +1022,7 @@ func (e *StatefulEngine) flushCloseDelimitedHTTP(flow *flowRuntime, closeEvent I
 			}
 			dec := flow.h2Decoders[dir]
 			if dec == nil {
-				dec = match.NewHTTP2StreamDecoder()
+				dec = eval.NewHTTP2StreamDecoder()
 				flow.h2Decoders[dir] = dec
 			}
 			h2Payload := fullStream[h2Start:]
@@ -1041,7 +1041,7 @@ func (e *StatefulEngine) flushCloseDelimitedHTTP(flow *flowRuntime, closeEvent I
 			continue
 		}
 		for _, msg := range messages {
-			var sharedHTTP *match.HTTPBufferProvider
+			var sharedHTTP *eval.HTTPBufferProvider
 			if prefilter != nil {
 				if prefilter.streamHTTP.hasPlans {
 					collector := prefilter.acquireCollector()
@@ -1059,10 +1059,10 @@ func (e *StatefulEngine) flushCloseDelimitedHTTP(flow *flowRuntime, closeEvent I
 					}
 					prefilter.releaseCollector(collector)
 				} else if len(snap.txHTTPPlans) > 0 || len(snap.tcpFileSizePlans) > 0 {
-					sharedHTTP = match.ParseHTTPStreamFramed(pkt, msg.payload, msg.headResponse)
+					sharedHTTP = eval.ParseHTTPStreamFramed(pkt, msg.payload, msg.headResponse)
 				}
 			} else {
-				sharedHTTP = match.ParseHTTPStreamFramed(pkt, msg.payload, msg.headResponse)
+				sharedHTTP = eval.ParseHTTPStreamFramed(pkt, msg.payload, msg.headResponse)
 				for idx, plan := range plans {
 					if !plan.isHTTP {
 						continue
@@ -1085,7 +1085,7 @@ func (e *StatefulEngine) evalHTTPProviders(
 	event InspectionEvent,
 	flow *flowRuntime,
 	payload []byte,
-	providers []*match.HTTPBufferProvider,
+	providers []*eval.HTTPBufferProvider,
 	result *Result,
 ) {
 	for _, provider := range providers {
@@ -1125,7 +1125,7 @@ func (e *StatefulEngine) evalSpecialStreamPlan(
 	flow *flowRuntime,
 	payload []byte,
 	headerMeta packetHeaderMeta,
-	opts match.StreamEvalOptions,
+	opts eval.StreamEvalOptions,
 	result *Result,
 ) bool {
 	if plan == nil || !plan.acceptsStream {
@@ -1175,7 +1175,7 @@ func (e *StatefulEngine) onHTTPMessageComplete(
 	dir int,
 	event InspectionEvent,
 	payload []byte,
-	provider *match.HTTPBufferProvider,
+	provider *eval.HTTPBufferProvider,
 	result *Result,
 ) {
 	if snap == nil || flow == nil || provider == nil {
@@ -1188,7 +1188,7 @@ func (e *StatefulEngine) onHTTPMessageComplete(
 			if flow.appProto != "" {
 				appProto = flow.appProto
 			}
-			opts := match.StreamEvalOptions{
+			opts := eval.StreamEvalOptions{
 				SharedHTTP:       provider,
 				FlowAppProto:     appProto,
 				StatefulFileMode: true,
@@ -1218,7 +1218,7 @@ func (e *StatefulEngine) onHTTPMessageComplete(
 	}
 	req := flow.httpReqQueue[0]
 	flow.httpReqQueue = flow.httpReqQueue[1:]
-	txProv := match.NewTransactionalHTTPProvider(req, provider)
+	txProv := eval.NewTransactionalHTTPProvider(req, provider)
 	if txProv == nil {
 		return
 	}
@@ -1248,7 +1248,7 @@ func (e *StatefulEngine) onHTTPMessageComplete(
 	if flow.appProto != "" {
 		appProto = flow.appProto
 	}
-	opts := match.StreamEvalOptions{
+	opts := eval.StreamEvalOptions{
 		SharedHTTP:       txProv,
 		FlowAppProto:     appProto,
 		StatefulFileMode: true,
@@ -1264,7 +1264,7 @@ func (e *StatefulEngine) evalTransactionalTLS(
 	dir int,
 	event InspectionEvent,
 	tlsPayload []byte,
-	sharedTLS *match.TLSBufferProvider,
+	sharedTLS *eval.TLSBufferProvider,
 	result *Result,
 ) {
 	if snap == nil || flow == nil || len(snap.txTLSPlans) == 0 {
@@ -1281,7 +1281,7 @@ func (e *StatefulEngine) evalTransactionalTLS(
 	if flow.tlsHandshake[clientDir] == nil || flow.tlsHandshake[serverDir] == nil {
 		return
 	}
-	txTLS := match.NewTransactionalTLSProvider(flow.tlsHandshake[clientDir], flow.tlsHandshake[serverDir])
+	txTLS := eval.NewTransactionalTLSProvider(flow.tlsHandshake[clientDir], flow.tlsHandshake[serverDir])
 	if txTLS == nil {
 		return
 	}
@@ -1307,7 +1307,7 @@ func (e *StatefulEngine) evalTransactionalTLS(
 	if flow.appProto != "" {
 		appProto = flow.appProto
 	}
-	opts := match.StreamEvalOptions{
+	opts := eval.StreamEvalOptions{
 		SharedTLS:        txTLS,
 		FlowAppProto:     appProto,
 		StatefulFileMode: true,
@@ -1359,7 +1359,7 @@ func (e *StatefulEngine) evalSMBFiles(
 	flow *flowRuntime,
 	baseEvent InspectionEvent,
 	ts time.Time,
-	files []match.SMBFileTransfer,
+	files []eval.SMBFileTransfer,
 	result *Result,
 ) {
 	if snap == nil || flow == nil || len(snap.smbFilePlans) == 0 || len(files) == 0 {
@@ -1387,7 +1387,7 @@ func (e *StatefulEngine) evalSMBFiles(
 			References: refs,
 		}
 		fileMeta := extractPacketHeaderMeta(fileEvent.Packet)
-		opts := match.StreamEvalOptions{
+		opts := eval.StreamEvalOptions{
 			StatefulFileMode: true,
 			HasExplicitFile:  true,
 			ExplicitFileData: f.Data,
@@ -1415,7 +1415,7 @@ func (e *StatefulEngine) evalSMBAndDCERPC(
 	}
 	if flow.smbTracker != nil || looksLikeSMBStream(fullStreamPayload) || looksLikeSMBStream(flow.stream[1-event.Direction]) {
 		if flow.smbTracker == nil {
-			flow.smbTracker = match.NewSMBStreamTracker()
+			flow.smbTracker = eval.NewSMBStreamTracker()
 		}
 		if flow.appProto == "" {
 			flow.appProto = "smb"
@@ -1456,7 +1456,7 @@ func (e *StatefulEngine) evalSMBAndDCERPC(
 				References: refs,
 			}
 			pduMeta := extractPacketHeaderMeta(pduEvent.Packet)
-			opts := match.StreamEvalOptions{
+			opts := eval.StreamEvalOptions{
 				DCERPCBindings:   flow.dcerpcState.Bindings,
 				DCERPCCallOpnums: flow.dcerpcState.CallOpnums,
 				FlowAppProto:     "smb",
@@ -1490,7 +1490,7 @@ func (e *StatefulEngine) evalSMBAndDCERPC(
 		if appProto == "" {
 			appProto = "dcerpc"
 		}
-		opts := match.StreamEvalOptions{
+		opts := eval.StreamEvalOptions{
 			DCERPCBindings:   flow.dcerpcState.Bindings,
 			DCERPCCallOpnums: flow.dcerpcState.CallOpnums,
 			FlowAppProto:     appProto,
@@ -1518,7 +1518,7 @@ func (e *StatefulEngine) flushSMBEOF(flow *flowRuntime, closeEvent InspectionEve
 	e.evalSMBFiles(snap, flow, closeEvent, eventTime(closeEvent), files, result)
 }
 
-func (e *StatefulEngine) evalHTTPPlan(plan *CompiledRulePlan, index int, event InspectionEvent, flow *flowRuntime, payload []byte, headerMeta packetHeaderMeta, sharedHTTP *match.HTTPBufferProvider, result *Result) {
+func (e *StatefulEngine) evalHTTPPlan(plan *CompiledRulePlan, index int, event InspectionEvent, flow *flowRuntime, payload []byte, headerMeta packetHeaderMeta, sharedHTTP *eval.HTTPBufferProvider, result *Result) {
 	if !plan.isHTTP || !plan.acceptsStream || plan.isTransactional || plan.isSMBDCERPC || plan.usesSMBFileOrSize {
 		return
 	}
@@ -1604,7 +1604,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 			} else if event.Packet.Layer(layers.LayerTypeDNS) != nil && flow.appProto == "" {
 				flow.appProto = "dns"
 			} else if udp, _ := event.Packet.Layer(layers.LayerTypeUDP).(*layers.UDP); udp != nil && flow.appProto == "" {
-				if detected := match.DetectAppLayerProtocol(udp.LayerPayload()); detected != "" {
+				if detected := eval.DetectAppLayerProtocol(udp.LayerPayload()); detected != "" {
 					flow.appProto = detected
 				}
 			}
@@ -1682,9 +1682,9 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 	nextHTTPOffset := 0
 	var dnsMessages []dnsStreamMessage
 	var dnsPayload []byte
-	var sharedDNS *match.DNSBufferProvider
+	var sharedDNS *eval.DNSBufferProvider
 	nextDNSOffset := 0
-	var h2Messages []*match.HTTPBufferProvider
+	var h2Messages []*eval.HTTPBufferProvider
 	var h2Payload []byte
 	nextH2Offset := 0
 	if event.View == ViewStream && flow != nil {
@@ -1694,7 +1694,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 		if tunnelOff := flow.httpTunnelOffset[event.Direction]; tunnelOff > 0 && tunnelOff <= len(fullStreamPayload) && (flow.httpTunneled || (flow.httpPendingConnect && event.Direction == flow.httpConnectDir)) {
 			tlsStreamPayload = fullStreamPayload[tunnelOff:]
 		}
-		if match.LooksLikeHTTP2ClientPreface(tlsStreamPayload) {
+		if eval.LooksLikeHTTP2ClientPreface(tlsStreamPayload) {
 			flow.h2Confirmed = true
 		}
 		httpStart := flow.httpNextOffset[event.Direction]
@@ -1716,7 +1716,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 			}
 			dec := flow.h2Decoders[event.Direction]
 			if dec == nil {
-				dec = match.NewHTTP2StreamDecoder()
+				dec = eval.NewHTTP2StreamDecoder()
 				flow.h2Decoders[event.Direction] = dec
 			}
 			h2Payload = fullStreamPayload[h2Start:]
@@ -1736,7 +1736,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 		if snap.hasDNSPlans && flow.dnsNextOffset[event.Direction] >= 0 {
 			nextDNSOffset = flow.dnsNextOffset[event.Direction]
 			for nextDNSOffset < len(fullStreamPayload) {
-				msgLen, wire, complete, invalid := match.TCPDNSMessageFraming(fullStreamPayload[nextDNSOffset:])
+				msgLen, wire, complete, invalid := eval.TCPDNSMessageFraming(fullStreamPayload[nextDNSOffset:])
 				if invalid {
 					if nextDNSOffset == 0 {
 						flow.dnsNextOffset[event.Direction] = -1
@@ -1746,7 +1746,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 				if !complete || msgLen <= 0 {
 					break
 				}
-				provider := match.ParseTCPDNSMessage(wire)
+				provider := eval.ParseTCPDNSMessage(wire)
 				if provider == nil {
 					if nextDNSOffset == 0 {
 						flow.dnsNextOffset[event.Direction] = -1
@@ -1769,8 +1769,8 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 		e.evalSMBAndDCERPC(snap, flow, event, fullStreamPayload, &result)
 	}
 
-	var sharedHTTP *match.HTTPBufferProvider
-	var sharedTLS *match.TLSBufferProvider
+	var sharedHTTP *eval.HTTPBufferProvider
+	var sharedTLS *eval.TLSBufferProvider
 	var headerMeta packetHeaderMeta
 	currentReloads := e.reloads.Load()
 
@@ -1868,15 +1868,15 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 				flow.streamCursor[streamKey] = len(streamPayload)
 			}
 		}
-		var planHTTP *match.HTTPBufferProvider
+		var planHTTP *eval.HTTPBufferProvider
 		if isHTTP {
 			planHTTP = sharedHTTP
 		}
-		var planTLS *match.TLSBufferProvider
+		var planTLS *eval.TLSBufferProvider
 		if isTLS {
 			planTLS = sharedTLS
 		}
-		var planDNS *match.DNSBufferProvider
+		var planDNS *eval.DNSBufferProvider
 		if isDNS {
 			planDNS = sharedDNS
 		}
@@ -1896,7 +1896,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 		if event.View == ViewStream && !isHTTP && !isTLS && !isDNS && !streamOnce {
 			if g := plan.anchoredPrefix; g != nil {
 				end := min(len(streamPayload), g.maxEnd)
-				if end < g.offset+len(g.literal) || !match.ContainsLiteral(streamPayload[g.offset:end], g.literal, g.caseless) {
+				if end < g.offset+len(g.literal) || !eval.ContainsLiteral(streamPayload[g.offset:end], g.literal, g.caseless) {
 					return
 				}
 			}
@@ -1912,7 +1912,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 				if st, cached := missingMap[index]; cached && int(st.litIdx) < len(plan.reqStreamLits) && st.checkedLen <= len(streamPayload) {
 					req := plan.reqStreamLits[st.litIdx]
 					deltaStart := max(0, st.checkedLen-len(req.literal)+1)
-					if !match.ContainsLiteral(streamPayload[deltaStart:], req.literal, req.caseless) {
+					if !eval.ContainsLiteral(streamPayload[deltaStart:], req.literal, req.caseless) {
 						st.checkedLen = len(streamPayload)
 						missingMap[index] = st
 						return
@@ -1920,7 +1920,7 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 					delete(missingMap, index)
 				}
 				for k, req := range plan.reqStreamLits {
-					if !match.ContainsLiteral(streamPayload, req.literal, req.caseless) {
+					if !eval.ContainsLiteral(streamPayload, req.literal, req.caseless) {
 						if missingMap == nil {
 							missingMap = make(map[int]tcpMissingLitState, 8)
 							flow.tcpMissingLit[event.Direction] = missingMap
@@ -2028,16 +2028,16 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 		prefilter.releaseCollector(collector)
 	} else {
 		if event.View == ViewStream && len(httpPayload) > 0 && snap.hasHTTPPlans {
-			sharedHTTP = match.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
+			sharedHTTP = eval.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
 		}
-		if event.View == ViewStream && len(tlsStreamPayload) > 0 && snap.hasTLSPlans && match.LooksLikeTLS(tlsStreamPayload) {
+		if event.View == ViewStream && len(tlsStreamPayload) > 0 && snap.hasTLSPlans && eval.LooksLikeTLS(tlsStreamPayload) {
 			if flow != nil && flow.tlsHandshakeDone[event.Direction] {
 				if flow.tlsDoneReloads[event.Direction] != currentReloads || flow.tlsDoneStateVer[event.Direction] != flow.stateMutations {
 					tlsInput := tlsStreamPayload[:min(len(tlsStreamPayload), max(flow.tlsPlaintextEnd[event.Direction], 5))]
-					sharedTLS = match.ParseTLSStream(event.Packet, tlsInput)
+					sharedTLS = eval.ParseTLSStream(event.Packet, tlsInput)
 				}
 			} else {
-				sharedTLS = match.ParseTLSStream(event.Packet, tlsStreamPayload)
+				sharedTLS = eval.ParseTLSStream(event.Packet, tlsStreamPayload)
 			}
 		}
 		e.candidatesEvaluated.Add(uint64(len(plans)))
@@ -2047,19 +2047,19 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 	}
 	if event.View == ViewStream && flow != nil && len(httpPayload) > 0 {
 		if sharedHTTP == nil && (len(snap.txHTTPPlans) > 0 || len(snap.tcpFileSizePlans) > 0) {
-			sharedHTTP = match.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
+			sharedHTTP = eval.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
 		}
 		e.onHTTPMessageComplete(snap, flow, event.Direction, event, httpPayload, sharedHTTP, &result)
 	}
 	if event.View == ViewStream && flow != nil && len(snap.txTLSPlans) > 0 && len(tlsStreamPayload) > 0 {
-		if sharedTLS == nil && match.LooksLikeTLS(tlsStreamPayload) {
+		if sharedTLS == nil && eval.LooksLikeTLS(tlsStreamPayload) {
 			if flow.tlsHandshakeDone[event.Direction] {
 				if flow.tlsDoneReloads[event.Direction] != currentReloads || flow.tlsDoneStateVer[event.Direction] != flow.stateMutations {
 					tlsInput := tlsStreamPayload[:min(len(tlsStreamPayload), max(flow.tlsPlaintextEnd[event.Direction], 5))]
-					sharedTLS = match.ParseTLSStream(event.Packet, tlsInput)
+					sharedTLS = eval.ParseTLSStream(event.Packet, tlsInput)
 				}
 			} else {
-				sharedTLS = match.ParseTLSStream(event.Packet, tlsStreamPayload)
+				sharedTLS = eval.ParseTLSStream(event.Packet, tlsStreamPayload)
 			}
 		}
 		e.evalTransactionalTLS(snap, flow, event.Direction, event, tlsStreamPayload, sharedTLS, &result)
@@ -2108,12 +2108,12 @@ func (e *StatefulEngine) inspect(event InspectionEvent, flowCapacityExceeded boo
 				}
 				prefilter.releaseCollector(collector)
 			} else if len(snap.txHTTPPlans) > 0 || len(snap.tcpFileSizePlans) > 0 {
-				sharedHTTP = match.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
+				sharedHTTP = eval.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
 			} else {
 				sharedHTTP = nil
 			}
 		} else {
-			sharedHTTP = match.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
+			sharedHTTP = eval.ParseHTTPStreamFramed(event.Packet, httpPayload, httpHeadResponse)
 			for index, plan := range plans {
 				if !plan.isHTTP {
 					continue
@@ -2308,19 +2308,19 @@ func observeStreamAppProto(flow *flowRuntime, fullPayload, tlsPayload []byte, ht
 	}
 	if flow.httpTunneled && len(tlsPayload) > 0 {
 		switch {
-		case match.LooksLikeTLS(tlsPayload):
+		case eval.LooksLikeTLS(tlsPayload):
 			flow.appProto = "tls"
 			return
-		case match.LooksLikeHTTP2(tlsPayload):
-			if !match.HasHTTP2HeadersFrame(tlsPayload) && len(tlsPayload) < 4096 {
+		case eval.LooksLikeHTTP2(tlsPayload):
+			if !eval.HasHTTP2HeadersFrame(tlsPayload) && len(tlsPayload) < 4096 {
 				return
 			}
 			flow.appProto = "http2"
 			return
-		case match.LooksLikeSSH(tlsPayload):
+		case eval.LooksLikeSSH(tlsPayload):
 			flow.appProto = "ssh"
 			return
-		case match.LooksLikeHTTP(tlsPayload):
+		case eval.LooksLikeHTTP(tlsPayload):
 			flow.appProto = "http"
 			return
 		}
@@ -2329,28 +2329,28 @@ func observeStreamAppProto(flow *flowRuntime, fullPayload, tlsPayload []byte, ht
 		return
 	}
 	switch {
-	case httpDetected || match.LooksLikeHTTP(fullPayload):
+	case httpDetected || eval.LooksLikeHTTP(fullPayload):
 		flow.appProto = "http"
 		return
-	case match.LooksLikeHTTP2(fullPayload):
-		if !match.HasHTTP2HeadersFrame(fullPayload) && len(fullPayload) < 4096 {
+	case eval.LooksLikeHTTP2(fullPayload):
+		if !eval.HasHTTP2HeadersFrame(fullPayload) && len(fullPayload) < 4096 {
 			return
 		}
 		flow.appProto = "http2"
 		return
-	case match.LooksLikeTLS(fullPayload):
+	case eval.LooksLikeTLS(fullPayload):
 		flow.appProto = "tls"
 		return
 	case dnsDetected:
 		flow.appProto = "dns"
 		return
 	case len(fullPayload) >= 14:
-		if _, wire, complete, invalid := match.TCPDNSMessageFraming(fullPayload); complete && !invalid && match.ParseTCPDNSMessage(wire) != nil {
+		if _, wire, complete, invalid := eval.TCPDNSMessageFraming(fullPayload); complete && !invalid && eval.ParseTCPDNSMessage(wire) != nil {
 			flow.appProto = "dns"
 			return
 		}
 	}
-	if detected := match.DetectAppLayerProtocol(fullPayload); detected != "" {
+	if detected := eval.DetectAppLayerProtocol(fullPayload); detected != "" {
 		flow.appProto = detected
 		return
 	}
