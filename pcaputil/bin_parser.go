@@ -795,6 +795,30 @@ func WithBinParserStats(callback func(BinParserStats)) CaptureOption {
 	}
 }
 
+// WithProtocolEventObserver appends an orthogonal protocol-event observer.
+// Unlike WithOnProtocolMessage/WithOnProtocolView it never replaces the
+// existing OnEvent callback. Observers run synchronously, serialized and
+// before any pooled view event can be released, and coexist with OnEvent.
+func WithProtocolEventObserver(observer func(*ProtocolEvent)) CaptureOption {
+	return func(c *CaptureConfig) error {
+		if observer == nil {
+			return nil
+		}
+		c.protocolObservers = append(c.protocolObservers, observer)
+		return nil
+	}
+}
+
+// WithProtocolParserRequired controls whether the full protocol parser is
+// activated when no OnEvent/OnStats subscriber is otherwise registered.
+// Observers alone do not force protocol parsing unless this option is true.
+func WithProtocolParserRequired(required bool) CaptureOption {
+	return func(c *CaptureConfig) error {
+		c.protocolParserRequired = required
+		return nil
+	}
+}
+
 type binSpec struct {
 	rule, entry string
 	plan        *binparser.StructuredPlan
@@ -877,6 +901,8 @@ type binParser struct {
 	bindings                                                                   map[uint16][]*BinParserBinding
 	contextRequired                                                            atomic.Uint64
 	config                                                                     BinParserConfig
+	observers                                                                  []func(*ProtocolEvent)
+	observerMu                                                                 sync.Mutex
 	specs                                                                      map[string]*binSpec
 	flows, probes, messages, decoded, deferred, malformed, incomplete, unknown atomic.Uint64
 	input, messageBytes, unclassified, limited, panics, ids                    atomic.Uint64
@@ -891,7 +917,8 @@ func (c *CaptureConfig) prepareBinParser() error {
 	if c.binParserConfig != nil && c.binParserConfig.ValidateMMSDescriptions && (!c.binParserConfig.DecodeMMSServiceValues || len(c.binParserConfig.MMSISOPorts) == 0) {
 		return fmt.Errorf("MMS description validation requires explicit service/value ports")
 	}
-	if c.binParserConfig == nil || (c.binParserConfig.OnEvent == nil && c.binParserConfig.OnStats == nil) {
+	needsFullParser := c.binParserConfig != nil && (c.binParserConfig.OnEvent != nil || c.binParserConfig.OnStats != nil || c.protocolParserRequired)
+	if !needsFullParser {
 		if !c.DisableAssembly {
 			// Network validation, tunnel admission and bounded IP reassembly are
 			// required by TCP consumers independently of protocol subscriptions.
@@ -946,6 +973,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 		return fmt.Errorf("invalid protocol parser limits: message=%d (64..67108864), buffered=%d (must cover message), probe=%d (16..message)", config.MaxMessageBytes, config.MaxBufferedBytes, config.ProbeBytes)
 	}
 	a := &binParser{view: c.protocolView, config: config, extendedTunnels: c.extendedTunnelDecapsulation, specs: sharedBinSpecs(), budget: DefaultParserBudget(), rtspMedia: &rtspMediaRegistry{index: make(map[rtspMediaTuple][]rtspMediaBinding)}}
+	if len(c.protocolObservers) > 0 {
+		a.observers = append(a.observers, c.protocolObservers...)
+	}
 	a.budget.MaxMessageBytes, a.budget.MaxFrameBytes = config.MaxMessageBytes, config.MaxMessageBytes
 	a.budget.MaxBufferedBytes, a.budget.ProbeBytes = config.MaxBufferedBytes, config.ProbeBytes
 	a.bindings = make(map[uint16][]*BinParserBinding)
@@ -1013,6 +1043,17 @@ func (a *binParser) stats() BinParserStats {
 }
 
 func (c *CaptureConfig) finishBinParser() error {
+	if len(c.onCaptureFinished) > 0 {
+		finished := append([]func(){}, c.onCaptureFinished...)
+		c.onCaptureFinished = nil
+		defer func() {
+			for _, callback := range finished {
+				if callback != nil {
+					callback()
+				}
+			}
+		}()
+	}
 	a := c.binParser
 	if a == nil {
 		a = c.transportNormalizer
@@ -1069,7 +1110,7 @@ func (a *binParser) emit(e *BinParserEvent) {
 		a.observeRTSPMedia(e)
 	}
 	a.flowRecords.noteDatagramProtocol(e)
-	if a.config.OnEvent == nil {
+	if a.config.OnEvent == nil && len(a.observers) == 0 {
 		return
 	}
 	if a.view {
@@ -1102,6 +1143,12 @@ func (a *binParser) emit(e *BinParserEvent) {
 }
 
 func (a *binParser) deliverEvent(e *ProtocolEvent) {
+	if len(a.observers) > 0 {
+		a.deliverObservers(e)
+	}
+	if a.config.OnEvent == nil {
+		return
+	}
 	defer func() {
 		if p := recover(); p != nil {
 			a.panics.Add(1)
@@ -1109,6 +1156,25 @@ func (a *binParser) deliverEvent(e *ProtocolEvent) {
 		}
 	}()
 	a.config.OnEvent(e)
+}
+
+func (a *binParser) deliverObservers(e *ProtocolEvent) {
+	a.observerMu.Lock()
+	defer a.observerMu.Unlock()
+	for _, observer := range a.observers {
+		if observer == nil {
+			continue
+		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					a.panics.Add(1)
+					a.err.CompareAndSwap(nil, &binParserError{fmt.Errorf("protocol observer panic: %v", p)})
+				}
+			}()
+			observer(e)
+		}()
+	}
 }
 
 type binDirection struct {
