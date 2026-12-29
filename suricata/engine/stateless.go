@@ -5,7 +5,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 )
 
 // MatchRaw parses an Ethernet frame and evaluates stateless rules.
@@ -71,7 +71,7 @@ func (e *StatefulEngine) MatchStream(packet gopacket.Packet, payload []byte) (bo
 // MatchHTTPFlow evaluates stateless HTTP rules against a request/response flow.
 // It mirrors the legacy matcher's MatchHTTPFlow behavior while sharing the
 // engine's compiled rules.
-func (e *StatefulEngine) MatchHTTPFlow(flow *match.HttpFlow) (bool, error) {
+func (e *StatefulEngine) MatchHTTPFlow(flow *eval.HttpFlow) (bool, error) {
 	if e == nil || e.closed.Load() || flow == nil {
 		return false, nil
 	}

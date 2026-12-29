@@ -7,7 +7,7 @@ import (
 
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
@@ -206,8 +206,8 @@ func (p *CompiledRulePlan) match(event InspectionEvent, flow *flowRuntime, strea
 	return p.matchWithShared(event, flow, streamPayload, nil, nil, nil, "")
 }
 
-func (p *CompiledRulePlan) matchWithShared(event InspectionEvent, flow *flowRuntime, streamPayload []byte, sharedHTTP *match.HTTPBufferProvider, sharedTLS *match.TLSBufferProvider, sharedDNS *match.DNSBufferProvider, flowAppProto string) (bool, int, error) {
-	return p.matchWithOptions(event, flow, streamPayload, match.StreamEvalOptions{
+func (p *CompiledRulePlan) matchWithShared(event InspectionEvent, flow *flowRuntime, streamPayload []byte, sharedHTTP *eval.HTTPBufferProvider, sharedTLS *eval.TLSBufferProvider, sharedDNS *eval.DNSBufferProvider, flowAppProto string) (bool, int, error) {
+	return p.matchWithOptions(event, flow, streamPayload, eval.StreamEvalOptions{
 		SharedHTTP:       sharedHTTP,
 		SharedTLS:        sharedTLS,
 		SharedDNS:        sharedDNS,
@@ -216,7 +216,7 @@ func (p *CompiledRulePlan) matchWithShared(event InspectionEvent, flow *flowRunt
 	})
 }
 
-func (p *CompiledRulePlan) matchWithOptions(event InspectionEvent, flow *flowRuntime, streamPayload []byte, opts match.StreamEvalOptions) (bool, int, error) {
+func (p *CompiledRulePlan) matchWithOptions(event InspectionEvent, flow *flowRuntime, streamPayload []byte, opts eval.StreamEvalOptions) (bool, int, error) {
 	matcher := p.Matcher
 	opts.StatefulFileMode = true
 	if p.usesDCERPC && flow != nil {
@@ -261,7 +261,7 @@ func (p *CompiledRulePlan) hasNewStreamEvidence(stream []byte, cursor int) bool 
 		if start < 0 {
 			start = 0
 		}
-		if match.ContainsLiteral(stream[start:], lit.literal, lit.caseless) {
+		if eval.ContainsLiteral(stream[start:], lit.literal, lit.caseless) {
 			return true
 		}
 	}
@@ -270,7 +270,7 @@ func (p *CompiledRulePlan) hasNewStreamEvidence(stream []byte, cursor int) bool 
 		if start < 0 {
 			start = 0
 		}
-		if match.ContainsLiteral(stream[start:], lit.literal, lit.caseless) {
+		if eval.ContainsLiteral(stream[start:], lit.literal, lit.caseless) {
 			return true
 		}
 	}

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/match"
+	"github.com/yaklang/shark/suricata/eval"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
@@ -25,7 +25,7 @@ type streamReqLit struct {
 type CompiledRulePlan struct {
 	Index             uint64
 	Rule              *rule.Rule
-	Matcher           *match.Matcher
+	Matcher           *eval.Matcher
 	Flow              *rule.FlowRule
 	Tag               *rule.TagRule
 	Options           []rule.StateOption
@@ -75,7 +75,7 @@ func CompileStatefulRule(r *rule.Rule) (*CompiledRulePlan, error) {
 }
 
 func compileStatefulRuleInto(r *rule.Rule, plan *CompiledRulePlan) error {
-	matcher, err := match.CompileStatefulRule(r)
+	matcher, err := eval.CompileStatefulRule(r)
 	if err != nil {
 		return err
 	}
