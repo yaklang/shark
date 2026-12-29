@@ -42,6 +42,8 @@ type CaptureConfig struct {
 	canDecodeAs                 map[int]string
 	binParserConfig             *BinParserConfig
 	protocolView                bool
+	protocolObservers           []func(*ProtocolEvent)
+	protocolParserRequired      bool
 	binParser                   *binParser
 	transportNormalizer         *binParser
 	extendedTunnelDecapsulation bool
@@ -67,6 +69,7 @@ type CaptureConfig struct {
 	OverrideCacheId             string
 	BPFFilter                   string
 	onPoolCreated               []func(*TrafficPool)
+	onCaptureFinished           []func()
 	Device                      []string
 	onEveryPacket               []func(packet gopacket.Packet)
 	beforeTransportPacket       []func(gopacket.Packet)
@@ -736,6 +739,17 @@ func WithProtocolCrossTransportSync(enabled bool) CaptureOption {
 func WithExtendedTunnelDecapsulation(enabled bool) CaptureOption {
 	return func(c *CaptureConfig) error {
 		c.extendedTunnelDecapsulation = enabled
+		return nil
+	}
+}
+
+// WithCaptureFinishedCallback registers callbacks invoked once when a capture
+// pipeline finishes, including error returns after the capture has started.
+func WithCaptureFinishedCallback(callback func()) CaptureOption {
+	return func(c *CaptureConfig) error {
+		if callback != nil {
+			c.onCaptureFinished = append(c.onCaptureFinished, callback)
+		}
 		return nil
 	}
 }

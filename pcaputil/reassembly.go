@@ -83,17 +83,47 @@ func (t *TrafficConnection) String() string {
 	return fmt.Sprintf("%v -> %v", t.local, t.remote)
 }
 
-func (t *TrafficConnection) LocalAddr() net.Addr { return t.local }
+func (t *TrafficConnection) LocalAddr() net.Addr {
+	if t == nil {
+		return nil
+	}
+	return t.local
+}
 
-func (t *TrafficConnection) LocalIP() net.IP { return t.local.IP }
+func (t *TrafficConnection) LocalIP() net.IP {
+	if t == nil || t.local == nil {
+		return nil
+	}
+	return t.local.IP
+}
 
-func (t *TrafficConnection) LocalPort() int { return t.local.Port }
+func (t *TrafficConnection) LocalPort() int {
+	if t == nil || t.local == nil {
+		return 0
+	}
+	return t.local.Port
+}
 
-func (t *TrafficConnection) RemoteAddr() net.Addr { return t.remote }
+func (t *TrafficConnection) RemoteAddr() net.Addr {
+	if t == nil {
+		return nil
+	}
+	return t.remote
+}
 
-func (t *TrafficConnection) RemoteIP() net.IP { return t.remote.IP }
+func (t *TrafficConnection) RemoteIP() net.IP {
+	if t == nil || t.remote == nil {
+		return nil
+	}
+	return t.remote.IP
+}
 
-func (t *TrafficConnection) RemotePort() int { return t.remote.Port }
+func (t *TrafficConnection) RemotePort() int {
+	if t == nil || t.remote == nil {
+		return 0
+	}
+	return t.remote.Port
+}
 
 // sentBy reports whether this direction's sender is ip:port.
 func (t *TrafficConnection) sentBy(ip net.IP, port uint16) bool {

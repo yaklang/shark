@@ -130,3 +130,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ConfigCopy.*|StatisticsCountOnly|StatisticsStreamWindow|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/base ./bin-parser/parser/stream_parser ./pcaputil ./sharkcli
+      - run: go test -race -count=1 -timeout=10m ./suricata ./suricata/engine
