@@ -24,3 +24,7 @@ func Debugf(f string, a ...any) {
 func Infof(f string, a ...any)  { Debugf(f, a...) }
 func Warnf(f string, a ...any)  { logger.Printf(f, a...) }
 func Errorf(f string, a ...any) { logger.Printf(f, a...) }
+
+func Info(a ...any)  { logger.Print(a...) }
+func Error(a ...any) { logger.Print(a...) }
+func Fatal(a ...any) { logger.Fatal(a...) }

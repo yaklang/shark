@@ -319,6 +319,17 @@ func TestFileExtractionWithProtocolViews(t *testing.T) {
 	}
 }
 
+// A file handler activates the parser, so an observer next to it sees the
+// messages without WithProtocolParserRequired and neither displaces the other.
+func TestFileExtractionWithProtocolObserver(t *testing.T) {
+	var observed []string
+	files := replayFiles(t, httpFilePcap(t, "GET /a.txt HTTP/1.1\r\nHost: h\r\n\r\n", httpOK("hello")),
+		WithProtocolEventObserver(func(e *ProtocolEvent) { observed = append(observed, e.Protocol) }))
+	require.Len(t, files, 1)
+	require.Equal(t, fileSHA256([]byte("hello")), files[0].SHA256)
+	require.Equal(t, []string{"http", "http"}, observed)
+}
+
 func TestFileExtractionHTTPInterimResponses(t *testing.T) {
 	const request = "GET /dl/report.txt HTTP/1.1\r\nHost: example.test\r\n\r\n"
 	const response = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"

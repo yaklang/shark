@@ -4,6 +4,7 @@ go 1.22.12
 
 require (
 	github.com/VillanCh/go-pcre2-lite v0.3.1
+	github.com/andybalholm/brotli v1.0.6
 	github.com/davecgh/go-spew v1.1.1
 	github.com/golang/snappy v0.0.4
 	github.com/google/uuid v1.6.0
@@ -17,10 +18,12 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.1
 	github.com/shirou/gopsutil/v4 v4.25.2
 	github.com/stretchr/testify v1.11.1
+	github.com/yaklang/antlr/v4 v4.2.0
 	github.com/yaklang/minirehs v0.2.3
 	github.com/yaklang/pcap v1.0.7-0.20261013042911-fa4332334a4a
 	github.com/yaklang/urfavecli v0.1.0
 	golang.org/x/crypto v0.33.0
+	golang.org/x/exp v0.0.0-20240719175910-8a7402abbf56
 	golang.org/x/net v0.35.0
 	golang.org/x/sys v0.30.0
 	golang.org/x/term v0.29.0
@@ -41,8 +44,7 @@ require (
 	github.com/tklauser/go-sysconf v0.3.12 // indirect
 	github.com/tklauser/numcpus v0.6.1 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	golang.org/x/exp v0.0.0-20220303212507-bbda1eaf7a17 // indirect
-	golang.org/x/mod v0.17.0 // indirect
+	golang.org/x/mod v0.19.0 // indirect
 	golang.org/x/sync v0.11.0 // indirect
-	golang.org/x/tools v0.21.1-0.20240508182429-e35e4ccd0d2d // indirect
+	golang.org/x/tools v0.23.0 // indirect
 )
