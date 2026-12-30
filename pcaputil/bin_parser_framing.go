@@ -739,6 +739,9 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 			return
 		}
 		if events, ok := a.decodeQUICDatagram(e, wire); ok {
+			if a.view {
+				releaseViewEvent(e) // QUIC returns separate per-packet events.
+			}
 			for _, event := range events {
 				a.emit(event)
 			}
