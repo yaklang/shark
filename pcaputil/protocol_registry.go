@@ -369,7 +369,7 @@ func (a *binParser) decodeNativeDatagram(e *ProtocolEvent, w []byte, src, dst ui
 	}
 	// A non-v2 datagram cannot pass either inspector. Explicit RTP and
 	// captured RTSP associations above still receive the full diagnostics.
-	if len(w) != 0 && w[0]>>6 == 2 {
+	if explicit == "" && len(w) != 0 && w[0]>>6 == 2 {
 		if rtpIsRTCP(w) {
 			// An RTP marker plus payload type 72-76 has the same second octet as
 			// RTCP types 200-204. Prefer a valid RTCP packet only when captured SDP
