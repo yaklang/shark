@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,6 +72,11 @@ type TrafficPool struct {
 	onFlowFrameDataFrameArrived     []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	onFlowFrameDataFrameReassembled []func(flow *TrafficFlow, conn *TrafficConnection, frame *TrafficFrame)
 	currentStreamIndex              uint64
+	openFlows                       atomic.Int64 // see liveFlows
+	lingering                       recordHeap
+	replayRecords                   map[CaptureDomain]*recordHeap
+	hasLingering                    atomic.Bool
+	expiring                        recordBatch // non-nil only while collecting records under the expiry locks
 	parallel                        *tcpWorkers
 	owner                           *TrafficPool
 	counters                        *reassemblyCounters
@@ -112,6 +118,7 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 		if interval < time.Millisecond {
 			interval = time.Millisecond
 		}
+		batch := recordBatch{}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -119,13 +126,9 @@ func newTrafficPoolWithExpiry(ctx context.Context, options TCPReassemblyOptions,
 			case <-pool.flowCache.stop:
 				return
 			case <-ticker.C:
-				pool.mu.Lock()
-				if !pool.closed {
-					pool.flowCache.expire()
-					pool.retireFlows()
-				}
-				pool.mu.Unlock()
+				batch = pool.expireLive(batch, true)
 				if r := pool.liveRecords.Load(); r != nil {
+					batch = batch.emit(r)
 					r.tick()
 				}
 			}
@@ -144,6 +147,10 @@ func (p *TrafficPool) Close() {
 		p.mu.Lock()
 		defer func() { p.mu.Unlock(); p.flowCache.Close() }()
 		p.closed = true
+		p.lingering.flush(math.MaxInt64)
+		for _, h := range p.replayRecords {
+			h.flush(math.MaxInt64)
+		}
 		p.retireFlows()
 		p.flowCache.ForEach(func(_ string, f *TrafficFlow) {
 			p.finishFlow(f, TrafficFlowCloseReason_CTX_CANCEL)
@@ -237,6 +244,14 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 		p.invalidSegment("TCP SYN combined with FIN or RST")
 		return
 	}
+	// A packet exactly at the deadline can still acknowledge the FIN.
+	if h := p.recordHeap(key.domain); h != nil && len(*h) > 0 {
+		now := p.recordTime(ts.UnixNano())
+		if (*h)[0].recordDue < now {
+			h.flush(now - 1)
+		}
+		defer h.flush(now)
+	}
 	defer p.retireFlows()
 	flow, ok := p.flowCache.GetAt(key, ts)
 	var opening *tcpOpening
@@ -305,11 +320,18 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			// retransmissions still belong to the retained closed generation,
 			// but must never feed its application parser again.
 			p.observeFlowPacket(flow, conn, evidence, ts, size, flags)
+			if flow.recordIndex != 0 && tcp.ACK && !tcp.SYN && !tcp.FIN && !tcp.RST && len(tcp.Payload) == 0 {
+				peer := conn.peer()
+				if peer.lastFIN && tcp.Ack == peer.nextSeq && tcp.Seq == conn.nextSeq {
+					flow.finishRecord()
+				}
+			}
 			return
 		}
 		if flow.openingMatches(conn, tcp) {
 			opening, flow.opening = flow.opening, nil
 		}
+		flow.finishRecord()
 		flow.discardOpening()
 		p.flowCache.Remove(key)
 		ok = false
@@ -330,6 +352,7 @@ func (p *TrafficPool) feedEvidence(ethernetLayer *layers.Ethernet, networkLayer 
 			return
 		}
 		flow.IsIpv4, flow.IsIpv6 = !ipv6, ipv6
+		flow.vlan = evidence.vlan
 		flow.IsHalfOpen = !tcp.SYN || tcp.ACK
 		if opening != nil {
 			flow.IsHalfOpen = false
@@ -443,6 +466,7 @@ func sha256Hex(s string) string {
 
 func (p *TrafficPool) retireFlows() {
 	for _, retired := range p.flowCache.takeRetired() {
+		retired.flow.finishRecord()
 		p.finishFlow(retired.flow, retired.reason)
 	}
 }

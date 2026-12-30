@@ -2,6 +2,7 @@ package pcaputil
 
 import (
 	"bytes"
+	"container/heap"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket"
@@ -21,6 +23,11 @@ import (
 // sender of the first observed packet, or of the SYN when the TCP opening
 // was captured. Field names, types and order match Omniel's
 // pipeline.FlowRecord, so a struct conversion copies it.
+//
+// A TCP flow closed by FIN in both directions is delivered when the ACK of
+// the last FIN arrives, the grace period expires, or the flow leaves the
+// table. The grace period is one second of elapsed time on live capture or
+// of packet time in the same capture domain on replay. Later packets are ignored.
 type FlowRecord struct {
 	// CommunityID is the Community ID v1 (seed 0) of the client->server tuple.
 	CommunityID string
@@ -31,7 +38,7 @@ type FlowRecord struct {
 	// ICMP flows carry the Community ID port equivalents: the client's type,
 	// then the counterpart type of a request/reply pair or the code.
 	SrcPort, DstPort uint16
-	// VLAN is the outermost 802.1Q ID of the first packet; TCP flows report 0.
+	// VLAN is the outermost 802.1Q ID of the first packet.
 	VLAN        uint16
 	FirstSeenNs int64 // capture time, Unix nanoseconds UTC
 	LastSeenNs  int64
@@ -109,6 +116,7 @@ func (p *TrafficPool) bindCapture(c *CaptureConfig) {
 
 // flowRecorder is shared by capture, TCP workers and the live expiry ticker.
 type flowRecorder struct {
+	active         atomic.Int64 // len(flows), readable without mu
 	mu             sync.Mutex
 	liveSince      time.Time
 	onPanic        func(any)
@@ -253,6 +261,7 @@ func (r *flowRecorder) open(k datagramKey, now int64, clientIsA bool, vlan uint1
 	}
 	f := &datagramFlow{key: k, first: now, last: now, clientIsA: clientIsA, vlan: vlan}
 	r.flows[k] = f
+	r.active.Add(1)
 	return f
 }
 
@@ -299,6 +308,7 @@ func (r *flowRecorder) expire(now int64) {
 func (r *flowRecorder) retire(f *datagramFlow, reason TrafficFlowCloseReason) {
 	r.unlink(f)
 	delete(r.flows, f.key)
+	r.active.Add(-1)
 	r.deliver(f.record(reason))
 }
 
@@ -352,6 +362,7 @@ func (t *TrafficFlow) tcpRecord(reason TrafficFlowCloseReason) *FlowRecord {
 		DstIP:       dst.String(),
 		SrcPort:     uint16(c.local.Port),
 		DstPort:     uint16(s.local.Port),
+		VLAN:        t.vlan,
 		FirstSeenNs: t.firstSeen,
 		LastSeenNs:  t.lastSeen,
 		Packets:     [2]uint64{c.packets, s.packets},
@@ -363,6 +374,153 @@ func (t *TrafficFlow) tcpRecord(reason TrafficFlowCloseReason) *FlowRecord {
 		rec.ApplicationProtocol = t.binState.protocol
 	}
 	return rec
+}
+
+// tcpFinalACKGrace bounds how long a FIN-closed flow's record waits for the
+// ACK of the last FIN.
+const tcpFinalACKGrace = time.Second
+
+// Live capture has one monotonic clock. Only replay needs separate heaps
+// for non-default capture domains.
+func (p *TrafficPool) recordHeap(domain CaptureDomain) *recordHeap {
+	if !p.options.captureReplay || domain == (CaptureDomain{}) {
+		return &p.lingering
+	}
+	return p.replayRecords[domain]
+}
+
+func (p *TrafficPool) recordTime(captured int64) int64 {
+	if p.options.captureReplay {
+		return captured
+	}
+	return int64(time.Since(p.captureConf.flowRecords.liveSince))
+}
+
+func (t *TrafficFlow) closeRecord(reason TrafficFlowCloseReason) {
+	p := t.pool
+	if reason != TrafficFlowCloseReason_FIN || p.closed || p.options.captureReplay && t.lastSeen == 0 {
+		p.emitRecord(t.tcpRecord(reason))
+		return
+	}
+	h := p.recordHeap(t.key.domain)
+	if h == nil {
+		if p.replayRecords == nil {
+			p.replayRecords = make(map[CaptureDomain]*recordHeap)
+		}
+		h = new(recordHeap)
+		p.replayRecords[t.key.domain] = h
+	}
+	t.recordDue = p.recordTime(t.lastSeen) + int64(tcpFinalACKGrace)
+	heap.Push(h, t)
+	if p.owner != nil && !p.options.captureReplay && len(*h) == 1 {
+		p.hasLingering.Store(true)
+	}
+}
+
+// Keep small backing arrays for reuse without retaining a burst indefinitely.
+const maxRetainedRecordSlots = 1024
+
+type recordHeap []*TrafficFlow
+
+func (h recordHeap) Len() int { return len(h) }
+func (h recordHeap) Less(i, j int) bool {
+	if h[i].recordDue == h[j].recordDue {
+		return h[i].Index < h[j].Index
+	}
+	return h[i].recordDue < h[j].recordDue
+}
+func (h recordHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].recordIndex, h[j].recordIndex = i+1, j+1
+}
+func (h *recordHeap) Push(v any) {
+	t := v.(*TrafficFlow)
+	*h = append(*h, t)
+	t.recordIndex = len(*h)
+}
+func (h *recordHeap) Pop() any {
+	last := len(*h) - 1
+	t := (*h)[last]
+	(*h)[last] = nil
+	*h = (*h)[:last]
+	t.recordIndex = 0
+	return t
+}
+
+func (t *TrafficFlow) finishRecord() {
+	if t.recordIndex == 0 {
+		return
+	}
+	p := t.pool
+	h := p.recordHeap(t.key.domain)
+	heap.Remove(h, t.recordIndex-1)
+	if len(*h) == 0 {
+		if p.owner != nil && !p.options.captureReplay {
+			p.hasLingering.Store(false)
+		}
+		if h != &p.lingering {
+			delete(p.replayRecords, t.key.domain)
+		} else if cap(*h) > maxRetainedRecordSlots {
+			*h = nil
+		}
+	}
+	p.emitRecord(t.tcpRecord(TrafficFlowCloseReason_FIN))
+}
+
+func (h *recordHeap) flush(now int64) {
+	for len(*h) > 0 && (*h)[0].recordDue <= now {
+		(*h)[0].finishRecord()
+	}
+}
+
+// The ticker owns the batch and drains it synchronously before it can
+// signal completion to Close. Expiry callbacks run outside the dispatcher and pool locks.
+type recordBatch []*FlowRecord
+
+func (p *TrafficPool) emitRecord(rec *FlowRecord) {
+	if p.expiring != nil {
+		p.expiring = append(p.expiring, rec)
+		return
+	}
+	p.captureConf.flowRecords.emit(rec)
+}
+
+func (b recordBatch) emit(r *flowRecorder) recordBatch {
+	for i, rec := range b {
+		r.emit(rec)
+		b[i] = nil
+	}
+	if cap(b) > maxRetainedRecordSlots {
+		return recordBatch{}
+	}
+	return b[:0]
+}
+
+func (p *TrafficPool) expireLive(batch recordBatch, idle bool) recordBatch {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return batch
+	}
+	p.expiring = batch
+	if idle {
+		p.flowCache.expire()
+		p.retireFlows()
+	}
+	if len(p.lingering) > 0 {
+		p.lingering.flush(p.recordTime(0))
+	}
+	batch, p.expiring = p.expiring, nil
+	return batch
+}
+
+// liveFlows counts TCP flows admitted to the reassembly table that have not
+// closed. Worker pools share their coordinator's counter.
+func (p *TrafficPool) liveFlows() *atomic.Int64 {
+	if p.owner != nil {
+		return &p.owner.openFlows
+	}
+	return &p.openFlows
 }
 
 // observeTCP counts one packet sent on conn.

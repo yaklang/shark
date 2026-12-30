@@ -71,6 +71,9 @@ type TrafficFlow struct {
 	IsIpv6                 bool
 	IsEthernetLinkLayer    bool
 	IsIpv4                 bool
+	vlan                   uint16 // outermost 802.1Q ID
+	recordIndex            int    // one-based heap position, zero when no FIN record is pending
+	recordDue              int64
 }
 
 // HTTP pairing state exists only for flows recognized by WithHTTPFlow.
@@ -331,6 +334,7 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 	if !t.closeNotified.CompareAndSwap(false, true) {
 		return
 	}
+	t.pool.liveFlows().Add(-1)
 	if reason == TrafficFlowCloseReason_RESOURCE_LIMIT {
 		// A refused future segment need not have entered the pending queue.
 		// Publish the loss before protocol and user close observers run.
@@ -348,8 +352,8 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 		t.pool.reassemblyFailure("TCP stream closed by a reassembly resource limit")
 	}
 	t.flushFrame()
-	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil {
-		conf.flowRecords.emit(t.tcpRecord(reason))
+	if conf := t.pool.captureConf; conf != nil && conf.flowRecords != nil && len(conf.flowRecords.handlers) > 0 {
+		t.closeRecord(reason)
 	}
 	if t.onCloseHandler != nil {
 		t.onCloseHandler(reason, t)
@@ -357,9 +361,16 @@ func (t *TrafficFlow) triggerCloseEvent(reason TrafficFlowCloseReason) {
 }
 
 // Release detaches a flow from its pool. The flow and its connections must not
-// be used afterwards.
+// be used afterwards. Call outside pool callbacks.
 func (t *TrafficFlow) Release() {
+	p := t.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t.finishRecord()
 	t.discardOpening()
+	if t.closeNotified.CompareAndSwap(false, true) {
+		t.pool.liveFlows().Add(-1)
+	}
 	if t.binState != nil {
 		t.binState.close(TrafficFlowCloseReason_CTX_CANCEL)
 		t.binState = nil
