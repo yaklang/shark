@@ -25,6 +25,7 @@ type binTFTP struct {
 	unverified                       bool
 	futureAmbiguous                  bool
 	file                             *binTFTPFile
+	size                             *int64 // announced by tsize
 	write                            bool
 	request                          [32]byte
 	filename, mode                   string
@@ -147,15 +148,18 @@ func (s *binTFTP) consume(dir int, w []byte, max int, evidence ...tftpFileEviden
 			out["Retransmission"] = true
 		} else {
 			if s.file != nil && mode != "octet" {
-				return nil, protocolError(ErrUnsupportedFeature, "TFTP file profile requires octet mode")
+				if err := s.refused(protocolError(ErrUnsupportedFeature, "TFTP file profile requires octet mode")); err != nil {
+					return nil, err
+				}
 			}
 			if s.file != nil {
-				if err := s.file.context(source, max, false); err != nil {
+				if err := s.refused(s.file.context(source, max, false)); err != nil {
 					return nil, err
 				}
 			}
 			s.filename, s.mode, s.options, s.request, s.write, s.blockSize, s.expected = parts[0], mode, opts, digest, op == 2, 512, 1
 			if s.write {
+				s.size = tftpAnnouncedSize(opts)
 				s.pending = true
 				s.block = 0
 			}
@@ -229,9 +233,12 @@ func (s *binTFTP) consume(dir int, w []byte, max int, evidence ...tftpFileEviden
 			return nil, fmt.Errorf("tftp: OACK after transfer started")
 		}
 		if s.file != nil {
-			if err := s.file.context(source, max, true); err != nil {
+			if err := s.refused(s.file.context(source, max, true)); err != nil {
 				return nil, err
 			}
+		}
+		if !s.write {
+			s.size = tftpAnnouncedSize(opts)
 		}
 		s.blockSize = bs
 		s.negotiated = true
@@ -264,7 +271,7 @@ func (s *binTFTP) consume(dir int, w []byte, max int, evidence ...tftpFileEviden
 				return nil, protocolError(ErrContextRequired, "TFTP DATA missing preceding exchange")
 			}
 			if s.file != nil {
-				if err := s.file.append(w[4:], source, max); err != nil {
+				if err := s.refused(s.file.append(w[4:], source, max)); err != nil {
 					s.ambiguous = true
 					return nil, err
 				}

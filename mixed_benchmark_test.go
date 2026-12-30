@@ -134,6 +134,17 @@ func eagerReplay(raw []byte, r *replayCounts) (shark.Stats, error) {
 	}, pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(r.capture))
 }
 
+// The same replay with file extraction on: every HTTP/SMB2/FTP/TFTP body is
+// hashed with MD5, SHA1 and SHA256 and sniffed; no content is kept.
+func BenchmarkEnterpriseReplayFiles(b *testing.B) {
+	benchmarkEnterprise(b, func(raw []byte, r *replayCounts) (shark.Stats, error) {
+		return shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
+			r.observe(e.Protocol, e.Status, e.Length)
+			return nil
+		}, pcaputil.WithTCPReassemblyWorkers(1), pcaputil.WithOnTCPReassemblyStats(r.capture), pcaputil.WithOnFile(func(*shark.File) {}))
+	})
+}
+
 // Compare with the existing deferred API on exactly the same input. Retained
 // events still include summaries, evidence and independent message bytes.
 func BenchmarkEnterpriseDeferred(b *testing.B) {

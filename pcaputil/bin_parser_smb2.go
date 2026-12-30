@@ -26,6 +26,7 @@ type binSMB2 struct {
 	smb1Setup  *smb1SetupState
 	smb1Legacy *smb1LegacyState
 	smb1Modern bool
+	transfers  *smbTransfers // nil unless files are being extracted
 }
 
 type smb2PendingKey struct {
@@ -61,6 +62,7 @@ type smb2Pending struct {
 	queryInfo         smb2QueryInfoSelector
 	directoryClass    uint8
 	hasDirectoryClass bool
+	io                *smbFileIO
 }
 
 type smb2QueryInfoSelector struct {
@@ -340,7 +342,7 @@ func (s *binSMB2) reserveState(additionalPathBytes int64) error {
 	}
 	// Includes the private chain identity, the retained QUERY_INFO selector,
 	// the observed CREATE target and the QUERY_DIRECTORY class. The per-pending
-	// figure is the merged struct's 168-byte layout rounded up to alignment.
+	// figure is the merged struct's 176-byte layout.
 	target := int64(256) + int64(len(s.pending)+1)*176 + int64(len(s.async)+1)*32 + int64(len(s.files)+1)*64
 	target += pathBytes + chainBytes + additionalPathBytes + s.smb1.ownedBytes() + s.smb1Setup.ownedBytes() + s.smb1Legacy.ownedBytes()
 	return s.flow.reserveSession(target)
@@ -540,6 +542,7 @@ func (s *binSMB2) associateCommand(c map[string]any, max, dir int, link smb2Comp
 		if clonePath {
 			pending.path = strings.Clone(pending.path)
 		}
+		pending.io = s.transfers.request(c, pending.related)
 		s.pending[key] = pending
 		c["Outstanding"] = true
 		return nil
@@ -646,6 +649,9 @@ func (s *binSMB2) associateCommand(c map[string]any, max, dir int, link smb2Comp
 			}
 		}
 	}
+	if name == "TREE_CONNECT" && status == 0 {
+		s.adoptTree(pending.chain, tid)
+	}
 	retainResult := false
 	if pending.chain != nil {
 		for _, remaining := range s.pending {
@@ -707,7 +713,27 @@ func (s *binSMB2) associateCommand(c map[string]any, max, dir int, link smb2Comp
 		result := smb2CompoundResult{fileID: pending.fileID, path: pending.path, messageID: pending.key.messageID, fileSourceID: fileSourceID, status: status}
 		pending.chain.results[pending.ordinal] = result
 	}
+	s.transfers.matched(c, pending.io)
 	return nil
+}
+
+// adoptTree moves the requests compounded behind a TREE_CONNECT into the tree
+// it created. They inherit its TreeId (MS-SMB2 3.3.5.2.7.2), which only the
+// response reveals, and their own responses carry it.
+func (s *binSMB2) adoptTree(chain *smb2RequestChain, treeID uint32) {
+	if chain == nil || treeID == 0 {
+		return
+	}
+	for old, pending := range s.pending {
+		if pending.chain != chain || old.treeID != 0 || pending.async {
+			continue
+		}
+		pending.key.treeID = treeID
+		if _, taken := s.pending[pending.key]; !taken {
+			delete(s.pending, old)
+			s.pending[pending.key] = pending
+		}
+	}
 }
 
 func smb2RequestLinks(commands []map[string]any) []smb2CompoundLink {
@@ -811,6 +837,7 @@ func (s *binSMB2) removeTree(sessionID uint64, treeID uint32) {
 	for key, pending := range s.pending {
 		if key.sessionID == sessionID && key.treeID == treeID {
 			delete(s.pending, key)
+			s.transfers.release(pending.io)
 			if pending.async {
 				delete(s.async, smb2AsyncKey{sessionID: sessionID, asyncID: pending.asyncID})
 			}
@@ -827,6 +854,7 @@ func (s *binSMB2) removeSession(sessionID uint64) {
 	for key, pending := range s.pending {
 		if key.sessionID == sessionID {
 			delete(s.pending, key)
+			s.transfers.release(pending.io)
 			if pending.async {
 				delete(s.async, smb2AsyncKey{sessionID: sessionID, asyncID: pending.asyncID})
 			}

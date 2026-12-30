@@ -125,7 +125,8 @@ func smb2Buffer(pdu []byte, offset, length, minimum int) ([]byte, error) {
 	if length == 0 {
 		return nil, nil
 	}
-	if offset < minimum || offset > len(pdu) || length > len(pdu)-offset {
+	// A 32-bit wire length can turn negative where int has 32 bits.
+	if length < 0 || offset < minimum || offset > len(pdu) || length > len(pdu)-offset {
 		return nil, fmt.Errorf("smb2: variable buffer outside command")
 	}
 	return pdu[offset : offset+length], nil
@@ -992,7 +993,7 @@ func smb2ReadFields(info map[string]any, pdu []byte, response bool) error {
 	if dataLength == 0 {
 		return nil
 	}
-	if dataOffset < 80 || dataOffset%8 != 0 || dataOffset > len(pdu) || dataLength > len(pdu)-dataOffset {
+	if dataLength < 0 || dataOffset < 80 || dataOffset%8 != 0 || dataOffset > len(pdu) || dataLength > len(pdu)-dataOffset {
 		return fmt.Errorf("smb2: READ data outside command")
 	}
 	smb2Literal(body, "Data", dataOffset, dataOffset+dataLength, bytes.Clone(pdu[dataOffset:dataOffset+dataLength]))
@@ -1027,7 +1028,7 @@ func smb2WriteFields(info map[string]any, pdu []byte, response bool) error {
 		smb2Literal(body, "Write Channel Info Offset", 104, 106, uint16(channelOffset))
 		smb2Literal(body, "Write Channel Info Length", 106, 108, uint16(channelLength))
 		smb2Literal(body, "Flags", 108, 112, binary.LittleEndian.Uint32(pdu[108:112]))
-		if length > 0 {
+		if length != 0 {
 			raw, err := smb2Buffer(pdu, dataOffset, length, 112)
 			if err != nil {
 				return fmt.Errorf("smb2: WRITE data outside command")
