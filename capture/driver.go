@@ -93,6 +93,9 @@ func mapPcapReadError(err error) error {
 	if err == pcap.NextErrorTimeoutExpired {
 		return pcaputil.ErrCaptureTimeout
 	}
+	if err == pcap.NextErrorReadError {
+		return fmt.Errorf("%w: %w", pcaputil.ErrCaptureRead, err)
+	}
 	return err
 }
 

@@ -153,7 +153,10 @@ func (a *binParser) decodeRADIUSDatagram(e *ProtocolEvent, w []byte) bool {
 // Byte-budget denial precedes decoding. Read only the fixed header and scope
 // invalidation to its exact carrier/domain; denied first histories cannot later
 // appear as pristine observed conversations.
-func (a *binParser) refuseRADIUSOversize(e *ProtocolEvent, w []byte) bool {
+func (a *binParser) refuseRADIUSOversize(e *ProtocolEvent, w []byte, src, dst uint16) bool {
+	if a.protocolDatagramSelection(src, dst) != "" {
+		return false
+	}
 	a.udpMu.Lock()
 	defer a.udpMu.Unlock()
 	key := radiusUDPKey(e)

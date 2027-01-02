@@ -18,6 +18,7 @@ import (
 type PcapHandleWrapper struct {
 	packetNumber atomic.Uint64
 	device       string
+	ifIndex      int
 	handle       NativeCaptureHandle
 	mutex        *sync.RWMutex
 	isClose      bool
@@ -92,6 +93,10 @@ func (w *PcapHandleWrapper) Error() error {
 	if closed {
 		return utils.Error("handle is closed")
 	}
+	return nativeHandleError(handle)
+}
+
+func nativeHandleError(handle NativeCaptureHandle) error {
 	var err error
 	func() {
 		defer func() {

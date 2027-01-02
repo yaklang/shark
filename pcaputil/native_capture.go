@@ -19,6 +19,10 @@ var ErrNativeCaptureUnavailable = errors.New("native pcap capture is unavailable
 // ErrCaptureTimeout reports a native capture read timeout.
 var ErrCaptureTimeout = errors.New("native capture read timeout")
 
+// ErrCaptureRead reports a failed native capture read that may recover, such as
+// a brief link down. Drivers wrap it; any other read error ends a live capture.
+var ErrCaptureRead = errors.New("native capture read error")
+
 // NativeBlockForever preserves the libpcap "block forever" timeout convention.
 const NativeBlockForever = -10 * time.Millisecond
 
