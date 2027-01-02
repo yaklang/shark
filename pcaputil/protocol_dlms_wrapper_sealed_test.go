@@ -450,3 +450,24 @@ func TestDLMSWrapperSharedPressureAndLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestDLMSWrapperHeaderSplitDoesNotSelectUnknownModbusFunction(t *testing.T) {
+	wire := wrapperWire(t, "000100000002000dc001c100010100010800ff0200")
+	for _, split := range []int{8, 9, len(wire)} {
+		s, err := NewProtocolSessionWithOptions(DefaultParserBudget(), WithSessionTransport("tcp"), WithSessionPorts(40000, 4060))
+		require.NoError(t, err)
+		result := s.Feed(0, time.Unix(1, 0), wire[:split])
+		if split < len(wire) {
+			require.Empty(t, result.Events, "split at %d", split)
+			result = s.Feed(0, time.Unix(2, 0), wire[split:])
+		}
+		require.Len(t, result.Events, 1)
+		require.Equal(t, "dlms-wrapper", result.Events[0].Protocol)
+		require.Equal(t, "decoded", result.Events[0].Status)
+		require.Equal(t, wire, result.Events[0].Raw)
+		s.Close("done")
+	}
+	for _, fc := range []byte{7, 11, 12, 17} {
+		require.False(t, wrapperIncompletePrefix(mbap(1, 1, fc, nil), 64))
+	}
+}

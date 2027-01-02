@@ -237,7 +237,7 @@ func (l *binLDAP) consume(dir int, raw []byte, entry string, limit int) (map[str
 		startTLS := false
 		mechanism := ""
 		if tag == 0x60 {
-			mechanism, err = ldapBindSASLMechanism(body)
+			mechanism, err = ldapBindSASLMechanism(body, info)
 			if err != nil {
 				return info, err
 			}
@@ -304,6 +304,9 @@ func (l *binLDAP) consume(dir int, raw []byte, entry string, limit int) (map[str
 				info["References Returned"] = request.references
 			}
 			if tag == 0x61 {
+				if request.saslMechanism != "" {
+					ldapBindResponseNTLM(info, request.saslMechanism, body)
+				}
 				if hasCode && code == 0 {
 					info["Authentication Status"] = "success-result-observed"
 				} else {
@@ -390,7 +393,7 @@ func ldapResultCode(body []byte) (uint64, bool) {
 	return code, true
 }
 
-func ldapBindSASLMechanism(body []byte) (string, error) {
+func ldapBindSASLMechanism(body []byte, info map[string]any) (string, error) {
 	version, rest, err := ldapReadTLV(body)
 	if err != nil || version.tag != 0x02 {
 		return "", protocolError(ErrMalformedMessage, "LDAP BindRequest version is malformed")
@@ -406,7 +409,7 @@ func ldapBindSASLMechanism(body []byte) (string, error) {
 	if err != nil || sasl.tag != 0xa3 {
 		return "", protocolError(ErrMalformedMessage, "LDAP SASL credentials are malformed")
 	}
-	mechanism, _, err := ldapReadTLV(sasl.value)
+	mechanism, credentials, err := ldapReadTLV(sasl.value)
 	if err != nil || mechanism.tag != 0x04 || len(mechanism.value) == 0 || len(mechanism.value) > 256 {
 		return "", protocolError(ErrMalformedMessage, "LDAP SASL mechanism is malformed")
 	}
@@ -415,7 +418,52 @@ func ldapBindSASLMechanism(body []byte) (string, error) {
 			return "", protocolError(ErrMalformedMessage, "LDAP SASL mechanism is not printable ASCII")
 		}
 	}
-	return strings.ToUpper(string(mechanism.value)), nil
+	m := strings.ToUpper(string(mechanism.value))
+	if len(credentials) != 0 {
+		ldapNTLMAuthentication(info, m, credentials, 0x04)
+	}
+	return m, nil
+}
+
+// Only the optional final serverSaslCreds element of a BindResponse can
+// contain the server token. Never inspect diagnostic text or a simple bind.
+func ldapBindResponseNTLM(info map[string]any, mechanism string, body []byte) {
+	for _, tag := range []byte{0x0a, 0x04, 0x04, 0xa3} {
+		if len(body) == 0 {
+			return
+		}
+		if tag == 0xa3 && body[0] != tag { // optional referral
+			break
+		}
+		field, rest, err := ldapReadTLV(body)
+		if err != nil || field.tag != tag {
+			return
+		}
+		body = rest
+	}
+	ldapNTLMAuthentication(info, mechanism, body, 0x87)
+}
+
+func ldapNTLMAuthentication(info map[string]any, mechanism string, wire []byte, tag byte) {
+	if mechanism != "GSS-SPNEGO" && mechanism != "NTLM" {
+		return
+	}
+	field, rest, err := ldapReadTLV(wire)
+	if err != nil || field.tag != tag || len(rest) != 0 {
+		return
+	}
+	auth := ntlmAuthentication(field.value)
+	if auth == nil {
+		return
+	}
+	// SASL credentials remain redacted. Project only diagnostic metadata.
+	metadata := make(map[string]any)
+	for _, key := range []string{"Protocol", "Message Type", "Message Name", "Authentication Verified", "Product Major Version", "Product Minor Version", "Product Build", "NTLM Revision", "Version", "Target Info"} {
+		if v, ok := auth[key]; ok {
+			metadata[key] = v
+		}
+	}
+	info["Authentication"] = metadata
 }
 
 type ldapTLV struct {

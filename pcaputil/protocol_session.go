@@ -341,6 +341,9 @@ func (s *captureSession) Probe(data []byte) ProbeResult {
 		if p, ok := s.probeDiscovery(data); ok {
 			return p
 		}
+		if _, admission := s.f.a.admitBACnet(data, s.f.ports[0], s.f.ports[1]); admission != "" {
+			return probeAccept("bacnet", "bvlc-npdu", 98)
+		}
 		return probeDatagram(data, s.f.a.budget.MaxFrameBytes)
 	}
 	limit := s.f.a.config.ProbeBytes
