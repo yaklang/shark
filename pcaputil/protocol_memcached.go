@@ -12,23 +12,38 @@ import (
 // octets delimited by declared byte lengths, never by searching their contents.
 // References: upstream memcached doc/protocol.txt and protocols/binary/.
 type memcachedPending struct {
-	command string
-	keys    []string
-	key     []byte
-	opcode  byte
+	command  string
+	keys     []string
+	key      []byte
+	opcode   byte
+	keyBytes int64
 }
 type memcachedOpaquePending struct {
 	opaque  uint32
 	request memcachedPending
 }
+type memcachedFrameCursor struct {
+	pos        int
+	values     int
+	lineScan   int
+	pendingEnd int
+	pendingSet bool
+}
+
+func (c *memcachedFrameCursor) reset() {
+	*c = memcachedFrameCursor{}
+}
+
 type binMemcached struct {
-	clientDir     int
-	format        string
-	maxPending    int
-	reserveMemory func(int64) error
-	text          []memcachedPending
-	binary        []memcachedOpaquePending
-	closed        bool
+	clientDir       int
+	format          string
+	maxPending      int
+	reserveMemory   func(int64) error
+	text            []memcachedPending
+	binary          []memcachedOpaquePending
+	pendingKeyBytes int64
+	framing         [2]memcachedFrameCursor
+	closed          bool
 }
 
 func newBinMemcached(clientDir int, format string, maxPending int, reserveMemory func(int64) error) *binMemcached {
@@ -40,21 +55,13 @@ func (s *binMemcached) sessionBytes() int64 {
 	}
 	// Account retained slice capacity after replies, plus all owned key bytes.
 	// 80 bytes conservatively covers each pending record on supported targets.
-	n := int64(256 + cap(s.text)*80 + cap(s.binary)*80)
-	for _, p := range s.text {
-		n += int64(cap(p.keys) * 16)
-		for _, k := range p.keys {
-			n += int64(len(k))
-		}
-	}
-	for _, p := range s.binary {
-		n += int64(cap(p.request.key))
-	}
-	return n
+	return int64(256+cap(s.text)*80+cap(s.binary)*80) + s.pendingKeyBytes
 }
 func (s *binMemcached) outstanding() int { return len(s.text) + len(s.binary) }
 func (s *binMemcached) close() {
-	s.text, s.binary, s.reserveMemory, s.closed = nil, nil, nil, true
+	s.text, s.binary, s.reserveMemory, s.pendingKeyBytes, s.closed = nil, nil, nil, 0, true
+	s.framing[0].reset()
+	s.framing[1].reset()
 }
 func (s *binMemcached) reserve(n int64) error {
 	if s.reserveMemory != nil {
@@ -234,55 +241,90 @@ func memcachedBinarySize(w []byte, maxMessage int) (int, error) {
 	}
 	return int(body) + 24, nil
 }
-func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
+func (s *binMemcached) frameSize(dir int, w []byte, maxMessage, maxElements int) (int, error) {
+	return s.framing[dir].frameSize(w, maxMessage, maxElements)
+}
+
+func (c *memcachedFrameCursor) frameSize(w []byte, maxMessage, maxElements int) (int, error) {
 	if len(w) == 0 {
 		return 0, nil
 	}
-	if w[0] == 0x80 || w[0] == 0x81 {
+	if c.pos > len(w) || c.lineScan > len(w) {
+		c.reset()
+	}
+	if c.pos == 0 && c.pendingEnd == 0 && (w[0] == 0x80 || w[0] == 0x81) {
 		return memcachedBinarySize(w, maxMessage)
 	}
-	pos, values := 0, 0
 	for {
-		i := bytes.Index(w[pos:], []byte("\r\n"))
-		if i < 0 {
-			if len(w) > maxMessage {
-				return 0, protocolError(ErrResourceExceeded, "Memcached line exceeds message limit")
+		if c.pendingEnd > 0 {
+			if c.pendingEnd > len(w) {
+				return c.pendingEnd, nil
 			}
-			return 0, nil
-		}
-		line := w[pos : pos+i]
-		p, err := memcachedParseLine(line, maxMessage, maxElements)
-		if err != nil {
-			return 0, err
-		}
-		end := pos + i + 2
-		if p.command == "set" || p.command == "VALUE" {
-			n := end + p.size + 2
-			if n > maxMessage {
-				return 0, protocolError(ErrResourceExceeded, "Memcached response exceeds message limit")
-			}
-			if n > len(w) {
-				return n, nil
-			}
+			n := c.pendingEnd
+			isSet := c.pendingSet
+			c.pendingEnd = 0
+			c.pendingSet = false
 			if !bytes.Equal(w[n-2:n], []byte("\r\n")) {
+				c.reset()
 				return 0, memcachedMalformed("data block terminator")
 			}
-			if p.command == "set" {
-				if values != 0 {
+			if isSet {
+				if c.values != 0 {
+					c.reset()
 					return 0, memcachedMalformed("request embedded in retrieval response")
 				}
+				c.reset()
 				return n, nil
 			}
-			values++
-			if values > maxElements {
+			c.values++
+			if c.values > maxElements {
+				c.reset()
 				return 0, protocolError(ErrResourceExceeded, "Memcached returned value collection limit")
 			}
-			pos = n
-			if pos == len(w) {
+			c.pos = n
+			c.lineScan = n
+			if c.pos == len(w) {
 				return 0, nil
 			}
 			continue
 		}
+		if c.pos >= len(w) {
+			return 0, nil
+		}
+		scan := c.pos
+		if c.lineScan > c.pos {
+			scan = c.lineScan - 1
+		}
+		i := bytes.Index(w[scan:], []byte("\r\n"))
+		if i < 0 {
+			c.lineScan = len(w)
+			if len(w) > maxMessage {
+				c.reset()
+				return 0, protocolError(ErrResourceExceeded, "Memcached line exceeds message limit")
+			}
+			return 0, nil
+		}
+		nl := scan + i
+		line := w[c.pos:nl]
+		p, err := memcachedParseLine(line, maxMessage, maxElements)
+		if err != nil {
+			c.reset()
+			return 0, err
+		}
+		end := nl + 2
+		if p.command == "set" || p.command == "VALUE" {
+			n := end + p.size + 2
+			if n > maxMessage {
+				c.reset()
+				return 0, protocolError(ErrResourceExceeded, "Memcached response exceeds message limit")
+			}
+			c.pendingEnd = n
+			c.pendingSet = p.command == "set"
+			c.lineScan = end
+			continue
+		}
+		values := c.values
+		c.reset()
 		if values > 0 && p.command != "END" {
 			return 0, memcachedMalformed("retrieval values must end with END")
 		}
@@ -291,6 +333,11 @@ func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
 		}
 		return end, nil
 	}
+}
+
+func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
+	var c memcachedFrameCursor
+	return c.frameSize(w, maxMessage, maxElements)
 }
 func probeMemcached(w []byte, limit int) ProbeResult {
 	if len(w) == 0 {
@@ -434,7 +481,9 @@ func (s *binMemcached) consumeBinary(dir int, raw []byte) (map[string]any, error
 			copy(grown, s.binary)
 			s.binary = grown
 		}
-		s.binary = append(s.binary, memcachedOpaquePending{opaque: opaque, request: memcachedPending{command: name, key: owned, opcode: op}})
+		keyCost := int64(cap(owned))
+		s.binary = append(s.binary, memcachedOpaquePending{opaque: opaque, request: memcachedPending{command: name, key: owned, opcode: op, keyBytes: keyCost}})
+		s.pendingKeyBytes += keyCost
 		out["Role"], out["Key"] = "request", bytes.Clone(owned)
 		out["VBucket ID"] = uint64(binary.BigEndian.Uint16(raw[6:8]))
 		if op == 1 {
@@ -458,6 +507,7 @@ func (s *binMemcached) consumeBinary(dir int, raw []byte) (map[string]any, error
 		if matched {
 			out["In Reply To"] = req.command
 			out["Key"] = bytes.Clone(req.key)
+			s.pendingKeyBytes -= req.keyBytes
 			copy(s.binary[idx:], s.binary[idx+1:])
 			s.binary[len(s.binary)-1] = memcachedOpaquePending{}
 			s.binary = s.binary[:len(s.binary)-1]
@@ -509,15 +559,18 @@ func (s *binMemcached) consumeText(dir int, raw []byte) (map[string]any, error) 
 				return nil, err
 			}
 			keys := make([]string, len(p.keys))
+			keyCost := int64(cap(keys) * 16)
 			for i, k := range p.keys {
 				keys[i] = strings.Clone(k)
+				keyCost += int64(len(keys[i]))
 			}
 			if len(s.text) == cap(s.text) {
 				grown := make([]memcachedPending, len(s.text), capacity)
 				copy(grown, s.text)
 				s.text = grown
 			}
-			s.text = append(s.text, memcachedPending{command: p.command, keys: keys})
+			s.text = append(s.text, memcachedPending{command: p.command, keys: keys, keyBytes: keyCost})
+			s.pendingKeyBytes += keyCost
 		}
 	} else {
 		out["Role"] = "response"
@@ -576,6 +629,7 @@ func (s *binMemcached) consumeText(dir int, raw []byte) (map[string]any, error) 
 			out["Error Message"] = string(raw[:i])
 		}
 		if matched {
+			s.pendingKeyBytes -= req.keyBytes
 			copy(s.text, s.text[1:])
 			s.text[len(s.text)-1] = memcachedPending{}
 			s.text = s.text[:len(s.text)-1]

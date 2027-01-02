@@ -1547,6 +1547,16 @@ func (f *binFlow) event(dir int, raw []byte, status, detail string) *BinParserEv
 func (f *binFlow) release(d *binDirection) {
 	f.releaseHTTPAwait(d.http)
 	d.tlsGapHTTPPending = false
+	dir := 0
+	if d == &f.directions[1] {
+		dir = 1
+	}
+	if f.redis != nil {
+		f.redis.framing[dir].release()
+	}
+	if f.memcached != nil {
+		f.memcached.framing[dir].reset()
+	}
 	f.a.buffered.Add(-int64(cap(d.buffer)+d.transferredCapacity) - int64(len(d.contributions))*80)
 	d.transferredCapacity = 0
 	d.contributions = nil

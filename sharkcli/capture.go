@@ -370,41 +370,63 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 	}()
 	var writer packetWriter
 	var ngWriter *pcapgo.NgWriter
+	outputSnaplen := uint32(cfg.snaplen)
+	if src.offline {
+		outputSnaplen = src.snaplen
+	}
+	if outputSnaplen == 0 {
+		outputSnaplen = defaultPcapngSnaplen
+	}
 	type outputDomain struct {
 		domain pcaputil.CaptureDomain
 		link   layers.LinkType
 	}
-	interfaces := make(map[outputDomain]int)
+	type outputInterface struct {
+		index   int
+		snaplen uint32
+	}
+	interfaces := make(map[outputDomain]outputInterface)
+	var outputFile *os.File
+	pcapngOutput := false
 	if cfg.output != "" {
 		// Exclusive creation also protects the input capture, including symlink/hardlink aliases.
 		file, err := os.OpenFile(cfg.output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return fmt.Errorf("create output capture: %w", err)
 		}
+		outputFile = file
 		defer func() {
 			if err := file.Close(); result == nil {
 				result = err
 			}
 		}()
 		if strings.EqualFold(filepath.Ext(cfg.output), ".pcapng") {
-			ng, err := pcapgo.NewNgWriter(file, src.link)
-			if err != nil {
-				return err
-			}
-			writer = ng
-			ngWriter = ng
+			pcapngOutput = true
 			defer func() {
-				if err := ng.Flush(); result == nil {
-					result = err
+				if ngWriter == nil && result == nil {
+					initSnap := inputInterfaceSnaplen(src, gopacket.CaptureInfo{}, cfg)
+					if initSnap == 0 || initSnap > defaultPcapngSnaplen {
+						initSnap = defaultPcapngSnaplen
+					}
+					iface := pcapgo.DefaultNgInterface
+					iface.LinkType = src.link
+					iface.SnapLength = initSnap
+					ng, err := pcapgo.NewNgWriterInterface(file, iface, pcapgo.DefaultNgWriterOptions)
+					if err != nil {
+						result = err
+						return
+					}
+					ngWriter = ng
+				}
+				if ngWriter != nil {
+					if err := ngWriter.Flush(); result == nil {
+						result = err
+					}
 				}
 			}()
 		} else {
 			p := pcapgo.NewWriterNanos(file)
-			snaplen := uint32(cfg.snaplen)
-			if src.offline {
-				snaplen = src.snaplen
-			}
-			if err := p.WriteFileHeader(snaplen, src.link); err != nil {
+			if err := p.WriteFileHeader(outputSnaplen, src.link); err != nil {
 				return err
 			}
 			writer = p
@@ -460,27 +482,53 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			}
 		}
 
-		if writer != nil {
+		if pcapngOutput || writer != nil {
 			outputInfo := ci
 			outputInfo.InterfaceIndex = 0
-			if ngWriter != nil {
+			if pcapngOutput {
+				baseSnap := inputInterfaceSnaplen(src, ci, cfg)
+				neededSnap, err := pcapngSnaplenForPacket(baseSnap, len(data))
+				if err != nil {
+					return fmt.Errorf("write output capture: %w", err)
+				}
 				domain := pcaputil.CapturePacketReference(ci).Domain
 				key := outputDomain{domain: domain, link: link}
-				index, ok := interfaces[key]
-				if !ok {
-					if len(interfaces) == 0 && link == src.link {
-						index = 0
-					} else {
-						index, err = ngWriter.AddInterface(pcapgo.NgInterface{Name: fmt.Sprintf("section-%d-interface-%d", domain.Section, domain.Interface), LinkType: link, TimestampResolution: 9})
+				if ngWriter == nil {
+					iface := pcapgo.DefaultNgInterface
+					iface.LinkType = link
+					iface.SnapLength = neededSnap
+					ng, err := pcapgo.NewNgWriterInterface(outputFile, iface, pcapgo.DefaultNgWriterOptions)
+					if err != nil {
+						return fmt.Errorf("write output interface: %w", err)
+					}
+					ngWriter = ng
+					writer = ng
+					interfaces[key] = outputInterface{index: 0, snaplen: neededSnap}
+					outputInfo.InterfaceIndex = 0
+				} else {
+					existing, ok := interfaces[key]
+					if !ok || (existing.snaplen != 0 && uint64(len(data)) > uint64(existing.snaplen)) {
+						idx, err := ngWriter.AddInterface(pcapgo.NgInterface{
+							Name:                fmt.Sprintf("section-%d-interface-%d", domain.Section, domain.Interface),
+							LinkType:            link,
+							SnapLength:          neededSnap,
+							TimestampResolution: 9,
+						})
 						if err != nil {
 							return fmt.Errorf("write output interface: %w", err)
 						}
+						existing = outputInterface{index: idx, snaplen: neededSnap}
+						interfaces[key] = existing
 					}
-					interfaces[key] = index
+					outputInfo.InterfaceIndex = existing.index
 				}
-				outputInfo.InterfaceIndex = index
-			} else if link != src.link {
-				return fmt.Errorf("classic PCAP cannot represent link change %d to %d; use .pcapng output", src.link, link)
+			} else {
+				if link != src.link {
+					return fmt.Errorf("classic PCAP cannot represent link change %d to %d; use .pcapng output", src.link, link)
+				}
+				if uint64(len(data)) > uint64(outputSnaplen) {
+					return fmt.Errorf("write output capture: packet length %d exceeds PCAP snaplen %d", len(data), outputSnaplen)
+				}
 			}
 			if err := writer.WritePacket(outputInfo, data); err != nil {
 				return fmt.Errorf("write output capture: %w", err)
@@ -545,6 +593,52 @@ func (s *captureSession) enqueueLatest(packet *capturedPacket) {
 	default:
 		s.skipped.Add(1)
 	}
+}
+
+const (
+	defaultPcapngSnaplen uint32 = 262144
+	maxPcapngBlockBytes  int    = 16 << 20
+	maxPcapngPacketBytes int    = maxPcapngBlockBytes - 32
+)
+
+func inputInterfaceSnaplen(src *captureSource, ci gopacket.CaptureInfo, cfg captureConfig) uint32 {
+	if !src.offline {
+		if cfg.snaplen > 0 {
+			return uint32(cfg.snaplen)
+		}
+		return defaultPcapngSnaplen
+	}
+	if reader, ok := src.reader.(*pcaputil.CaptureReader); ok {
+		if ng := reader.NG(); ng != nil {
+			if iface, err := ng.Interface(ci.InterfaceIndex); err == nil && iface.SnapLength > 0 {
+				return iface.SnapLength
+			}
+			return defaultPcapngSnaplen
+		}
+	}
+	if src.snaplen > 0 {
+		return src.snaplen
+	}
+	return defaultPcapngSnaplen
+}
+
+func pcapngSnaplenForPacket(baseSnaplen uint32, packetLen int) (uint32, error) {
+	if packetLen > maxPcapngPacketBytes {
+		return 0, fmt.Errorf("packet length %d exceeds pcapng block limit %d", packetLen, maxPcapngPacketBytes)
+	}
+	if baseSnaplen == 0 || baseSnaplen > defaultPcapngSnaplen {
+		baseSnaplen = defaultPcapngSnaplen
+	}
+	if uint64(packetLen) <= uint64(baseSnaplen) {
+		return baseSnaplen, nil
+	}
+	if uint64(packetLen) <= uint64(defaultPcapngSnaplen) {
+		return defaultPcapngSnaplen, nil
+	}
+	// libpcap rejects non-zero pcapng interface snaplens above 262144, while
+	// snaplen 0 is unlimited per the pcapng specification and accepted by both
+	// libpcap and pcapio.
+	return 0, nil
 }
 
 // libpcap consumes DLT_RAW (12), while capture files record LINKTYPE_RAW (101).

@@ -101,7 +101,7 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 		case "ldap":
 			return f.frameLDAP(w)
 		case "redis":
-			return f.frameRedis(w)
+			return f.frameRedis(dir, w)
 		case "websocket":
 			return f.frameWebSocket(dir, w)
 		case "mqtt":
@@ -173,7 +173,7 @@ func (f *binFlow) frameDirection(dir int, w []byte) (int, *binSpec, error) {
 				if err := f.reserveSession(f.memcached.sessionBytes()); err != nil {
 					return 0, nil, err
 				}
-				n, err := memcachedFrameSize(w, f.a.budget.MaxFrameBytes, f.a.budget.MaxCollectionElements)
+				n, err := f.memcached.frameSize(dir, w, f.a.budget.MaxFrameBytes, f.a.budget.MaxCollectionElements)
 				return n, &binSpec{}, err
 			}
 		case "atg":

@@ -27,6 +27,7 @@ type binRedis struct {
 	clock                  time.Time
 	replyOff, replySkip    bool
 	replyBoundaries        []int
+	framing                [2]redisFrameCursor
 }
 
 // OFF/SKIP have no acknowledgement. Preserve the preceding reply boundary so
