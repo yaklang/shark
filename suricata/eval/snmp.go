@@ -1,7 +1,7 @@
 package eval
 
 import (
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 func snmpParser(c *matchContext) error {

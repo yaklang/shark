@@ -4,9 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"unicode/utf16"
 
 	"github.com/yaklang/shark/bin-parser/parser/base"
+	"github.com/yaklang/shark/internal/codec"
 )
 
 // ErrCIFSSessionSetupUnsupported distinguishes a known layout outside this
@@ -23,25 +23,11 @@ func ValidateCIFSSessionSetupProfile(raw []byte, response bool) error {
 // DecodeCIFSUTF16 decodes a complete, unterminated SMB Unicode string. Invalid
 // surrogate sequences are refused rather than silently replaced by U+FFFD.
 func DecodeCIFSUTF16(raw []byte) (string, error) {
-	if len(raw)%2 != 0 {
-		return "", fmt.Errorf("CIFS: odd Unicode byte count")
+	text, err := codec.DecodeUTF16(binary.LittleEndian, raw)
+	if err != nil {
+		return "", fmt.Errorf("CIFS: %w", err)
 	}
-	units := make([]uint16, len(raw)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
-	}
-	for i := 0; i < len(units); i++ {
-		v := units[i]
-		if v >= 0xd800 && v <= 0xdbff {
-			if i+1 == len(units) || units[i+1] < 0xdc00 || units[i+1] > 0xdfff {
-				return "", fmt.Errorf("CIFS: unpaired high surrogate")
-			}
-			i++
-		} else if v >= 0xdc00 && v <= 0xdfff {
-			return "", fmt.Errorf("CIFS: unpaired low surrogate")
-		}
-	}
-	return string(utf16.Decode(units)), nil
+	return text, nil
 }
 
 // One explicit complete Direct TCP PDU. No token authentication, OEM codepage

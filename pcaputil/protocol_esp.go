@@ -65,7 +65,7 @@ func (a *binParser) observeESP(p gopacket.Packet, evidence captureEvidence) bool
 		Profile: "esp-observed-header", Admission: "observed-IP-next-header", Domain: evidence.Ref.Domain,
 		Source: network.NetworkFlow().Src().String(), Destination: network.NetworkFlow().Dst().String(),
 		Length: len(wire), Status: "limited", Completeness: "headers", nativeESPObservation: true,
-		SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.carrierLayers...),
+		SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.CarrierLayers...),
 	}
 	limit := min(a.config.MaxMessageBytes, a.budget.MaxFrameBytes)
 	a.messages.Add(1)

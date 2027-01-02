@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/icza/bitio"
 )
@@ -307,13 +308,38 @@ func (b *BitReader) readReplay(sequence *bitSequence, length uint64) uint64 {
 	return read
 }
 
+// readChunkBytes bounds what a requested length alone can allocate. Longer
+// reads grow with the bytes the source actually delivers.
+const readChunkBytes = 64 << 10
+
+func newBitSequence(length uint64) *bitSequence {
+	return &bitSequence{data: make([]byte, 0, min(length/8+(length%8+7)/8, readChunkBytes))}
+}
+
+func (b *BitReader) readSourceBytes(length uint64) ([]byte, error) {
+	buf := make([]byte, min(length, readChunkBytes))
+	n, err := b.readAligned(buf)
+	for err == nil && uint64(n) < length {
+		size := min(length, 2*uint64(n), math.MaxInt)
+		if size == uint64(n) {
+			return buf, errors.New("read exceeds the addressable size")
+		}
+		grown := make([]byte, size)
+		copy(grown, buf)
+		buf = grown
+		var read int
+		read, err = b.readAligned(buf[n:])
+		n += read
+	}
+	return buf[:n], err
+}
+
 func (b *BitReader) readSourceBits(length uint64) ([]byte, uint64, error) {
 	if b.sourceBitOffset == 0 && length%8 == 0 {
-		buf := make([]byte, length/8)
-		n, err := b.readAligned(buf)
-		return buf[:n], uint64(n) * 8, err
+		buf, err := b.readSourceBytes(length / 8)
+		return buf, uint64(len(buf)) * 8, err
 	}
-	sequence := &bitSequence{data: make([]byte, 0, (length+7)/8)}
+	sequence := newBitSequence(length)
 	remaining := length
 
 	// bitio.Reader cannot report a partial byte when an unaligned byte read
@@ -337,15 +363,15 @@ func (b *BitReader) readSourceBits(length uint64) ([]byte, uint64, error) {
 
 	bytesLength := remaining / 8
 	if bytesLength > 0 {
-		buf := make([]byte, bytesLength)
-		bytesRead := 0
-		for bytesRead < len(buf) {
-			n, readErr := b.Reader.Read(buf[bytesRead:])
+		buf := make([]byte, min(bytesLength, readChunkBytes))
+		var bytesRead uint64
+		for bytesRead < bytesLength {
+			n, readErr := b.Reader.Read(buf[:min(bytesLength-bytesRead, readChunkBytes)])
 			if n > 0 {
-				sequence.appendData(buf[bytesRead:bytesRead+n], uint64(n)*8)
-				bytesRead += n
+				sequence.appendData(buf[:n], uint64(n)*8)
+				bytesRead += uint64(n)
 			}
-			if bytesRead == len(buf) {
+			if bytesRead == bytesLength {
 				break
 			}
 			if readErr != nil {
@@ -381,7 +407,7 @@ func (b *BitReader) readBits(length uint64) ([]byte, uint64, error) {
 		return data, bitsRead, err
 	}
 
-	sequence := &bitSequence{data: make([]byte, 0, (length+7)/8)}
+	sequence := newBitSequence(length)
 	replayRead := b.readReplay(sequence, length)
 	var readErr error
 	if replayRead < length {
@@ -395,6 +421,45 @@ func (b *BitReader) readBits(length uint64) ([]byte, uint64, error) {
 		readErr = io.ErrUnexpectedEOF
 	}
 	return sequence.data, sequence.length, readErr
+}
+
+// AtEnd reports whether the source has no further bits. It keeps the position.
+func (b *BitReader) AtEnd() (bool, error) {
+	if err := b.Backup(); err != nil {
+		return false, err
+	}
+	// A whole octet keeps later reads aligned.
+	_, bitsRead, readErr := b.readBits(8)
+	if err := b.Recovery(); err != nil {
+		return false, err
+	}
+	if bitsRead > 0 || readErr == nil {
+		return false, nil
+	}
+	if errors.Is(readErr, io.EOF) {
+		return true, nil
+	}
+	return false, readErr
+}
+
+// ReadRemaining reads until the source reports io.EOF and returns the data with
+// its length in bits. Like ReadBits, it right-aligns a final partial octet.
+func (b *BitReader) ReadRemaining() ([]byte, uint64, error) {
+	sequence := &bitSequence{}
+	for step := uint64(512); ; step = min(step*2, readChunkBytes) {
+		data, bitsRead, err := b.readBits(step * 8)
+		if sequence.length == 0 {
+			sequence.data, sequence.length = data, bitsRead
+		} else {
+			sequence.appendData(data, bitsRead)
+		}
+		if errors.Is(err, io.EOF) {
+			err = nil
+		} else if err == nil {
+			continue
+		}
+		return sequence.data, sequence.length, err
+	}
 }
 
 func (b *BitReader) ReadBits(n uint64) ([]byte, error) {

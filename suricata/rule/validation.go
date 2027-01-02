@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/yaklang/shark/suricata/data/modifier"
 )
 
 // ValidationStage identifies which layer found a compatibility problem.
@@ -76,7 +74,7 @@ func UsesHTTPBuffers(r *Rule) bool {
 		return true
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && modifier.IsHTTPModifier(content.Modifier) {
+		if content != nil && IsHTTPModifier(content.Modifier) {
 			return true
 		}
 	}
@@ -93,7 +91,7 @@ func UsesTLSBuffers(r *Rule) bool {
 		return true
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && content.Modifier >= modifier.TLSCertSubject && content.Modifier <= modifier.JA3SString {
+		if content != nil && content.Modifier >= TLSCertSubject && content.Modifier <= JA3SString {
 			return true
 		}
 	}
@@ -107,7 +105,7 @@ func UsesSSHBuffers(r *Rule) bool {
 		return false
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && (content.Modifier == modifier.SSHProto || content.Modifier == modifier.SSHSoftware) {
+		if content != nil && (content.Modifier == SSHProto || content.Modifier == SSHSoftware) {
 			return true
 		}
 	}
@@ -119,7 +117,7 @@ func UsesDNSQueryBuffer(r *Rule) bool {
 		return false
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && content.Modifier == modifier.DNSQuery {
+		if content != nil && content.Modifier == DNSQuery {
 			return true
 		}
 	}
@@ -131,7 +129,7 @@ func UsesFileData(r *Rule) bool {
 		return false
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && (content.Modifier == modifier.FileData || content.Modifier == modifier.FileMagic) {
+		if content != nil && (content.Modifier == FileData || content.Modifier == FileMagic) {
 			return true
 		}
 	}
@@ -146,7 +144,7 @@ func UsesDCERPC(r *Rule) bool {
 		return true
 	}
 	for _, content := range r.ContentRuleConfig.ContentRules {
-		if content != nil && content.Modifier == modifier.DCERPCStubData {
+		if content != nil && content.Modifier == DCERPCStubData {
 			return true
 		}
 	}
@@ -176,7 +174,7 @@ func UsesPacketHeaderBuffers(r *Rule) bool {
 			continue
 		}
 		switch content.Modifier {
-		case modifier.TCPHDR, modifier.UDPHDR, modifier.IPv4HDR, modifier.IPv6HDR, modifier.ICMPV4HDR, modifier.ICMPV6HDR:
+		case TCPHDR, UDPHDR, IPv4HDR, IPv6HDR, ICMPV4HDR, ICMPV6HDR:
 			return true
 		}
 	}
@@ -450,51 +448,51 @@ func (v *ruleValidator) validateModel() {
 		if contentRule == nil {
 			continue
 		}
-		if modifier.IsHTTPModifier(contentRule.Modifier) && protocol != "http" && protocol != "http1" && protocol != "tcp" && protocol != "tcp-pkt" {
+		if IsHTTPModifier(contentRule.Modifier) && protocol != "http" && protocol != "http1" && protocol != "tcp" && protocol != "tcp-pkt" {
 			v.add(ValidationStageModel, "http-buffer", "HTTP sticky buffers require the http protocol", KeywordUnsupported)
 		}
-		if (protocol == "tcp" || protocol == "tcp-pkt") && UsesHTTPBuffers(v.rule) && contentRule.Modifier == modifier.TCPHDR {
+		if (protocol == "tcp" || protocol == "tcp-pkt") && UsesHTTPBuffers(v.rule) && contentRule.Modifier == TCPHDR {
 			v.add(ValidationStageModel, "tcp.hdr", "TCP header buffers cannot be combined with HTTP sticky buffers", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.DNSQuery && protocol != "dns" {
+		if contentRule.Modifier == DNSQuery && protocol != "dns" {
 			v.add(ValidationStageModel, "dns.query", "DNS query buffers require the dns protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.DNSQuestionName && protocol != "dns" {
+		if contentRule.Modifier == DNSQuestionName && protocol != "dns" {
 			v.add(ValidationStageModel, "dns.queries.rrname", "DNS question name buffers require the dns protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.UDPHDR && protocol != "udp" {
+		if contentRule.Modifier == UDPHDR && protocol != "udp" {
 			v.add(ValidationStageModel, "udp.hdr", "UDP header buffers require the udp protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.ICMPV4HDR && protocol != "icmp" && protocol != "ipv4" {
+		if contentRule.Modifier == ICMPV4HDR && protocol != "icmp" && protocol != "ipv4" {
 			v.add(ValidationStageModel, "icmpv4.hdr", "ICMPv4 header buffers require the icmp or ipv4 protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.ICMPV6HDR && protocol != "icmpv6" && protocol != "ip" && protocol != "ipv6" {
+		if contentRule.Modifier == ICMPV6HDR && protocol != "icmpv6" && protocol != "ip" && protocol != "ipv6" {
 			v.add(ValidationStageModel, "icmpv6.hdr", "ICMPv6 header buffers require the icmpv6, ip or ipv6 protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.FileData || contentRule.Modifier == modifier.FileMagic {
+		if contentRule.Modifier == FileData || contentRule.Modifier == FileMagic {
 			switch protocol {
 			case "http", "http1", "tcp", "tcp-pkt", "smtp", "ftp-data", "smb":
 			default:
 				v.add(ValidationStageModel, "file_data", "file_data/file.magic requires HTTP, TCP payload, SMTP, FTP-DATA or SMB matching", KeywordUnsupported)
 			}
 		}
-		if contentRule.Modifier == modifier.DCERPCStubData && protocol != "dcerpc" && protocol != "smb" && protocol != "tcp" && protocol != "tcp-pkt" && protocol != "udp" {
+		if contentRule.Modifier == DCERPCStubData && protocol != "dcerpc" && protocol != "smb" && protocol != "tcp" && protocol != "tcp-pkt" && protocol != "udp" {
 			v.add(ValidationStageModel, "dcerpc.stub_data", "dcerpc.stub_data requires the dcerpc, smb, tcp, tcp-pkt or udp protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier == modifier.TCPHDR && !isTCPBasedProtocol(protocol) {
+		if contentRule.Modifier == TCPHDR && !isTCPBasedProtocol(protocol) {
 			v.add(ValidationStageModel, "tcp.hdr", "TCP header buffers require a TCP-based protocol", KeywordUnsupported)
 		}
-		if (contentRule.Modifier == modifier.SSHProto || contentRule.Modifier == modifier.SSHSoftware) && protocol != "ssh" && protocol != "tcp" && protocol != "tcp-pkt" {
+		if (contentRule.Modifier == SSHProto || contentRule.Modifier == SSHSoftware) && protocol != "ssh" && protocol != "tcp" && protocol != "tcp-pkt" {
 			v.add(ValidationStageModel, "ssh.proto", "SSH protocol buffers require the ssh, tcp or tcp-pkt protocol", KeywordUnsupported)
 		}
-		if contentRule.Modifier >= modifier.TLSCertSubject && contentRule.Modifier <= modifier.JA3SString &&
+		if contentRule.Modifier >= TLSCertSubject && contentRule.Modifier <= JA3SString &&
 			protocol != "tls" && protocol != "tcp" && protocol != "tcp-pkt" {
 			v.add(ValidationStageModel, "tls-buffer", "TLS buffers require the tls, tcp or tcp-pkt protocol", KeywordUnsupported)
 		}
 		if (protocol == "tcp" || protocol == "tcp-pkt") && UsesHTTPBuffers(v.rule) && UsesTLSBuffers(v.rule) {
 			v.add(ValidationStageModel, "tls-buffer", "HTTP and TLS sticky buffers cannot be combined in one TCP rule", KeywordUnsupported)
 		}
-		if contentRule.DotPrefix && contentRule.Modifier == modifier.Default {
+		if contentRule.DotPrefix && contentRule.Modifier == Default {
 			v.add(ValidationStageModel, "dotprefix", "dotprefix requires a sticky buffer", KeywordUnsupported)
 		}
 		if contentRule.Within != nil && *contentRule.Within < 0 {

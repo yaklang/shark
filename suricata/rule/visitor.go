@@ -2,7 +2,6 @@ package rule
 
 import (
 	"github.com/yaklang/antlr/v4"
-	"github.com/yaklang/shark/suricata/config"
 )
 
 type RuleSyntaxVisitor struct {
@@ -14,7 +13,7 @@ type RuleSyntaxVisitor struct {
 	Errors     []error
 	Rules      []*Rule
 	// 设置环境变量规则
-	Config *config.Config
+	Config *RuleVarsConfig
 
 	// Per-parse caches for immutable header AddressRule / PortRule AST nodes.
 	// Scoped to a single RuleSyntaxVisitor so distinct Parse(..., envs...) calls

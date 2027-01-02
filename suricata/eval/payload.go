@@ -11,9 +11,7 @@ import (
 
 	"errors"
 	"fmt"
-	"github.com/yaklang/shark/suricata/data"
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/numrange"
+	"github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 	"golang.org/x/exp/slices"
 )
@@ -45,8 +43,8 @@ type payloadStepCold struct {
 	withinWide   *int
 	transforms   []string
 	isDataAt     string
-	bsizeRange   *numrange.NumRange
-	dsizeRange   *numrange.NumRange
+	bsizeRange   *rule.NumRange
+	dsizeRange   *rule.NumRange
 	pcre         *pcreStepSpec
 	byteOps      []byteOpSpec
 	base64Spec   *base64DecodeSpec
@@ -59,7 +57,7 @@ type payloadStep struct {
 	depth        int32
 	distance     int32
 	within       int32
-	modifier     modifier.Modifier
+	modifier     pcre.Modifier
 	flags        uint16
 	subDirection uint8
 }
@@ -78,25 +76,25 @@ func storeCompactBound(dst *int32, wide **int, flags *uint16, bit uint16, v *int
 	*wide = &copied
 }
 
-func compilePayloadStep(r *rule.ContentRule, mdf modifier.Modifier) (payloadStep, error) {
+func compilePayloadStep(r *rule.ContentRule, mdf pcre.Modifier) (payloadStep, error) {
 	if r == nil {
 		return payloadStep{modifier: mdf}, nil
 	}
-	var bsizeRange, dsizeRange *numrange.NumRange
+	var bsizeRange, dsizeRange *rule.NumRange
 	var err error
 	if r.BSize != "" {
-		bsizeRange, err = numrange.ParseNumRange(r.BSize)
+		bsizeRange, err = rule.ParseNumRange(r.BSize)
 		if err != nil {
 			return payloadStep{}, fmt.Errorf("invalid bsize: %w", err)
 		}
 	}
 	if r.DSize != "" {
-		dsizeRange, err = numrange.ParseNumRange(r.DSize)
+		dsizeRange, err = rule.ParseNumRange(r.DSize)
 		if err != nil {
 			return payloadStep{}, fmt.Errorf("invalid dsize: %w", err)
 		}
 	}
-	if r.DotPrefix && mdf == modifier.Default {
+	if r.DotPrefix && mdf == pcre.Default {
 		return payloadStep{}, errors.New("dotprefix requires a sticky buffer")
 	}
 
@@ -188,7 +186,7 @@ func compilePayloadStep(r *rule.ContentRule, mdf modifier.Modifier) (payloadStep
 	return step, nil
 }
 
-func newPayloadMatcher(r *rule.ContentRule, mdf modifier.Modifier) (matchHandler, error) {
+func newPayloadMatcher(r *rule.ContentRule, mdf pcre.Modifier) (matchHandler, error) {
 	step, err := compilePayloadStep(r, mdf)
 	if err != nil {
 		return nil, err
@@ -205,13 +203,13 @@ func evalPayloadStep(c *matchContext, s *payloadStep) (handlerErr error) {
 	if s.flags&stepFlagRawBytes != 0 && c.PK != nil {
 		buffer = c.PK.Data()
 	}
-	if mdf != modifier.Default && !rawBytes && buffer == nil {
+	if mdf != pcre.Default && !rawBytes && buffer == nil {
 		c.Reject()
 		return nil
 	}
 	cold := s.cold
 	var transforms []string
-	var bsizeRange, dsizeRange *numrange.NumRange
+	var bsizeRange, dsizeRange *rule.NumRange
 	var pcreSpec *pcreStepSpec
 	var byteOps []byteOpSpec
 	var base64Spec *base64DecodeSpec
@@ -266,7 +264,7 @@ func evalPayloadStep(c *matchContext, s *payloadStep) (handlerErr error) {
 		return nil
 	}
 	if dsizeRange != nil {
-		packetPayload := c.GetBuffer(modifier.Default)
+		packetPayload := c.GetBuffer(pcre.Default)
 		if c.PK != nil {
 			if transportLayer := c.PK.TransportLayer(); transportLayer != nil {
 				packetPayload = transportLayer.LayerPayload()
@@ -335,7 +333,7 @@ func evalPayloadStep(c *matchContext, s *payloadStep) (handlerErr error) {
 			matches = equalFoldASCII(value, s.content)
 		}
 		if c.Must(matches) {
-			recordStepContentMatches(c, mdf, distance, hasDistance, within, hasWithin, &negate, []data.Matched{{Pos: position, Len: len(s.content)}})
+			recordStepContentMatches(c, mdf, distance, hasDistance, within, hasWithin, &negate, []pcre.Matched{{Pos: position, Len: len(s.content)}})
 		}
 		return nil
 	}
@@ -382,7 +380,7 @@ func evalPayloadStep(c *matchContext, s *payloadStep) (handlerErr error) {
 			}
 		}
 	}
-	var indexes []data.Matched
+	var indexes []pcre.Matched
 	if scanRight-scanLeft >= len(s.content) && scanLeft >= left && scanRight <= right {
 		slot, scratch := c.acquireHitScratch()
 		indexes = bytesIndexAllInto(scratch, buffer[scanLeft:scanRight], s.content, nocase)
@@ -399,7 +397,7 @@ func evalPayloadStep(c *matchContext, s *payloadStep) (handlerErr error) {
 	return nil
 }
 
-func recordStepContentMatches(c *matchContext, mdf modifier.Modifier, distance int, hasDistance bool, within int, hasWithin bool, negate *bool, indexes []data.Matched) {
+func recordStepContentMatches(c *matchContext, mdf pcre.Modifier, distance int, hasDistance bool, within int, hasWithin bool, negate *bool, indexes []pcre.Matched) {
 	if hasDistance || hasWithin {
 		anchors, exists := c.GetPrevMatched(mdf)
 		if !exists || len(anchors) == 0 {
@@ -426,7 +424,7 @@ func recordStepContentMatches(c *matchContext, mdf modifier.Modifier, distance i
 // filterRelativeContent uses the same anchor end for the start and end of the
 // window. Both inputs are ordered by end offset, and literal hits are also
 // ordered by start offset, so each cursor only moves forward.
-func filterRelativeContent(hits, anchors []data.Matched, anchorEvidence map[data.Matched]int, distance, within *int, negated bool) ([]data.Matched, map[data.Matched]int) {
+func filterRelativeContent(hits, anchors []pcre.Matched, anchorEvidence map[pcre.Matched]int, distance, within *int, negated bool) ([]pcre.Matched, map[pcre.Matched]int) {
 	start := 0
 	if distance != nil {
 		start = *distance
@@ -438,7 +436,7 @@ func filterRelativeContent(hits, anchors []data.Matched, anchorEvidence map[data
 	return filterRelativeContentRange(hits, anchors, anchorEvidence, start, end, negated)
 }
 
-func filterRelativeContentRange(hits, anchors []data.Matched, anchorEvidence map[data.Matched]int, start, end int, negated bool) ([]data.Matched, map[data.Matched]int) {
+func filterRelativeContentRange(hits, anchors []pcre.Matched, anchorEvidence map[pcre.Matched]int, start, end int, negated bool) ([]pcre.Matched, map[pcre.Matched]int) {
 
 	cursor := 0
 	if negated {
@@ -457,7 +455,7 @@ func filterRelativeContentRange(hits, anchors []data.Matched, anchorEvidence map
 	}
 
 	kept := hits[:0]
-	var evidence map[data.Matched]int
+	var evidence map[pcre.Matched]int
 	// Without inherited evidence, the rightmost eligible anchor reaches the
 	// farthest. Otherwise track the maximum evidence in the sliding window.
 	var bestAnchors []int
@@ -965,19 +963,19 @@ func parseByteExtract(raw string) (byteExtractSpec, error) {
 	return spec, nil
 }
 
-func relativeByteAnchorEnd(c *matchContext, mdf modifier.Modifier) (int, bool) {
+func relativeByteAnchorEnd(c *matchContext, mdf pcre.Modifier) (int, bool) {
 	prev, ok := c.GetPrevMatched(mdf)
 	if ok && len(prev) > 0 {
 		last := prev[len(prev)-1]
 		return last.Pos + last.Len, true
 	}
-	if mdf != modifier.Default {
+	if mdf != pcre.Default {
 		return 0, true
 	}
 	return 0, false
 }
 
-func (s byteExtractSpec) extract(c *matchContext, mdf modifier.Modifier, buffer []byte) bool {
+func (s byteExtractSpec) extract(c *matchContext, mdf pcre.Modifier, buffer []byte) bool {
 	position := s.offset
 	if s.relative {
 		anchorEnd, ok := relativeByteAnchorEnd(c, mdf)
@@ -1024,7 +1022,7 @@ func (s byteExtractSpec) extract(c *matchContext, mdf modifier.Modifier, buffer 
 		c.variables = make(map[string]int64, 4)
 	}
 	c.variables[s.name] = int64(value)
-	c.SetPrevMatched(mdf, []data.Matched{{Pos: position, Len: s.bytes}})
+	c.SetPrevMatched(mdf, []pcre.Matched{{Pos: position, Len: s.bytes}})
 	return true
 }
 
@@ -1148,7 +1146,7 @@ func parseByteMath(raw string) (byteMathSpec, error) {
 	return spec, nil
 }
 
-func (s byteMathSpec) eval(c *matchContext, mdf modifier.Modifier, buffer []byte) bool {
+func (s byteMathSpec) eval(c *matchContext, mdf pcre.Modifier, buffer []byte) bool {
 	position := s.offset
 	if s.relative {
 		anchorEnd, ok := relativeByteAnchorEnd(c, mdf)
@@ -1236,7 +1234,7 @@ func (s byteMathSpec) eval(c *matchContext, mdf modifier.Modifier, buffer []byte
 	return true
 }
 
-func matchByteOps(c *matchContext, mdf modifier.Modifier, buffer []byte, specs []byteOpSpec) error {
+func matchByteOps(c *matchContext, mdf pcre.Modifier, buffer []byte, specs []byteOpSpec) error {
 	for _, spec := range specs {
 		switch spec.kind {
 		case "test":
@@ -1261,16 +1259,16 @@ func matchByteOps(c *matchContext, mdf modifier.Modifier, buffer []byte, specs [
 				return nil
 			}
 			if c.jumpCursor == nil {
-				c.jumpCursor = make(map[modifier.Modifier]jumpCursorState)
+				c.jumpCursor = make(map[pcre.Modifier]jumpCursorState)
 			}
 			c.jumpCursor[mdf] = jumpCursorState{position: target, active: true}
-			c.SetPrevMatched(mdf, []data.Matched{{Pos: target, Len: 0}})
+			c.SetPrevMatched(mdf, []pcre.Matched{{Pos: target, Len: 0}})
 		}
 	}
 	return nil
 }
 
-func (s byteJumpSpec) target(c *matchContext, mdf modifier.Modifier, buffer []byte) (int, bool) {
+func (s byteJumpSpec) target(c *matchContext, mdf pcre.Modifier, buffer []byte) (int, bool) {
 	byteCount := s.bytes
 	if s.bytesVar != "" {
 		value, ok := c.variables[s.bytesVar]
@@ -1343,7 +1341,7 @@ func (s byteJumpSpec) target(c *matchContext, mdf modifier.Modifier, buffer []by
 	return target, true
 }
 
-func (s byteTestSpec) matches(c *matchContext, mdf modifier.Modifier, buffer []byte) bool {
+func (s byteTestSpec) matches(c *matchContext, mdf pcre.Modifier, buffer []byte) bool {
 	byteCount := s.bytes
 	if s.bytesVar != "" {
 		value, ok := c.variables[s.bytesVar]
@@ -1487,7 +1485,7 @@ func compileBase64Decode(raw string) (*base64DecodeSpec, error) {
 	return spec, nil
 }
 
-func (c *matchContext) applyBase64Decode(spec *base64DecodeSpec, mdf modifier.Modifier, buffer []byte) error {
+func (c *matchContext) applyBase64Decode(spec *base64DecodeSpec, mdf pcre.Modifier, buffer []byte) error {
 	if spec == nil {
 		return nil
 	}
@@ -1495,21 +1493,21 @@ func (c *matchContext) applyBase64Decode(spec *base64DecodeSpec, mdf modifier.Mo
 	if spec.relative {
 		prev, ok := c.GetPrevMatched(mdf)
 		if !ok || len(prev) == 0 {
-			c.SetBuffer(modifier.Base64Data, nil)
+			c.SetBuffer(pcre.Base64Data, nil)
 			return nil
 		}
 		last := prev[len(prev)-1]
 		position += last.Pos + last.Len
 	}
 	if position < 0 || position >= len(buffer) {
-		c.SetBuffer(modifier.Base64Data, nil)
+		c.SetBuffer(pcre.Base64Data, nil)
 		return nil
 	}
 	end := position + spec.bytes
 	if end > len(buffer) {
 		end = len(buffer)
 	}
-	c.SetBuffer(modifier.Base64Data, decodeBase64Prefix(buffer[position:end]))
+	c.SetBuffer(pcre.Base64Data, decodeBase64Prefix(buffer[position:end]))
 	return nil
 }
 
@@ -1567,7 +1565,7 @@ func resolveIsDataAtPosition(c *matchContext, token string) (int, error) {
 	return 0, fmt.Errorf("isdataat format error: %q", token)
 }
 
-func matchIsDataAtOnContext(c *matchContext, mdf modifier.Modifier, buffer []byte, raw string) error {
+func matchIsDataAtOnContext(c *matchContext, mdf pcre.Modifier, buffer []byte, raw string) error {
 	parts := strings.Split(raw, ",")
 	first := strings.TrimSpace(parts[0])
 	neg := strings.HasPrefix(first, "!")
@@ -1594,7 +1592,7 @@ func matchIsDataAtOnContext(c *matchContext, mdf modifier.Modifier, buffer []byt
 		c.Reject()
 		return nil
 	}
-	filtered := slices.DeleteFunc(prev, func(m data.Matched) bool {
+	filtered := slices.DeleteFunc(prev, func(m pcre.Matched) bool {
 		return negIf(neg, pos > len(buffer)-m.End())
 	})
 	if !c.Must(len(filtered) > 0) {
@@ -1620,21 +1618,21 @@ func dotPrefixBuffer(buffer []byte) []byte {
 	return append(prefixed, buffer...)
 }
 
-func multiBufferValues(c *matchContext, mdf modifier.Modifier, names [][]byte) [][]byte {
+func multiBufferValues(c *matchContext, mdf pcre.Modifier, names [][]byte) [][]byte {
 	switch mdf {
-	case modifier.DNSQuery, modifier.DNSQuestionName:
-		if c.dns == nil || mdf == modifier.DNSQuery && c.dns.QR {
+	case pcre.DNSQuery, pcre.DNSQuestionName:
+		if c.dns == nil || mdf == pcre.DNSQuery && c.dns.QR {
 			return nil
 		}
 		for _, question := range c.dns.Questions {
 			names = append(names, question.Name)
 		}
 		return names
-	case modifier.HTTPRequestHeader, modifier.HTTPResponseHeader:
+	case pcre.HTTPRequestHeader, pcre.HTTPResponseHeader:
 		if provider, _ := c.Value["httpProvider"].(*httpProvider); provider != nil {
 			return provider.GetHeaderLines(mdf)
 		}
-	case modifier.TLSCerts:
+	case pcre.TLSCerts:
 		if provider, _ := c.Value["tls"].(*tlsProvider); provider != nil {
 			return provider.certs
 		}
@@ -1669,7 +1667,7 @@ func newPayloadStepsSliceHandler(steps []payloadStep) matchHandler {
 	}
 }
 
-func newMultiBufferStepsMatcher(mdf modifier.Modifier, steps []payloadStep) matchHandler {
+func newMultiBufferStepsMatcher(mdf pcre.Modifier, steps []payloadStep) matchHandler {
 	return func(c *matchContext) error {
 		var singleName [1][]byte
 		values := multiBufferValues(c, mdf, singleName[:0])
@@ -1677,7 +1675,7 @@ func newMultiBufferStepsMatcher(mdf modifier.Modifier, steps []payloadStep) matc
 		if len(values) > 1 && len(c.variables) > 0 {
 			originalVariables = maps.Clone(c.variables)
 		}
-		originalBase64, hasBase64 := c.buffer[modifier.Base64Data]
+		originalBase64, hasBase64 := c.buffer[pcre.Base64Data]
 		originalEvidenceEnd := c.protocolEvidenceEnd
 		for i, value := range values {
 			if i > 0 {
@@ -1687,9 +1685,9 @@ func newMultiBufferStepsMatcher(mdf modifier.Modifier, steps []payloadStep) matc
 				maps.Copy(c.variables, originalVariables)
 				c.protocolEvidenceEnd = originalEvidenceEnd
 				if hasBase64 {
-					c.SetBuffer(modifier.Base64Data, originalBase64)
+					c.SetBuffer(pcre.Base64Data, originalBase64)
 				} else {
-					delete(c.buffer, modifier.Base64Data)
+					delete(c.buffer, pcre.Base64Data)
 				}
 			}
 			c.Recover()
@@ -1731,10 +1729,10 @@ func attachPayloadMatcher(c *matchContext) error {
 		steps := make([]payloadStep, len(contentRules))
 		hasMultiBuffer := false
 		for idx, r := range contentRules {
-			mdf := modifier.Default
+			mdf := pcre.Default
 			if r != nil {
 				mdf = r.Modifier
-				if modifier.IsMultiBuffer(mdf) {
+				if pcre.IsMultiBuffer(mdf) {
 					hasMultiBuffer = true
 				}
 			}
@@ -1750,7 +1748,7 @@ func attachPayloadMatcher(c *matchContext) error {
 		} else {
 			for idx := 0; idx < len(contentRules); {
 				r := contentRules[idx]
-				if r != nil && modifier.IsMultiBuffer(r.Modifier) {
+				if r != nil && pcre.IsMultiBuffer(r.Modifier) {
 					mdf := r.Modifier
 					end := idx + 1
 					for end < len(contentRules) && contentRules[end] != nil && contentRules[end].Modifier == mdf && contentRules[end].BufferInstance == r.BufferInstance {
@@ -1761,7 +1759,7 @@ func attachPayloadMatcher(c *matchContext) error {
 					continue
 				}
 				end := idx + 1
-				for end < len(contentRules) && (contentRules[end] == nil || !modifier.IsMultiBuffer(contentRules[end].Modifier)) {
+				for end < len(contentRules) && (contentRules[end] == nil || !pcre.IsMultiBuffer(contentRules[end].Modifier)) {
 					end++
 				}
 				c.Attach(newPayloadStepsSliceHandler(steps[idx:end]))
@@ -1817,7 +1815,7 @@ func attachFastPattern(c *matchContext) error {
 			if cand == nil || cand.Negative || cand.RawBytes || cand.PCREParsed != nil || len(cand.Content) < minCandLen {
 				continue
 			}
-			if cand.Modifier == modifier.Base64Data || modifier.IsMultiBuffer(cand.Modifier) || cand.DotPrefix || !isCaseOnlyTransforms(cand.Transforms) {
+			if cand.Modifier == pcre.Base64Data || pcre.IsMultiBuffer(cand.Modifier) || cand.DotPrefix || !isCaseOnlyTransforms(cand.Transforms) {
 				continue
 			}
 			if len(cand.Content) > bestLen {
@@ -1836,7 +1834,7 @@ func attachFastPattern(c *matchContext) error {
 		// a potentially multi-megabyte stream first would cost more than cr0.
 		return nil
 	}
-	if selected.Modifier == modifier.Base64Data || modifier.IsMultiBuffer(selected.Modifier) {
+	if selected.Modifier == pcre.Base64Data || pcre.IsMultiBuffer(selected.Modifier) {
 		// The full payload workflow selects the current value or decoded buffer.
 		return nil
 	}
@@ -1844,7 +1842,7 @@ func attachFastPattern(c *matchContext) error {
 	if fpSpec == nil || len(fpSpec.content) == 0 {
 		return nil
 	}
-	if fpSpec.dotPrefix && fpSpec.modifier == modifier.Default {
+	if fpSpec.dotPrefix && fpSpec.modifier == pcre.Default {
 		return errors.New("dotprefix requires a sticky buffer")
 	}
 	c.prog.fastPattern = fpSpec

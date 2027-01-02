@@ -8,9 +8,7 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/suricata/data"
-	"github.com/yaklang/shark/suricata/data/modifier"
-	"github.com/yaklang/shark/suricata/data/protocol"
+	"github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
 
@@ -173,7 +171,7 @@ type StreamEvalOptions struct {
 }
 
 // MatchStreamEvidenceWithContext evaluates a stream rule with pre-parsed
-// protocol providers, DCE/RPC bindings, and locked flow-level app-layer protocol.
+// protocol providers, DCE/RPC bindings, and locked flow-level app-layer rule.
 func (m *Matcher) MatchStreamEvidenceWithContext(pk gopacket.Packet, payload []byte, sharedHTTP *HTTPBufferProvider, sharedTLS *TLSBufferProvider, sharedDNS *DNSBufferProvider, dcerpcBindings map[uint16]DCERPCBinding, flowAppProto string) (bool, int, error) {
 	return m.MatchStreamEvidenceWithOptions(pk, payload, StreamEvalOptions{
 		SharedHTTP:     sharedHTTP,
@@ -200,7 +198,7 @@ func (m *Matcher) MatchPackageWithDCERPC(pk gopacket.Packet, dcerpcBindings map[
 }
 
 // MatchPackageWithContext evaluates a packet rule with optional flow-level
-// DCE/RPC context bindings and locked flow-level app-layer protocol.
+// DCE/RPC context bindings and locked flow-level app-layer rule.
 func (m *Matcher) MatchPackageWithContext(pk gopacket.Packet, dcerpcBindings map[uint16]DCERPCBinding, flowAppProto string) (bool, error) {
 	return m.MatchPackageWithOptions(pk, StreamEvalOptions{
 		DCERPCBindings: dcerpcBindings,
@@ -219,8 +217,8 @@ func (m *Matcher) MatchPackageWithOptions(pk gopacket.Packet, opts StreamEvalOpt
 
 type matchHandler func(*matchContext) error
 
-type bufferProvider func(modifier modifier.Modifier) []byte
-type directedBufferProvider func(modifier modifier.Modifier, subDir uint8) []byte
+type bufferProvider func(modifier pcre.Modifier) []byte
+type directedBufferProvider func(modifier pcre.Modifier, subDir uint8) []byte
 
 type jumpCursorState struct {
 	position int
@@ -237,17 +235,17 @@ type matchContext struct {
 
 	provider    bufferProvider
 	dirProvider directedBufferProvider
-	buffer      map[modifier.Modifier][]byte
+	buffer      map[pcre.Modifier][]byte
 
 	Value map[string]any
 
-	prevMatched  []data.Matched
-	prevModifier modifier.Modifier
-	prevEvidence map[data.Matched]int
-	scratchSlots [2]*[]data.Matched
-	jumpCursor   map[modifier.Modifier]jumpCursorState
+	prevMatched  []pcre.Matched
+	prevModifier pcre.Modifier
+	prevEvidence map[pcre.Matched]int
+	scratchSlots [2]*[]pcre.Matched
+	jumpCursor   map[pcre.Modifier]jumpCursorState
 	variables    map[string]int64
-	bufferStart  [1]data.Matched
+	bufferStart  [1]pcre.Matched
 
 	PK                  gopacket.Packet
 	Rule                *rule.Rule
@@ -408,26 +406,26 @@ const maxPooledMatchedCap = 65536
 
 var matchedSlicePool = sync.Pool{
 	New: func() any {
-		s := make([]data.Matched, 0, 64)
+		s := make([]pcre.Matched, 0, 64)
 		return &s
 	},
 }
 
-func sameMatchedBacking(a, b []data.Matched) bool {
+func sameMatchedBacking(a, b []pcre.Matched) bool {
 	if cap(a) == 0 || cap(b) == 0 {
 		return false
 	}
 	return &a[:cap(a)][0] == &b[:cap(b)][0]
 }
 
-func (c *matchContext) acquireHitScratch() (*[]data.Matched, []data.Matched) {
+func (c *matchContext) acquireHitScratch() (*[]pcre.Matched, []pcre.Matched) {
 	slotIdx := 0
 	if c.scratchSlots[0] != nil && sameMatchedBacking(*c.scratchSlots[0], c.prevMatched) {
 		slotIdx = 1
 	}
 	slot := c.scratchSlots[slotIdx]
 	if slot == nil {
-		slot = matchedSlicePool.Get().(*[]data.Matched)
+		slot = matchedSlicePool.Get().(*[]pcre.Matched)
 		c.scratchSlots[slotIdx] = slot
 	}
 	return slot, (*slot)[:0]
@@ -472,14 +470,14 @@ func (c *matchContext) Tidy() {
 	c.provider = nil
 	c.dirProvider = nil
 	if c.buffer == nil {
-		c.buffer = make(map[modifier.Modifier][]byte, 4)
+		c.buffer = make(map[pcre.Modifier][]byte, 4)
 	} else {
 		clear(c.buffer)
 	}
 	c.pos = -1
 	c.rejected = false
 	c.prevMatched = nil
-	c.prevModifier = modifier.Default
+	c.prevModifier = pcre.Default
 	c.prevEvidence = nil
 	if c.jumpCursor != nil {
 		clear(c.jumpCursor)
@@ -495,12 +493,12 @@ func compile(r *rule.Rule) (*matchProgram, error) {
 	}
 	if r != nil && r.ContentRuleConfig != nil {
 		for _, cr := range r.ContentRuleConfig.ContentRules {
-			if cr != nil && cr.Modifier == modifier.DCERPCStubData {
+			if cr != nil && cr.Modifier == pcre.DCERPCStubData {
 				prog.dcerpcUsesStub = true
 				break
 			}
 		}
-		prog.dcerpcSkipBindOnly = (r.Protocol == protocol.SMB || r.Protocol == protocol.DCERPC) && len(r.ContentRuleConfig.ContentRules) == 0
+		prog.dcerpcSkipBindOnly = (r.Protocol == rule.SMB || r.Protocol == rule.DCERPC) && len(r.ContentRuleConfig.ContentRules) == 0
 	}
 	c := &matchContext{
 		Rule:     r,
@@ -591,7 +589,7 @@ func (c *matchContext) evalPayloadEvidenceWithOptions(pk gopacket.Packet, payloa
 	}
 	end := c.protocolEvidenceEnd
 	baseOffset := 0
-	if c.prevModifier == modifier.FileData || c.prevModifier == modifier.FileMagic {
+	if c.prevModifier == pcre.FileData || c.prevModifier == pcre.FileMagic {
 		baseOffset = c.fileDataOffset
 	}
 	for _, evidence := range c.prevMatched {
@@ -620,7 +618,7 @@ func (c *matchContext) evalPacket(pk gopacket.Packet, overridePayload []byte) (e
 
 func matchMutex(c *matchContext) error {
 	switch c.Rule.Protocol {
-	case protocol.IP, protocol.IPv4, protocol.IPv6:
+	case rule.IP, rule.IPv4, rule.IPv6:
 		c.Attach(ipMatcher, ipCfgMatch, ipParser)
 		if c.Rule.SourcePort != nil && !c.Rule.SourcePort.Any ||
 			c.Rule.DestinationPort != nil && !c.Rule.DestinationPort.Any {
@@ -630,14 +628,14 @@ func matchMutex(c *matchContext) error {
 			return err
 		}
 		return attachPayloadMatcher(c)
-	case protocol.DNS:
+	case rule.DNS:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, dnsParser)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		c.Attach(dnsMatcher)
 		return attachPayloadMatcher(c)
-	case protocol.HTTP, protocol.HTTP1:
+	case rule.HTTP, rule.HTTP1:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, httpParser)
 		if c.Rule.ContentRuleConfig != nil && c.Rule.ContentRuleConfig.HTTP2Config != nil {
 			c.Attach(http2Matcher)
@@ -647,14 +645,14 @@ func matchMutex(c *matchContext) error {
 		}
 		attachHTTPMatcher(c)
 		return attachPayloadMatcher(c)
-	case protocol.HTTP2:
+	case rule.HTTP2:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, tcpParser, http2Matcher)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		c.Attach(tcpCfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.TCP, protocol.TCPPacket:
+	case rule.TCP, rule.TCPPacket:
 		if rule.UsesSSHBuffers(c.Rule) {
 			c.Attach(ipMatcher, ipCfgMatch, portMatcher, sshProtoParser)
 			if err := attachFastPattern(c); err != nil {
@@ -700,7 +698,7 @@ func matchMutex(c *matchContext) error {
 		}
 		c.Attach(tcpCfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.SMTP:
+	case rule.SMTP:
 		parser := tcpParser
 		if rule.UsesFileData(c.Rule) {
 			parser = smtpParser
@@ -711,12 +709,12 @@ func matchMutex(c *matchContext) error {
 		}
 		c.Attach(tcpCfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.FTP, protocol.FTPData, protocol.SMB,
-		protocol.SSH, protocol.RDP, protocol.DCERPC, protocol.Telnet, protocol.TCPStream:
+	case rule.FTP, rule.FTPData, rule.SMB,
+		rule.SSH, rule.RDP, rule.DCERPC, rule.Telnet, rule.TCPStream:
 		// Application protocols that ride on TCP share the TCP header/payload
 		// pipeline. SSH additionally exposes its version banner as a buffer.
 		parser := tcpParser
-		if protocol.SSH == c.Rule.Protocol && rule.UsesSSHBuffers(c.Rule) {
+		if rule.SSH == c.Rule.Protocol && rule.UsesSSHBuffers(c.Rule) {
 			parser = sshProtoParser
 		}
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, parser)
@@ -728,19 +726,19 @@ func matchMutex(c *matchContext) error {
 		}
 		c.Attach(tcpCfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.SNMP:
+	case rule.SNMP:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, snmpParser, snmpMatcher)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		return attachPayloadMatcher(c)
-	case protocol.SIP:
+	case rule.SIP:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, tcpOrUDPParser)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		return attachPayloadMatcher(c)
-	case protocol.UDP, protocol.IKE, protocol.BitTorrentDHT:
+	case rule.UDP, rule.IKE, rule.BitTorrentDHT:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, udpParser)
 		if rule.UsesDCERPC(c.Rule) {
 			c.Attach(dcerpcMatcher)
@@ -752,21 +750,21 @@ func matchMutex(c *matchContext) error {
 			return err
 		}
 		return attachPayloadMatcher(c)
-	case protocol.ICMP:
+	case rule.ICMP:
 		c.Attach(ipMatcher, ipCfgMatch, icmpParser)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		c.Attach(icmpCfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.ICMPv6:
+	case rule.ICMPv6:
 		c.Attach(ipMatcher, ipCfgMatch, icmpv6Parser)
 		if err := attachFastPattern(c); err != nil {
 			return err
 		}
 		c.Attach(icmpv6CfgMatch)
 		return attachPayloadMatcher(c)
-	case protocol.TLS:
+	case rule.TLS:
 		c.Attach(ipMatcher, ipCfgMatch, portMatcher, tlsParser)
 		if c.Rule.ContentRuleConfig.TLSConfig != nil {
 			c.Attach(tlsMatcher)
@@ -780,36 +778,36 @@ func matchMutex(c *matchContext) error {
 	}
 }
 
-func (c *matchContext) SetBufferProvider(p func(modifier modifier.Modifier) []byte) {
+func (c *matchContext) SetBufferProvider(p func(modifier pcre.Modifier) []byte) {
 	c.provider = p
 }
 
-func (c *matchContext) SetDirectedBufferProvider(p func(modifier modifier.Modifier, subDir uint8) []byte) {
+func (c *matchContext) SetDirectedBufferProvider(p func(modifier pcre.Modifier, subDir uint8) []byte) {
 	c.dirProvider = p
 }
 
-func (c *matchContext) GetBufferDirected(mdf modifier.Modifier, subDir uint8) []byte {
+func (c *matchContext) GetBufferDirected(mdf pcre.Modifier, subDir uint8) []byte {
 	if subDir != rule.SubDirAny && c.dirProvider != nil {
 		return c.dirProvider(mdf, subDir)
 	}
-	if mdf == modifier.FileData && c.hasExplicitFile {
+	if mdf == pcre.FileData && c.hasExplicitFile {
 		return c.explicitFileData
 	}
 	return c.GetBuffer(mdf)
 }
 
-func (c *matchContext) GetBuffer(modifier modifier.Modifier) []byte {
+func (c *matchContext) GetBuffer(modifier pcre.Modifier) []byte {
 	if _, ok := c.buffer[modifier]; !ok {
 		c.buffer[modifier] = c.provider(modifier)
 	}
 	return c.buffer[modifier]
 }
 
-func (c *matchContext) SetBuffer(modifier modifier.Modifier, buf []byte) {
+func (c *matchContext) SetBuffer(modifier pcre.Modifier, buf []byte) {
 	c.buffer[modifier] = buf
 }
 
-func (c *matchContext) takeJumpCursor(mdf modifier.Modifier) (int, bool) {
+func (c *matchContext) takeJumpCursor(mdf pcre.Modifier) (int, bool) {
 	state, ok := c.jumpCursor[mdf]
 	if !ok || !state.active {
 		return 0, false
@@ -819,35 +817,35 @@ func (c *matchContext) takeJumpCursor(mdf modifier.Modifier) (int, bool) {
 }
 
 // GetPrevMatched return true if the previous match for current modifier existed.
-func (c *matchContext) GetPrevMatched(mdf modifier.Modifier) ([]data.Matched, bool) {
+func (c *matchContext) GetPrevMatched(mdf pcre.Modifier) ([]pcre.Matched, bool) {
 	if c.prevModifier == mdf && len(c.prevMatched) > 0 {
 		return c.prevMatched, true
 	}
 	return nil, false
 }
 
-func (c *matchContext) SetPrevMatched(mdf modifier.Modifier, matched []data.Matched) {
+func (c *matchContext) SetPrevMatched(mdf pcre.Modifier, matched []pcre.Matched) {
 	c.setPrevMatchedWithEvidence(mdf, matched, nil)
 }
 
-func (c *matchContext) setPrevMatchedWithEvidence(mdf modifier.Modifier, matched []data.Matched, evidence map[data.Matched]int) {
+func (c *matchContext) setPrevMatchedWithEvidence(mdf pcre.Modifier, matched []pcre.Matched, evidence map[pcre.Matched]int) {
 	c.prevModifier = mdf
 	c.prevMatched = matched
 	c.prevEvidence = evidence
 }
 
-func matchEvidenceEnd(hit data.Matched, evidence map[data.Matched]int) int {
+func matchEvidenceEnd(hit pcre.Matched, evidence map[pcre.Matched]int) int {
 	return max(hit.End(), evidence[hit])
 }
 
 // recordMatchEvidence stores the farthest byte needed by a surviving chain
 // when a relative operation moved the inspection cursor backward.
-func recordMatchEvidence(evidence map[data.Matched]int, hit data.Matched, end int) map[data.Matched]int {
+func recordMatchEvidence(evidence map[pcre.Matched]int, hit pcre.Matched, end int) map[pcre.Matched]int {
 	if end <= hit.End() || end <= evidence[hit] {
 		return evidence
 	}
 	if evidence == nil {
-		evidence = make(map[data.Matched]int)
+		evidence = make(map[pcre.Matched]int)
 	}
 	evidence[hit] = end
 	return evidence

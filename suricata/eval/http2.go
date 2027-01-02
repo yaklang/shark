@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/gopacket/gopacket"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 	"golang.org/x/net/http2/hpack"
 )
 

@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/yaklang/shark/internal/codec"
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/suricata/data"
-	pcapx "github.com/yaklang/shark/suricata/internal/pcapxcompat"
 	"github.com/yaklang/shark/suricata/pcre"
 	"github.com/yaklang/shark/suricata/rule"
 )
@@ -193,22 +191,22 @@ func TestPCRE(t *testing.T) {
 	matches, err := matcher.Match([]byte("abc abc ab"))
 	assert.NoError(t, err)
 	assert.Equal(t, 3, len(matches), "match failed")
-	assert.Equal(t, data.Matched{Pos: 0, Len: 3}, matches[0], "match failed")
-	assert.Equal(t, data.Matched{Pos: 4, Len: 3}, matches[1], "match failed")
-	assert.Equal(t, data.Matched{Pos: 8, Len: 2}, matches[2], "match failed")
+	assert.Equal(t, pcre.Matched{Pos: 0, Len: 3}, matches[0], "match failed")
+	assert.Equal(t, pcre.Matched{Pos: 4, Len: 3}, matches[1], "match failed")
+	assert.Equal(t, pcre.Matched{Pos: 8, Len: 2}, matches[2], "match failed")
 }
 
 func buildTCPPacket(t testing.TB, payload []byte) gopacket.Packet {
 	t.Helper()
-	raw, err := pcapx.PacketBuilder(
-		pcapx.WithEthernet_NextLayerType("ip"),
-		pcapx.WithEthernet_SrcMac("00:00:00:00:00:01"),
-		pcapx.WithEthernet_DstMac("00:00:00:00:00:02"),
-		pcapx.WithIPv4_SrcIP("192.0.2.1"),
-		pcapx.WithIPv4_DstIP("192.0.2.2"),
-		pcapx.WithTCP_SrcPort(12345),
-		pcapx.WithTCP_DstPort(80),
-		pcapx.WithPayload(payload),
+	raw, err := PacketBuilder(
+		WithEthernet_NextLayerType("ip"),
+		WithEthernet_SrcMac("00:00:00:00:00:01"),
+		WithEthernet_DstMac("00:00:00:00:00:02"),
+		WithIPv4_SrcIP("192.0.2.1"),
+		WithIPv4_DstIP("192.0.2.2"),
+		WithTCP_SrcPort(12345),
+		WithTCP_DstPort(80),
+		WithPayload(payload),
 	)
 	if err != nil {
 		t.Fatal(err)

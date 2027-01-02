@@ -60,7 +60,17 @@ type DefParser struct {
 	cfg   base.Config
 	bpPos []uint64
 	bpOut []base.BitWriterState
+	// depth counts the nodes being parsed inside one another. Imported rules
+	// resolve to the parser of the outermost tree, so it spans them.
+	depth int
 }
+
+// maxNodeDepth bounds nodes being parsed inside one another. A rule can refer to
+// itself, so the input chooses the depth. The deepest message in the test corpus
+// needs 25; a nested BER element takes two. It also bounds a chain of type
+// aliases, which expands without opening a node.
+const maxNodeDepth = 64
+
 type Operator struct {
 	ParseStruct   func(node *base.Node) (bool, error)
 	ParseTerminal func(node *base.Node) error
@@ -108,6 +118,7 @@ func (d *DefParser) OnRoot(node *base.Node) error {
 	buffer := &bytes.Buffer{}
 	node.Ctx.SetItem("buffer", buffer)
 	node.Ctx.SetItem("writer", base.NewBitWriter(buffer))
+	d.depth = 0
 	d.ctx = node.Ctx
 	d.bpPos = nil
 	d.bpOut = nil
@@ -135,7 +146,10 @@ func (d *DefParser) Operate(operator *Operator, node *base.Node) error {
 }
 
 func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
-	if node.Cfg.Has(CfgRefType) {
+	for aliases := 0; node.Cfg.Has(CfgRefType); aliases++ {
+		if aliases == maxNodeDepth {
+			return fmt.Errorf("type reference chain exceeds %d aliases", maxNodeDepth)
+		}
 		typeNode, err := ParseRefNode(node)
 		if err != nil {
 			return fmt.Errorf("new node by type error: %w", err)
@@ -147,7 +161,6 @@ func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
 		if err := InitNode(node); err != nil {
 			return err
 		}
-		return d.operate(operator, node)
 	}
 	if node.Name == "root" {
 		irootNodeMap := node.Ctx.GetItem(CfgRootMap)
@@ -308,10 +321,24 @@ func (d *DefParser) operate(operator nodeOperation, node *base.Node) error {
 				element.Cfg.SetItem(CfgParent, node)
 				//node.Children = append(node.Children, element)
 				//node.Cfg.GetItem("exception-plan")
-				l, err := getNodeLength(element)
+				l, bounded, err := parseLengthByLengthConfig(element)
 				if err != nil {
 					_ = operator.recovery()
 					return fmt.Errorf("get remaining space error: %w", err)
+				}
+				if !bounded {
+					// The remaining length of a plain reader is unknown. Its end
+					// closes the list exactly like the end of bounded input.
+					if p, ok := operator.(*parseExecution); ok {
+						atEnd, err := p.reader.AtEnd()
+						if err != nil {
+							_ = operator.recovery()
+							return fmt.Errorf("get remaining space error: %w", err)
+						}
+						if atEnd {
+							l = 0
+						}
+					}
 				}
 				if l == 0 {
 					node.Children = node.Children[:len(node.Children)-1]
@@ -524,6 +551,11 @@ func (d *DefParser) Generate(data any, node *base.Node) error {
 	return d.Operate(operator, node)
 }
 func (d *DefParser) Parse(data *base.BitReader, node *base.Node) error {
+	if d.depth == maxNodeDepth {
+		return fmt.Errorf("rule nesting exceeds %d nodes", maxNodeDepth)
+	}
+	d.depth++
+	defer func() { d.depth-- }()
 	return d.operate(&parseExecution{parser: d, reader: data, origin: node}, node)
 }
 

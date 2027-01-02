@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/yaklang/shark/pcaputil"
-	"github.com/yaklang/shark/suricata/engine"
 )
 
 type engineOptions struct {
@@ -60,12 +59,12 @@ func WithDisablePrefilter(disable bool) EngineOption {
 	return func(o *engineOptions) { o.disablePrefilter = disable }
 }
 
-// Engine is a concurrency-safe top-level Suricata engine. One Engine can be
+// Engine is a concurrency-safe top-level Suricata  One Engine can be
 // attached to at most one active capture at a time, while its CompiledRuleset
 // can be shared by many engines.
 type Engine struct {
 	lifecycleMu sync.Mutex
-	stateful    *engine.StatefulEngine
+	stateful    *StatefulEngine
 	current     *CompiledRuleset
 	closed      bool
 	attached    bool
@@ -81,33 +80,20 @@ var (
 	errNilRuleset     = errors.New("nil compiled ruleset")
 )
 
-func viewLabel(view engine.InspectionView) string {
-	switch view {
-	case engine.ViewPhysicalPacket:
-		return "physical"
-	case engine.ViewNormalizedPacket:
-		return "packet"
-	case engine.ViewStream:
-		return "stream"
-	case engine.ViewTransaction:
-		return "transaction"
-	case engine.ViewFlowCreated:
-		return "flow-created"
-	case engine.ViewFlowClosed:
-		return "flow-closed"
-	default:
-		return ""
-	}
-}
-
-func toAlert(alert engine.Alert) *Alert {
+func toAlert(alert Alert) *Alert {
 	out := &Alert{
 		Timestamp:     alert.Timestamp,
+		Rule:          alert.Rule,
+		Flow:          alert.Flow,
+		View:          alert.View,
+		Profile:       alert.Profile,
+		Tagged:        alert.Tagged,
+		EventID:       alert.EventID,
+		References:    append([]pcaputil.PacketReference(nil), alert.References...),
 		Direction:     alert.Direction,
 		Protocol:      alert.Protocol,
 		Target:        alert.Target,
 		Summary:       alert.Summary,
-		View:          viewLabel(alert.View),
 		FlowID:        alert.FlowID,
 		TCPFlowID:     alert.TCPFlowID,
 		TransactionID: alert.TransactionID,
@@ -131,7 +117,7 @@ func toAlert(alert engine.Alert) *Alert {
 			out.AppProto = alert.Rule.Protocol
 		}
 	}
-	var src, dst engine.Endpoint
+	var src, dst Endpoint
 	if alert.Direction == 1 {
 		src, dst = alert.Flow.Second, alert.Flow.First
 	} else {
@@ -151,11 +137,16 @@ func toAlert(alert engine.Alert) *Alert {
 	return out
 }
 
-func toDiagnostic(diag engine.Diagnostic) Diagnostic {
+func toDiagnostic(diag Diagnostic) Diagnostic {
 	out := Diagnostic{
 		Timestamp: diag.Timestamp,
+		Flow:      diag.Flow,
+		Rule:      diag.Rule,
 		Kind:      diag.Kind,
 		Message:   diag.Message,
+		Protocol:  diag.Protocol,
+		FlowID:    diag.FlowID,
+		TCPFlowID: diag.TCPFlowID,
 	}
 	if diag.Rule != nil {
 		out.SID = diag.Rule.Sid
@@ -191,7 +182,7 @@ func NewEngine(initial *CompiledRuleset, opts ...EngineOption) (*Engine, error) 
 		}
 		current = initial
 	} else {
-		snapshot, err := engine.CompileSnapshot(nil, engine.SnapshotConfig{DisablePrefilter: options.disablePrefilter})
+		snapshot, err := CompileSnapshot(nil, SnapshotConfig{DisablePrefilter: options.disablePrefilter})
 		if err != nil {
 			return nil, err
 		}
@@ -203,13 +194,13 @@ func NewEngine(initial *CompiledRuleset, opts ...EngineOption) (*Engine, error) 
 		})
 	}
 
-	engineCfg := engine.Config{
+	engineCfg := Config{
 		MaxStreamBytes:         options.maxStreamBytes,
 		MaxFlows:               options.maxPendingFlows,
 		UDPFlowTimeout:         options.udpIdleTimeout,
 		PreserveProtocolParser: options.preserveParser,
 		DisablePrefilter:       options.disablePrefilter,
-		OnAlert: func(alert engine.Alert) {
+		OnAlert: func(alert Alert) {
 			converted := toAlert(alert)
 			e.callbackMu.Lock()
 			cb := e.onAlert
@@ -218,7 +209,7 @@ func NewEngine(initial *CompiledRuleset, opts ...EngineOption) (*Engine, error) 
 			}
 			e.callbackMu.Unlock()
 		},
-		OnDiagnostic: func(diag engine.Diagnostic) {
+		OnDiagnostic: func(diag Diagnostic) {
 			converted := toDiagnostic(diag)
 			e.callbackMu.Lock()
 			cb := e.onDiagnostic
@@ -228,7 +219,7 @@ func NewEngine(initial *CompiledRuleset, opts ...EngineOption) (*Engine, error) 
 			e.callbackMu.Unlock()
 		},
 	}
-	stateful, err := engine.NewStatefulEngineFromSnapshot(current.snapshot, engineCfg)
+	stateful, err := NewStatefulEngineFromSnapshot(current.snapshot, engineCfg)
 	if err != nil {
 		current.release()
 		return nil, err
@@ -312,7 +303,7 @@ func (e *Engine) clearAttached() {
 	e.lifecycleMu.Unlock()
 }
 
-// Stats returns current runtime counters for the engine.
+// Stats returns current runtime counters for the
 func (e *Engine) Stats() EngineStats {
 	if e == nil {
 		return EngineStats{}
@@ -323,34 +314,7 @@ func (e *Engine) Stats() EngineStats {
 	if stateful == nil {
 		return EngineStats{}
 	}
-	stats := stateful.Stats()
-	return EngineStats{
-		Events:                 stats.Events,
-		PacketEvents:           stats.PacketEvents,
-		StreamEvents:           stats.StreamEvents,
-		Transactions:           stats.Transactions,
-		Alerts:                 stats.Alerts,
-		Suppressed:             stats.Suppressed,
-		Diagnostics:            stats.Diagnostics,
-		ActiveFlows:            stats.ActiveFlows,
-		ActiveRules:            stats.Prefilter.ActiveRules,
-		Reloads:                stats.Prefilter.Reloads,
-		PrefilterEnabled:       stats.Prefilter.Enabled,
-		CandidatesEvaluated:    stats.Prefilter.CandidatesEvaluated,
-		RulesSkipped:           stats.Prefilter.RulesSkipped,
-		StreamFastFailHTTP:     stats.Prefilter.StreamFastFailHTTP,
-		StreamFastFailTLS:      stats.Prefilter.StreamFastFailTLS,
-		DecompressedHTTPBodies: stats.Prefilter.DecompressedHTTPBodies,
-		PhysicalPackets:        stats.Capture.PhysicalPackets,
-		NormalizedPackets:      stats.Capture.NormalizedPackets,
-		FlowPackets:            stats.Capture.FlowPackets,
-		StreamFrames:           stats.Capture.StreamFrames,
-		FlowsCreated:           stats.Capture.FlowsCreated,
-		FlowsClosed:            stats.Capture.FlowsClosed,
-		JoinHits:               stats.Capture.JoinHits,
-		JoinMisses:             stats.Capture.JoinMisses,
-		JoinEvictions:          stats.Capture.JoinEvictions,
-	}
+	return stateful.Stats()
 }
 
 // Close releases the engine and its reference to the bound ruleset. It is

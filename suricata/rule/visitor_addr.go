@@ -4,8 +4,7 @@ import (
 	"encoding/binary"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/internal/utils"
-	"github.com/yaklang/shark/suricata/config"
-	"github.com/yaklang/shark/suricata/parser"
+	"github.com/yaklang/shark/suricata/rule/parser"
 	"math/big"
 	"math/rand"
 	"net/netip"
@@ -38,11 +37,11 @@ type AddressRule struct {
 	ipv4Ranges   []ipv4Range
 	ipv6Prefixes []netip.Prefix
 	positiveSlow []*AddressRule
-	envMatcher   *config.VarMatcher
+	envMatcher   *VarMatcher
 	prepared     bool
 
 	// envtable
-	Config *config.Config
+	Config *RuleVarsConfig
 	Env    string
 }
 

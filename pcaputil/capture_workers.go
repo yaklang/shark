@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/pcap"
 )
 
 // Exclusive bin-parser/worker captures own a finite-timeout native reader. No producer goroutine
@@ -18,24 +18,50 @@ func openLiveWorkers(conf *CaptureConfig, ctx context.Context, h *PcapHandleWrap
 	if private {
 		read = h.handle.ZeroCopyReadPacketData
 	}
-	link := h.LinkType()
-	return readLiveWorkerPackets(conf, ctx, read, link, private)
+	described := func() ([]byte, gopacket.CaptureInfo, error) {
+		raw, ci, err := read()
+		if err != nil {
+			err = h.describeReadError(err)
+		}
+		return raw, ci, err
+	}
+	return readLiveWorkerPackets(conf, ctx, described, h.LinkType(), private, h.liveErrorPolicy())
 }
 
 // Keep the native reader separate so offline regressions exercise live dispatch.
-func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func() ([]byte, gopacket.CaptureInfo, error), link layers.LinkType, private bool) error {
+func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func() ([]byte, gopacket.CaptureInfo, error), link layers.LinkType, private bool, policy liveErrorPolicy) error {
 	d := offlineDecoder{conf: conf, link: link}
 	var number uint64
+	var failures readFailures
+	var watch deviceWatch
 	for ctx.Err() == nil {
+		began := time.Now()
 		raw, ci, err := read()
-		if err == pcap.NextErrorTimeoutExpired {
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return failures.err
+			}
+			if errors.Is(err, ErrCaptureTimeout) {
+				failures = readFailures{}
+				if watch.err == nil {
+					continue
+				}
+			} else {
+				now := time.Now()
+				if failures.add(&policy, err, began, now) {
+					return err
+				}
+				watch.add(&policy, err, now)
+				time.Sleep(policy.retry)
+			}
+			// The native timeout is finite, so a silent device still gets here.
+			if err := watch.check(&policy, time.Now()); err != nil {
+				return err
+			}
 			continue
 		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
+		if failures.err != nil {
+			failures = readFailures{}
 		}
 		number++
 		evidence := evidenceFrom(ci)
@@ -43,14 +69,14 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 			evidence.Ref.Number = number
 		}
 		ci = withEvidence(ci, evidence)
-		conf.trafficPool.observeCaptureInfo(len(raw), ci)
+		conf.trafficPool.ObserveCaptureInfo(len(raw), ci)
 		if conf.recorder != nil {
 			if err := conf.recorder.write(raw, ci, link); err != nil {
 				return err
 			}
 		}
 		if private {
-			if conf.trafficPool.parallel == nil {
+			if !conf.trafficPool.HasWorkers() {
 				d.feed(ctx, raw, ci)
 				continue
 			}
@@ -59,11 +85,10 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 					if conf.binParser != nil {
 						d.feed(ctx, raw, ci)
 					} else {
-						conf.trafficPool.malformedPacket(err.Error())
+						conf.trafficPool.MalformedPacket(err.Error())
 					}
 				} else if ok {
-					key.domain = evidence.Ref.Domain
-					conf.trafficPool.parallel.submit(workerPacket{data: raw, ts: ci.Timestamp, captureLength: ci.CaptureLength, originalLength: ci.Length, link: link, raw: true, key: key, evidence: evidence})
+					conf.trafficPool.SubmitRawPacket(raw, ci.Timestamp, ci.CaptureLength, ci.Length, link, evidence, key)
 				} else if conf.binParser != nil {
 					d.feed(ctx, raw, ci)
 				}

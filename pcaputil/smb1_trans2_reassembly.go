@@ -2,7 +2,9 @@ package pcaputil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/yaklang/shark/bin-parser/parser/stream_parser"
 	"github.com/yaklang/shark/internal/log"
@@ -12,11 +14,14 @@ import (
 // SMB. The concatenated buffer is observed context and has no single PDU range.
 type smb1Trans2Buffer struct {
 	totalP, totalD int
-	params, data   []smb1Trans2Span
-	unicode        bool
-	publications   int
-	paramsOut      []byte
-	dataOut        []byte
+	maxSpans       int
+	// Sorted, disjoint and non-adjacent. Clones share these spans, so add
+	// replaces them instead of writing to them.
+	params, data []smb1Trans2Span
+	unicode      bool
+	publications int
+	paramsOut    []byte
+	dataOut      []byte
 }
 
 type smb1Trans2Span struct {
@@ -24,12 +29,13 @@ type smb1Trans2Span struct {
 	b  []byte
 }
 
-func smb1Trans2Start(header, body map[string]any) *smb1Trans2Buffer {
+func smb1Trans2Start(header, body map[string]any, maxSpans int) *smb1Trans2Buffer {
 	flags2, _ := header["Flags 2"].(uint16)
 	buf := &smb1Trans2Buffer{
-		totalP:  int(smb1MapUint16(body["Total Parameter Count"])),
-		totalD:  int(smb1MapUint16(body["Total Data Count"])),
-		unicode: flags2&0x8000 != 0,
+		totalP:   int(smb1MapUint16(body["Total Parameter Count"])),
+		totalD:   int(smb1MapUint16(body["Total Data Count"])),
+		unicode:  flags2&0x8000 != 0,
+		maxSpans: maxSpans,
 	}
 	if raw, ok := body["Parameters"].([]byte); ok {
 		_, _ = buf.add(true, 0, raw)
@@ -50,10 +56,6 @@ func (b *smb1Trans2Buffer) clone() *smb1Trans2Buffer {
 		return nil
 	}
 	out := *b
-	out.params = smb1CloneSpans(b.params)
-	out.data = smb1CloneSpans(b.data)
-	out.paramsOut = bytes.Clone(b.paramsOut)
-	out.dataOut = bytes.Clone(b.dataOut)
 	return &out
 }
 
@@ -164,35 +166,47 @@ func (b *smb1Trans2Buffer) add(param bool, at int, chunk []byte) (string, error)
 	if at < 0 || at > total || len(chunk) > total-at {
 		return "", fmt.Errorf("CIFS TRANSACTION2: displacement is outside the total")
 	}
-	for _, span := range spans {
-		lo, hi := at, at+len(chunk)
-		if span.at > lo {
-			lo = span.at
-		}
-		end := span.at + len(span.b)
-		if end < hi {
-			hi = end
-		}
+	end := at + len(chunk)
+	first := sort.Search(len(spans), func(i int) bool { return spans[i].at+len(spans[i].b) >= at })
+	last := first
+	for ; last < len(spans) && spans[last].at <= end; last++ {
+		span := spans[last]
+		lo, hi := max(at, span.at), min(end, span.at+len(span.b))
 		if lo < hi && !bytes.Equal(span.b[lo-span.at:hi-span.at], chunk[lo-at:hi-at]) {
 			return "overlap conflict", nil
 		}
 	}
-	if smb1RangeCovered(spans, at, at+len(chunk)) {
+	if smb1RangeCovered(spans[first:last], at, end) {
 		if smb1SpanHole(spans, total) {
 			return "hole", nil
 		}
 		return "retransmit", nil
 	}
-	spans = append(spans, smb1Trans2Span{at: at, b: bytes.Clone(chunk)})
-	if param {
-		b.params = spans
-	} else {
-		b.data = spans
+	if first == last && len(spans) >= b.maxSpans {
+		return "", protocolError(ErrResourceExceeded, "CIFS TRANSACTION2: bounded fragment collection exceeded")
 	}
-	if smb1SpanHole(spans, total) {
+	// Merge the chunk with every span it overlaps or touches.
+	merged := smb1Trans2Span{at: at}
+	if first < last {
+		tail := spans[last-1]
+		merged.at, end = min(at, spans[first].at), max(end, tail.at+len(tail.b))
+	}
+	merged.b = make([]byte, end-merged.at)
+	copy(merged.b[at-merged.at:], chunk)
+	for _, span := range spans[first:last] {
+		copy(merged.b[span.at-merged.at:], span.b)
+	}
+	next := make([]smb1Trans2Span, 0, len(spans)-(last-first)+1)
+	next = append(append(append(next, spans[:first]...), merged), spans[last:]...)
+	if param {
+		b.params = next
+	} else {
+		b.data = next
+	}
+	if smb1SpanHole(next, total) {
 		return "hole", nil
 	}
-	if smb1RangeCovered(spans, 0, total) {
+	if smb1RangeCovered(next, 0, total) {
 		return "complete", nil
 	}
 	return "incomplete", nil
@@ -206,65 +220,18 @@ func (b *smb1Trans2Buffer) covered(param bool) bool {
 }
 
 func smb1SpanHole(spans []smb1Trans2Span, total int) bool {
-	if total == 0 || len(spans) == 0 {
-		return false
-	}
-	ordered := append([]smb1Trans2Span(nil), spans...)
-	for i := 1; i < len(ordered); i++ {
-		item := ordered[i]
-		j := i
-		for j > 0 && ordered[j-1].at > item.at {
-			ordered[j] = ordered[j-1]
-			j--
-		}
-		ordered[j] = item
-	}
-	if ordered[0].at > 0 {
-		return true
-	}
-	end := ordered[0].at + len(ordered[0].b)
-	for _, span := range ordered[1:] {
-		if span.at > end {
-			return true
-		}
-		if span.at+len(span.b) > end {
-			end = span.at + len(span.b)
-		}
-	}
-	return false
+	return total != 0 && len(spans) != 0 && (len(spans) > 1 || spans[0].at > 0)
 }
 
+// The spans are disjoint and non-adjacent, so only one of them can cover a range.
 func smb1RangeCovered(spans []smb1Trans2Span, start, end int) bool {
-	if start >= end {
-		return true
-	}
-	for at := start; at < end; {
-		next := at
-		for _, span := range spans {
-			if span.at <= at && span.at+len(span.b) > next {
-				next = span.at + len(span.b)
-			}
-		}
-		if next == at {
-			return false
-		}
-		at = next
-	}
-	return true
+	return start >= end || len(spans) == 1 && spans[0].at <= start && spans[0].at+len(spans[0].b) >= end
 }
 
 func smb1Materialize(spans []smb1Trans2Span, total int) []byte {
 	out := make([]byte, total)
 	for _, span := range spans {
 		copy(out[span.at:], span.b)
-	}
-	return out
-}
-
-func smb1CloneSpans(spans []smb1Trans2Span) []smb1Trans2Span {
-	out := make([]smb1Trans2Span, len(spans))
-	for i, span := range spans {
-		out[i] = smb1Trans2Span{at: span.at, b: bytes.Clone(span.b)}
 	}
 	return out
 }
@@ -290,6 +257,10 @@ func (f *binFlow) admitSMB1Trans2Secondary(tx *smb1LegacyTxn, fields map[string]
 	body, _ := fields["Body"].(map[string]any)
 	status, err := pending.trans2.admit(body)
 	if err != nil {
+		var typed *ProtocolError
+		if errors.As(err, &typed) {
+			return err
+		}
 		return protocolError(ErrMalformedMessage, "%s", err)
 	}
 	fields["Association Status"] = "secondary slice of the observed TRANSACTION2 request"

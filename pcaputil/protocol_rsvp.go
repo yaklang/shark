@@ -111,7 +111,7 @@ func (a *binParser) observeRSVP(p gopacket.Packet, evidence captureEvidence) boo
 	case *layers.IPv6:
 		source, destination = ip.SrcIP.String(), ip.DstIP.String()
 	}
-	e := &ProtocolEvent{Protocol: "rsvp", Transport: "network", Domain: evidence.Ref.Domain, Timestamp: ci.Timestamp, Source: source, Destination: destination, Rule: "rsvp_observed", Entry: "RSVPControlFields", Profile: "rsvp-bounded-control", Admission: "observed-IP-next-header46", Completeness: "message", SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.carrierLayers...), nativeSessionMessage: true}
+	e := &ProtocolEvent{Protocol: "rsvp", Transport: "network", Domain: evidence.Ref.Domain, Timestamp: ci.Timestamp, Source: source, Destination: destination, Rule: "rsvp_observed", Entry: "RSVPControlFields", Profile: "rsvp-bounded-control", Admission: "observed-IP-next-header46", Completeness: "message", SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.CarrierLayers...), nativeSessionMessage: true}
 	limit := min(a.budget.MaxFrameBytes, a.config.MaxMessageBytes)
 	if len(wire) > limit || len(p.Data()) > limit {
 		e.Length, e.Completeness = len(wire), "limited"

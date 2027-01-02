@@ -54,6 +54,10 @@ jobs:
           go test -count=1 ./testdata/enterprise-traffic-analysis
           go list ./... > "$RUNNER_TEMP/packages"
           grep -Fxv github.com/yaklang/shark/pcaputil "$RUNNER_TEMP/packages" | xargs go test -timeout 30m -count=1
+      - name: Pure-Go offline analysis gate (CGO_ENABLED=0)
+        run: |
+          CGO_ENABLED=0 go build ./pcaputil ./cmd/shark
+          CGO_ENABLED=0 go test -count=1 . ./bounded/... ./pcapio/... ./flowrecord/... ./reassembly/... ./sharkcli ./suricata/...
 
       - name: Measure single-thread throughput and check decoded counts
         shell: bash
@@ -130,4 +134,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test -race -count=1 -timeout=10m -run '^Test(Analyze|Scan|EnterpriseViews|ConfigCopy.*|StatisticsCountOnly|StatisticsStreamWindow|ProtocolView.*|StructuredAndBinary|Sessions|Set|OperatorPlanPinnedCacheAndConcurrentDiagnostics|ProtocolAPISerialConsumer|ProtocolAPIFieldsAndUnsubscribe|CustomRule|EvalConcurrent|BundledPrograms|RunBindings|ClosuresKeepBindings)$' . ./match ./ruleexpr ./bin-parser/parser/base ./bin-parser/parser/stream_parser ./pcaputil ./sharkcli
-      - run: go test -race -count=1 -timeout=10m ./suricata ./suricata/engine
+      - run: go test -race -count=1 -timeout=10m ./bounded ./pcapio ./flowrecord ./reassembly ./capture ./suricata/...

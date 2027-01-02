@@ -11,13 +11,16 @@ import (
 
 // Native QUIC uses capture-domain/CID evidence, never a port or a payload guess.
 func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*ProtocolEvent, bool) {
-	if len(wire) < 1 || wire[0]&0x40 == 0 {
+	// Version Negotiation has no fixed bit and routes only to an observed
+	// client Initial; it never opens a connection.
+	vn := len(wire) >= 7 && wire[0]&0x80 != 0 && binary.BigEndian.Uint32(wire[1:5]) == 0
+	if len(wire) < 1 || wire[0]&0x40 == 0 && !vn {
 		return nil, false
 	}
 	long := wire[0]&0x80 != 0
 	var first quicHdr
 	if long {
-		if len(wire) < 7 || !quicSupportedVersion(binary.BigEndian.Uint32(wire[1:5])) {
+		if len(wire) < 7 || !vn && !quicSupportedVersion(binary.BigEndian.Uint32(wire[1:5])) {
 			return nil, false
 		}
 		var err error
@@ -122,7 +125,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 		}
 		e := *base
 		e.Protocol, e.Profile = "quic", retiredProfile
-		if long {
+		if long && !first.vn {
 			e.Profile = quicNativeProfile(first.version)
 		}
 		e.nativeQUICObservation = true
@@ -237,7 +240,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			for _, route := range zeroTuples {
 				mergeProfile(route.element)
 			}
-			if long {
+			if long && !first.vn {
 				e.Profile = quicNativeProfile(first.version)
 			}
 			e.nativeQUICObservation = true
@@ -266,7 +269,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 	}
 	var events []*ProtocolEvent
 	var datagramCID []byte
-	datagramAuthenticated, lastLongBoundary := false, false
+	datagramAuthenticated, lastLongBoundary, abandoned := false, false, false
 	for off := 0; off < len(wire); {
 		// RFC9312 2.4 also describes unused UDP payload after an Initial.
 		// Observe only an all-zero suffix at a declared long-packet boundary
@@ -310,7 +313,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 		f.quic.eventRefs = e.SourceBytes.PacketRefs
 		e.Direction = dir
 		h, err := f.quic.wireHeader(wire[off:], dir)
-		if err == nil && h.long {
+		if err == nil && h.long && !h.vn {
 			e.Profile = quicNativeProfile(h.version)
 		}
 		if f.quic.retired {
@@ -356,7 +359,7 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			err = f.reserveSession(f.quic.initialMemory() + int64(len(raw))*32)
 		}
 		if err == nil {
-			e.Session, err = f.quic.consume(dir, raw, a.budget.MaxCollectionElements)
+			e.Session, err = f.quic.consumePacket(dir, raw, a.budget.MaxCollectionElements, h, a.view)
 		}
 		if bounded && !rejectedCID && el != nil {
 			if pendingError := f.quic.retainEarly(&e, h, raw, off, a.budget.MaxCollectionElements, err); pendingError != nil {
@@ -376,6 +379,9 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 				err = budgetError
 			}
 		}
+		// A refused packet retires the connection instead, and its CID history
+		// must stay in the table.
+		abandoned = el != nil && err == nil && e.Session["Attempt Abandoned"] == true
 		if el == nil && err == nil && e.Session["Authentication Verified"] == true {
 			f.id = a.flows.Add(1)
 			el = s.lru.PushBack(&binUDPEntry{key, f, base.Timestamp})
@@ -393,7 +399,9 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			}
 			e.FlowID = f.id
 		}
-		a.projectNativeQUICSession(&e, f.quic, off)
+		if !a.view || e.Session["Encrypted"] != true {
+			a.projectNativeQUICSession(&e, f.quic, off)
+		}
 		// A failed AEAD or unavailable key does not invalidate the long-header
 		// length (RFC9000 12.2). Never scan ciphertext for a guessed boundary.
 		// Other failures, notably resource refusal, stop processing and retain
@@ -453,7 +461,13 @@ func (a *binParser) decodeQUICDatagram(base *ProtocolEvent, wire []byte) ([]*Pro
 			}
 		}
 	}
-	if el == nil {
+	if abandoned {
+		// The client restarts with a new Initial, often on the same tuple and
+		// zero-length CID; a stale attempt would make that route ambiguous.
+		delete(s.entries, el.Value.(*binUDPEntry).key)
+		s.lru.Remove(el)
+	}
+	if el == nil || abandoned {
 		f.closeSession()
 	} else if f.quic.closed {
 		f.quic.earlyPending, f.quic.earlyPendingBytes = nil, 0

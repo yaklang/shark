@@ -2,8 +2,7 @@ package rule
 
 import (
 	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/suricata/config"
-	"github.com/yaklang/shark/suricata/parser"
+	"github.com/yaklang/shark/suricata/rule/parser"
 	"math/rand"
 	"sort"
 	"strconv"
@@ -26,8 +25,8 @@ type PortRule struct {
 	// PortRule literals directly; Prepare folds any entries into portRanges.
 	Ports []int
 
-	Config     *config.Config
-	envMatcher *config.VarMatcher
+	Config     *RuleVarsConfig
+	envMatcher *VarMatcher
 	// rule cache
 	negativeRules []*PortRule
 	positiveRules []*PortRule

@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"github.com/shirou/gopsutil/v4/process"
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/pcaputil"
 	"io"
 	"os"
@@ -147,7 +146,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (resultEr
 		return err
 	}
 	if o.list || o.device != "" {
-		devs, err := pcap.FindAllDevs()
+		devs, err := pcaputil.ListDevices()
 		if err != nil {
 			return fmt.Errorf("capture interfaces unavailable: %w; Windows: install Npcap from https://npcap.com", err)
 		}

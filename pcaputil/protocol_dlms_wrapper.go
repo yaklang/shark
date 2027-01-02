@@ -770,6 +770,17 @@ func wrapperIncompletePrefix(w []byte, limit int) bool {
 	if len(w) < 2 || w[0] != 0 || w[1] != 1 {
 		return false
 	}
+	// Only a known function-only Modbus request can disambiguate an
+	// eight-byte prefix. Otherwise the low byte of the Wrapper payload
+	// length can look like an unsupported Modbus function.
+	if len(w) == 8 && binary.BigEndian.Uint16(w[4:]) == 2 {
+		switch w[7] {
+		case 7, 11, 12, 17:
+			if probeModbus(w, limit).Verdict == ProbeAccept {
+				return false
+			}
+		}
+	}
 	n, err := wrapperFrameSize(w, limit)
 	return err == nil && n == 0 && (len(w) <= 8 || w[8] == 0x05 || w[8] == 0x0c || w[8] == 0x06 || w[8] == 0x0d || w[8] == 0xc0 || w[8] == 0xc4 || w[8] == 0xc1 || w[8] == 0xc5 || w[8] == 0xc3 || w[8] == 0xc7 || w[8] == 0xe0 || w[8] >= 0x60 && w[8] <= 0x64)
 }

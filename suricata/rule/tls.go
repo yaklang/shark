@@ -1,14 +1,12 @@
 package rule
 
-import "github.com/yaklang/shark/suricata/data/numrange"
-
 // TLSRule represents TLS layer rule configuration
 type TLSRule struct {
 	// TLS version
 	Version string
 
 	// Certificate chain length
-	CertChainLen *numrange.NumRange
+	CertChainLen *NumRange
 
 	// Certificate expired
 	CertExpired *bool

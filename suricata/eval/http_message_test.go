@@ -10,7 +10,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/suricata/data/modifier"
+	modifier "github.com/yaklang/shark/suricata/pcre"
 )
 
 func TestHTTPPacketProviderChecksWireStartLine(t *testing.T) {

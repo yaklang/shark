@@ -332,7 +332,7 @@ func (f *binFlow) detectDirection(dir int, wire []byte) {
 		f.hart = f.newHARTIP()
 		return
 	}
-	if probeENIP(w).Verdict == ProbeAccept {
+	if probeENIP(w).Verdict == ProbeAccept || f.port(enipPort) && enipListIdentityRequest(w) {
 		f.protocol = "enip"
 		f.enip = &binENIP{clientDir: dir, maxPending: f.a.budget.MaxCollectionElements, reserveMemory: f.reserveSession}
 		return
@@ -783,20 +783,22 @@ func (f *binFlow) consumeSession(dir int, e *ProtocolEvent, result map[string]an
 			if dir == 1 {
 				peer = tf.ClientConn
 			}
-			f.h2.peerCaptureGap = f.h2.peerCaptureGap || tf.reassemblyIncomplete || peer.pendingBytes > 0
+			f.h2.peerCaptureGap = f.h2.peerCaptureGap || tf.ReassemblyIncomplete() || peer.PendingBytes() > 0
 		}
 		if len(e.Raw) >= 9 && !bytes.HasPrefix(e.Raw, []byte(binH2Preface)) {
 			previous = f.h2.streams[binary.BigEndian.Uint32(e.Raw[5:9])&0x7fffffff]
 		}
 		e.Session, err = f.h2.consume(dir, e.Raw)
-		if err == nil {
-			stream := previous
-			if stream == nil {
-				if id, ok := e.Session["Stream ID"].(uint32); ok {
-					stream = f.h2.streams[id]
-				}
+		stream := previous
+		if stream == nil {
+			if id, ok := e.Session["Stream ID"].(uint32); ok {
+				stream = f.h2.streams[id]
 			}
-			err = f.validateH2Body(dir, e, stream)
+		}
+		if err == nil || stream != nil && stream.headerFailed[dir] {
+			if err == nil {
+				err = f.validateH2Body(dir, e, stream)
+			}
 			if err == nil {
 				err = f.consumeGRPC(dir, e, previous)
 			}
@@ -1024,7 +1026,7 @@ func (f *binFlow) consumeSession(dir int, e *ProtocolEvent, result map[string]an
 	case "radius":
 		err = f.consumeRADIUS(dir, e, e.Raw, result)
 	case "dhcp":
-		e.Session, err = f.dhcp.consume(e.Raw)
+		e.Session, err = f.dhcp.consume(e.Raw, f.a.budget.MaxCollectionElements)
 	case "ntp":
 		e.Session, err = f.ntp.consume(e.Raw)
 	case "coap":
@@ -1850,7 +1852,11 @@ func (f *binFlow) finishSession(reason TrafficFlowCloseReason) {
 	}
 	if h := f.h2; h != nil && f.protocol == "http2" {
 		ids := make([]int, 0, len(h.streams))
-		for id := range h.streams {
+		for id, stream := range h.streams {
+			// A stream with a rejected header block was already reported.
+			if stream.headerFailed != [2]bool{} {
+				continue
+			}
 			ids = append(ids, int(id))
 		}
 		sort.Ints(ids)

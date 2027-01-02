@@ -606,20 +606,20 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 	}
 	*e = ProtocolEvent{Timestamp: ci.Timestamp, Transport: "udp", Source: datagramEndpoint(src, udp.SrcPort), Destination: datagramEndpoint(dst, udp.DstPort), Length: len(wire), Status: "unrecognized", Summary: "unrecognized UDP datagram"}
 	e.Domain = evidence.Ref.Domain
-	e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
-	e.SourceBytes.ParentPDUs = append([]uint64(nil), evidence.parents...)
-	if len(evidence.parents) > 0 {
-		e.SourceBytes.ParentPDU = evidence.parents[len(evidence.parents)-1]
+	e.CarrierLayers = append([]string(nil), evidence.CarrierLayers...)
+	e.SourceBytes.ParentPDUs = append([]uint64(nil), evidence.Parents...)
+	if len(evidence.Parents) > 0 {
+		e.SourceBytes.ParentPDU = evidence.Parents[len(evidence.Parents)-1]
 	}
 	if evidence.Ref.Number != 0 {
 		e.SourceBytes.PacketRefs = []PacketReference{evidence.Ref}
-		if len(evidence.refs) > 0 {
+		if len(evidence.Refs) > 0 {
 			e.SourceBytes.Kind = "reassembled"
-			e.SourceBytes.PacketRefs = append([]PacketReference(nil), evidence.refs...)
+			e.SourceBytes.PacketRefs = append([]PacketReference(nil), evidence.Refs...)
 		}
 	}
-	if evidence.byteSourceKind != "" {
-		e.SourceBytes.Kind = evidence.byteSourceKind
+	if evidence.ByteSourceKind != "" {
+		e.SourceBytes.Kind = evidence.ByteSourceKind
 	}
 	carrierErr := udpCarrierError(network, udp, ci, truncated)
 	a.observeNetFlowV9Boundary(e, wire, carrierErr != nil)
@@ -738,17 +738,23 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 			}
 			return
 		}
-		if events, ok := a.decodeQUICDatagram(e, wire); ok {
-			for _, event := range events {
-				a.emit(event)
+		// An explicit selection is exclusive; signatures apply only without one.
+		if explicit == "" {
+			if events, ok := a.decodeQUICDatagram(e, wire); ok {
+				if a.view {
+					releaseViewEvent(e) // QUIC returns separate per-packet events.
+				}
+				for _, event := range events {
+					a.emit(event)
+				}
+				return
 			}
-			return
-		}
-		if events, ok := a.decodeRDPUDPDatagram(e, wire); ok {
-			for _, event := range events {
-				a.emit(event)
+			if events, ok := a.decodeRDPUDPDatagram(e, wire); ok {
+				for _, event := range events {
+					a.emit(event)
+				}
+				return
 			}
-			return
 		}
 		if a.decodeNativeDatagram(e, wire, uint16(udp.SrcPort), uint16(udp.DstPort)) {
 			var children []*ProtocolEvent
@@ -768,11 +774,11 @@ func (a *binParser) datagramWithEvidence(network gopacket.NetworkLayer, udp *lay
 			return
 		}
 		var spec *binSpec
-		if explicit != "esp-natt" && len(wire) >= 2 && kerberosTag(wire[0]) && ((udp.SrcPort == 88 || udp.DstPort == 88) || kerberosWireEvidence(wire, a.config.MaxMessageBytes)) {
+		if explicit == "" && len(wire) >= 2 && kerberosTag(wire[0]) && ((udp.SrcPort == 88 || udp.DstPort == 88) || kerberosWireEvidence(wire, a.config.MaxMessageBytes)) {
 			e.Protocol = "kerberos"
 			spec = a.specs["application-layer.kerberos_fields/KerberosMessageFields"]
 		}
-		if spec == nil && explicit != "esp-natt" && a.decodeSessionDatagram(e, wire) {
+		if spec == nil && a.decodeSessionDatagram(e, wire, explicit) {
 			var children []*ProtocolEvent
 			if e.Protocol == "radius" {
 				if e.ID == 0 {

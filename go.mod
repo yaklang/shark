@@ -14,7 +14,6 @@ require (
 	github.com/mattn/go-runewidth v0.0.13
 	github.com/miekg/dns v1.1.50
 	github.com/quic-go/qpack v0.5.1
-	github.com/samber/lo v1.38.1
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.1
 	github.com/shirou/gopsutil/v4 v4.25.2
 	github.com/stretchr/testify v1.11.1

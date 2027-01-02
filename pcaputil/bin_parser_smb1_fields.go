@@ -94,6 +94,13 @@ func decodeSMB1CIFSProfileFields(raw []byte, budget ParserBudget, response, setu
 	if err != nil {
 		return nil, err
 	}
+	if setup {
+		body, _ := fields["Body"].(map[string]any)
+		token, _ := body["Security Blob"].([]byte)
+		if auth := ntlmAuthentication(token); auth != nil {
+			fields["Authentication"] = auth
+		}
+	}
 	if sessionSnapshotSize(fields, false) > budget.MaxBufferedBytes {
 		return nil, protocolError(ErrResourceExceeded, "CIFS: owned field projection exceeds buffer budget")
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/yaklang/shark/internal/log"
-	pcapx "github.com/yaklang/shark/suricata/internal/pcapxcompat"
 	surirule "github.com/yaklang/shark/suricata/rule"
 )
 
@@ -77,15 +76,15 @@ alert http any any -> any any (msg:"Detected abc11111 in HTTP header"; content:"
 	defer groupIns.Close()
 	groupIns.LoadRules(ruleIns...)
 
-	bytes, err := pcapx.PacketBuilder(
-		pcapx.WithEthernet_NextLayerType("ip"),
-		pcapx.WithEthernet_SrcMac("00:00:00:00:00:00"),
-		pcapx.WithEthernet_DstMac("00:00:00:00:00:00"),
-		pcapx.WithIPv4_SrcIP("192.168.1.11"),
-		pcapx.WithIPv4_DstIP("192.168.1.12"),
-		pcapx.WithTCP_SrcPort(53155),
-		pcapx.WithTCP_DstPort(80),
-		pcapx.WithPayload([]byte(`GET / HTTP/1.1
+	bytes, err := PacketBuilder(
+		WithEthernet_NextLayerType("ip"),
+		WithEthernet_SrcMac("00:00:00:00:00:00"),
+		WithEthernet_DstMac("00:00:00:00:00:00"),
+		WithIPv4_SrcIP("192.168.1.11"),
+		WithIPv4_DstIP("192.168.1.12"),
+		WithTCP_SrcPort(53155),
+		WithTCP_DstPort(80),
+		WithPayload([]byte(`GET / HTTP/1.1
 Host: www.example.com
 User-Agent: abc11111
 `)))
@@ -122,15 +121,15 @@ func benchmarkgroupFeedframeTcp(rulecount, pkcount int, b *testing.B) {
 	defer groupIns.Close()
 	groupIns.LoadRules(ruleIns...)
 
-	bytes, err := pcapx.PacketBuilder(
-		pcapx.WithEthernet_NextLayerType("ip"),
-		pcapx.WithEthernet_SrcMac("00:00:00:00:00:00"),
-		pcapx.WithEthernet_DstMac("00:00:00:00:00:00"),
-		pcapx.WithIPv4_SrcIP("192.168.1.11"),
-		pcapx.WithIPv4_DstIP("192.168.1.12"),
-		pcapx.WithTCP_SrcPort(53155),
-		pcapx.WithTCP_DstPort(80),
-		pcapx.WithPayload([]byte(`abc11111`)))
+	bytes, err := PacketBuilder(
+		WithEthernet_NextLayerType("ip"),
+		WithEthernet_SrcMac("00:00:00:00:00:00"),
+		WithEthernet_DstMac("00:00:00:00:00:00"),
+		WithIPv4_SrcIP("192.168.1.11"),
+		WithIPv4_DstIP("192.168.1.12"),
+		WithTCP_SrcPort(53155),
+		WithTCP_DstPort(80),
+		WithPayload([]byte(`abc11111`)))
 	if err != nil {
 		log.Errorf("build packet failed: %v", err)
 	}

@@ -188,7 +188,7 @@ func TestReviewLiveWorkerCaptureDomains(t *testing.T) {
 					at++
 					return raw, ci, nil
 				}
-				require.NoError(t, readLiveWorkerPackets(a.conf, context.Background(), read, layers.LinkTypeRaw, !observer))
+				require.NoError(t, readLiveWorkerPackets(a.conf, context.Background(), read, layers.LinkTypeRaw, !observer, liveTestPolicy()))
 				require.NoError(t, a.Close())
 				var requests []*ProtocolEvent
 				for _, e := range events {

@@ -155,10 +155,10 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 	defer func() {
 		if err := recover(); err != nil {
 			if !feeding {
-				d.conf.trafficPool.malformedPacket(fmt.Sprintf("malformed packet decoder panic: %v", err))
+				d.conf.trafficPool.MalformedPacket(fmt.Sprintf("malformed packet decoder panic: %v", err))
 			} else {
 				decoded = true // accounted separately as a callback panic
-				d.conf.trafficPool.notePanic(err)
+				d.conf.trafficPool.NotePanic(err)
 				log.Errorf("TCP assembly callback panic: %v", err)
 				utils.PrintCurrentGoroutineRuntimeStack()
 			}
@@ -183,7 +183,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 	switch d.link {
 	case layers.LinkTypeEthernet:
 		if err := d.ethernet.DecodeFromBytes(raw, d); err != nil {
-			d.conf.trafficPool.malformedPacket(err.Error())
+			d.conf.trafficPool.MalformedPacket(err.Error())
 			return
 		}
 		ethernet, ipBytes, next = &d.ethernet, d.ethernet.Payload, d.ethernet.NextLayerType()
@@ -206,7 +206,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		}
 	case layers.LinkTypeNull, layers.LinkTypeLoop:
 		if err := d.loopback.DecodeFromBytes(raw, d); err != nil {
-			d.conf.trafficPool.malformedPacket(err.Error())
+			d.conf.trafficPool.MalformedPacket(err.Error())
 			return
 		}
 		ipBytes, next = d.loopback.Payload, d.loopback.NextLayerType()
@@ -261,14 +261,15 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 			if vlan != "" {
 				return fallback()
 			}
-			d.conf.trafficPool.malformedPacket(err.Error())
+			d.conf.trafficPool.MalformedPacket(err.Error())
 			return
 		}
 		if vlan != "" {
 			evidence.Ref.Domain.Encapsulation += vlan
+			evidence.VLAN = d.vlanIDs[0]
 		}
 		feeding = true
-		d.conf.trafficPool.feedEvidence(ethernet, network, &d.tcp, evidence, ci.Timestamp)
+		d.conf.trafficPool.FeedEvidence(ethernet, network, &d.tcp, evidence, ci.Timestamp)
 		return true
 	}
 	// A partial UDP header may still produce an incomplete event on the
@@ -305,7 +306,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 	feeding = true
 	// Account for fast-path UDP flows here, even without a protocol subscriber.
 	if len(d.conf.onUDPDatagram) > 0 {
-		refs := evidence.refs
+		refs := evidence.Refs
 		if len(refs) == 0 && evidence.Ref.Number != 0 {
 			refs = []PacketReference{evidence.Ref}
 		}
@@ -328,7 +329,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 	}
 	if d.conf.binParser != nil {
 		if !d.conf.binParser.config.DisableCrossTransportSync {
-			d.conf.trafficPool.synchronizeProtocolContext()
+			d.conf.trafficPool.SynchronizeProtocolContext()
 		}
 		d.conf.binParser.datagramWithEvidence(nl, &d.udp, ci, d.truncated, evidence)
 	}
@@ -344,12 +345,12 @@ func openOfflineFast(conf *CaptureConfig, ctx context.Context, handler *PcapHand
 	if conf.onNetInterfaceCreated == nil && conf.BPFFilter == "" {
 		if file, err := os.Open(conf.Filename); err == nil {
 			defer file.Close()
-			if reader, err := newClassicPcapReader(file); err == nil {
+			if reader, err := NewBoundedPcapReader(file); err == nil {
 				// Older native backends expose only microsecond precision. Keep
 				// their timestamp semantics when reading a nanosecond file.
-				if reader.scale != 1 || handler.handle.Resolution() == gopacket.TimestampResolutionNanosecond {
-					d.link = reader.link
-					read = reader.read
+				if reader.Scale() != 1 || handler.handle.Resolution() == gopacket.TimestampResolutionNanosecond {
+					d.link = reader.LinkType()
+					read = reader.ReadBorrowed
 				}
 			}
 		}
@@ -366,21 +367,21 @@ func openOfflineFast(conf *CaptureConfig, ctx context.Context, handler *PcapHand
 		}
 		number++
 		evidence := captureEvidence{Ref: PacketReference{Number: number, Domain: CaptureDomain{Interface: ci.InterfaceIndex}}}
-		conf.trafficPool.observeCaptureInfo(len(raw), ci)
+		conf.trafficPool.ObserveCaptureInfo(len(raw), ci)
 		if conf.recorder != nil {
 			if err := conf.recorder.write(raw, ci, d.link); err != nil {
 				return err
 			}
 		}
-		if conf.trafficPool.parallel != nil && conf.trafficPool.owner == nil && !conf.DisableAssembly {
+		if conf.trafficPool.CanSubmitWorkers() && !conf.DisableAssembly {
 			if key, ok, err := rawFlowKey(raw, d.link); err != nil {
 				if conf.binParser != nil || conf.transportNormalizer != nil {
 					d.feedWithEvidence(ctx, raw, ci, evidence)
 				} else {
-					conf.trafficPool.malformedPacket(err.Error())
+					conf.trafficPool.MalformedPacket(err.Error())
 				}
 			} else if ok {
-				conf.trafficPool.parallel.submit(workerPacket{data: raw, ts: ci.Timestamp, captureLength: ci.CaptureLength, originalLength: ci.Length, link: d.link, raw: true, key: key, evidence: evidence})
+				conf.trafficPool.SubmitRawPacket(raw, ci.Timestamp, ci.CaptureLength, ci.Length, d.link, evidence, key)
 			} else if conf.binParser != nil || conf.transportNormalizer != nil {
 				d.feedWithEvidence(ctx, raw, ci, evidence)
 			}
