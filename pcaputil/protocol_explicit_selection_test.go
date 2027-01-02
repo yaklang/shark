@@ -199,3 +199,65 @@ func TestExplicitDatagramSelectionPrecedesL2TPv3(t *testing.T) {
 		}
 	})
 }
+
+func TestExplicitDatagramSelectionExcludesOversizeRefusals(t *testing.T) {
+	sip := append([]byte("OPTIONS sip:b@example.test SIP/2.0\r\n"), bytes.Repeat([]byte("x"), 200)...)
+	radius := append([]byte{1, 1, 0, 220}, make([]byte, 216)...)
+	tftp := append([]byte("\x00\x01file\x00octet\x00"), make([]byte, 200)...)
+	for _, tc := range []struct {
+		protocol string
+		port     uint16
+		wire     []byte
+	}{
+		{"sip", 25060, sip},
+		{"radius", 1812, radius},
+		{"tftp", 69, tftp},
+		{"tftp", 24069, tftp},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.protocol, tc.port), func(t *testing.T) {
+			const client = 41707
+			replay := func(opts ...CaptureOption) *ProtocolEvent {
+				frame := l2tp3TestEthernet(t, tc.wire, layers.IPProtocolUDP, "192.0.2.1", "192.0.2.2", client, tc.port, false)
+				events := selectionTestReplay(t, [][]byte{frame}, append(opts, WithProtocolBudget(128, 1<<20))...)
+				require.Len(t, events, 1)
+				require.Equal(t, "limited", events[0].Status)
+				return events[0]
+			}
+			require.Equal(t, tc.protocol, replay().Protocol, "automatic refusal is unchanged")
+			for _, port := range []uint16{client, tc.port} {
+				e := replay(WithProtocolDecodeAs("udp", port, "syslog"))
+				require.Empty(t, e.Protocol, "selected port %d", port)
+				require.Empty(t, e.Profile)
+				require.Zero(t, e.FlowID)
+			}
+			if tc.protocol == "sip" {
+				for _, port := range []uint16{client, tc.port} {
+					e := replay(WithProtocolDecodeAs("udp", port, "sip"))
+					require.Equal(t, "sip", e.Protocol)
+					require.Equal(t, "explicit-decode-as", e.Admission)
+				}
+			}
+		})
+	}
+}
+
+// A selection on the server's transfer port also applies to a known transfer.
+func TestExplicitDatagramSelectionExcludesOversizeTFTPTransfer(t *testing.T) {
+	const client, server = 41707, 24070
+	frames := [][]byte{
+		l2tp3TestEthernet(t, []byte("\x00\x01file\x00octet\x00"), layers.IPProtocolUDP, "192.0.2.1", "192.0.2.2", client, 69, false),
+		l2tp3TestEthernet(t, append([]byte{0, 3, 0, 1}, make([]byte, 200)...), layers.IPProtocolUDP, "192.0.2.2", "192.0.2.1", server, client, false),
+	}
+	budget := WithProtocolBudget(128, 1<<20)
+	oversize := func(events []*ProtocolEvent) *ProtocolEvent {
+		for _, e := range events {
+			if e.Status == "limited" {
+				return e
+			}
+		}
+		t.Fatal("no refused datagram")
+		return nil
+	}
+	require.Equal(t, "tftp", oversize(selectionTestReplay(t, frames, budget)).Protocol)
+	require.Empty(t, oversize(selectionTestReplay(t, frames, budget, WithProtocolDecodeAs("udp", server, "syslog"))).Protocol)
+}

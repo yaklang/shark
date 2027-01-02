@@ -1259,13 +1259,20 @@ func (a *binParser) recordSIPGap(e *ProtocolEvent) {
 	}
 }
 
-func (a *binParser) refuseSIPOversizeAssociation(e *ProtocolEvent, w []byte) bool {
+func (a *binParser) refuseSIPOversizeAssociation(e *ProtocolEvent, w []byte, src, dst uint16) bool {
+	explicit := a.protocolDatagramSelection(src, dst)
+	if explicit != "" && explicit != "sip" {
+		return false
+	}
 	if probeSIP(w, min(len(w), a.config.ProbeBytes)).Verdict != ProbeAccept {
 		return false
 	}
 	e.nativeSIPObservation = true
 	a.recordSIPGap(e)
 	e.Protocol, e.Profile, e.Admission, e.Completeness = "sip", "sip-udp-observed", "wire-signature", "message"
+	if explicit != "" {
+		e.Admission = "explicit-decode-as"
+	}
 	a.finishProtocolDatagram(e, nil, nil, protocolError(ErrResourceExceeded, "SIP UDP datagram exceeds message byte budget"))
 	a.limited.Add(uint64(len(w)))
 	return true

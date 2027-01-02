@@ -19,7 +19,7 @@ func (a *binParser) refuseUDPOversizeAssociation(e *ProtocolEvent, w []byte, src
 	if a.refuseNetFlowV9Oversize(e, w, src, dst) {
 		return true
 	}
-	if a.refuseRADIUSOversize(e, w) {
+	if a.refuseRADIUSOversize(e, w, src, dst) {
 		return true
 	}
 	if a.refuseDHCPOversizeAssociation(e, w, src, dst) {
@@ -28,10 +28,10 @@ func (a *binParser) refuseUDPOversizeAssociation(e *ProtocolEvent, w []byte, src
 	if a.refuseDNSOversizeAssociation(e, w, src, dst) {
 		return true
 	}
-	if a.refuseSIPOversizeAssociation(e, w) {
+	if a.refuseSIPOversizeAssociation(e, w, src, dst) {
 		return true
 	}
-	if a.refuseTFTPOversizeAssociation(e, w) {
+	if a.refuseTFTPOversizeAssociation(e, w, src, dst) {
 		return true
 	}
 	explicit := a.datagramDecodeAs[dst]
@@ -209,7 +209,10 @@ func (a *binParser) refuseUDPOversizeAssociation(e *ProtocolEvent, w []byte, src
 // TFTP uses the observed server TID rather than a fixed symmetric port pair.
 // A denied block/negotiation has unknown semantics: preserve the charged
 // bounded transfer, but do not infer progression from later changed bytes.
-func (a *binParser) refuseTFTPOversizeAssociation(e *ProtocolEvent, w []byte) bool {
+func (a *binParser) refuseTFTPOversizeAssociation(e *ProtocolEvent, w []byte, src, dst uint16) bool {
+	if a.protocolDatagramSelection(src, dst) != "" {
+		return false
+	}
 	srcIP, _, srcErr := net.SplitHostPort(e.Source)
 	dstIP, _, dstErr := net.SplitHostPort(e.Destination)
 	if srcErr != nil || dstErr != nil {
@@ -316,9 +319,6 @@ func tftpInitialRefusalHint(a *binParser, e *ProtocolEvent, w []byte) bool {
 	}
 	p, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
-		return false
-	}
-	if a.datagramDecodeAs[uint16(p)] != "" {
 		return false
 	}
 	if p == 69 || uint16(p) == a.config.TFTPFilePort {
