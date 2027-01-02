@@ -21,6 +21,18 @@ type memcachedOpaquePending struct {
 	opaque  uint32
 	request memcachedPending
 }
+type memcachedFrameCursor struct {
+	pos        int
+	values     int
+	lineScan   int
+	pendingEnd int
+	pendingSet bool
+}
+
+func (c *memcachedFrameCursor) reset() {
+	*c = memcachedFrameCursor{}
+}
+
 type binMemcached struct {
 	clientDir     int
 	format        string
@@ -28,6 +40,7 @@ type binMemcached struct {
 	reserveMemory func(int64) error
 	text          []memcachedPending
 	binary        []memcachedOpaquePending
+	framing       [2]memcachedFrameCursor
 	closed        bool
 }
 
@@ -55,6 +68,8 @@ func (s *binMemcached) sessionBytes() int64 {
 func (s *binMemcached) outstanding() int { return len(s.text) + len(s.binary) }
 func (s *binMemcached) close() {
 	s.text, s.binary, s.reserveMemory, s.closed = nil, nil, nil, true
+	s.framing[0].reset()
+	s.framing[1].reset()
 }
 func (s *binMemcached) reserve(n int64) error {
 	if s.reserveMemory != nil {
@@ -234,55 +249,90 @@ func memcachedBinarySize(w []byte, maxMessage int) (int, error) {
 	}
 	return int(body) + 24, nil
 }
-func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
+func (s *binMemcached) frameSize(dir int, w []byte, maxMessage, maxElements int) (int, error) {
+	return s.framing[dir].frameSize(w, maxMessage, maxElements)
+}
+
+func (c *memcachedFrameCursor) frameSize(w []byte, maxMessage, maxElements int) (int, error) {
 	if len(w) == 0 {
 		return 0, nil
 	}
-	if w[0] == 0x80 || w[0] == 0x81 {
+	if c.pos > len(w) || c.lineScan > len(w) {
+		c.reset()
+	}
+	if c.pos == 0 && c.pendingEnd == 0 && (w[0] == 0x80 || w[0] == 0x81) {
 		return memcachedBinarySize(w, maxMessage)
 	}
-	pos, values := 0, 0
 	for {
-		i := bytes.Index(w[pos:], []byte("\r\n"))
-		if i < 0 {
-			if len(w) > maxMessage {
-				return 0, protocolError(ErrResourceExceeded, "Memcached line exceeds message limit")
+		if c.pendingEnd > 0 {
+			if c.pendingEnd > len(w) {
+				return c.pendingEnd, nil
 			}
-			return 0, nil
-		}
-		line := w[pos : pos+i]
-		p, err := memcachedParseLine(line, maxMessage, maxElements)
-		if err != nil {
-			return 0, err
-		}
-		end := pos + i + 2
-		if p.command == "set" || p.command == "VALUE" {
-			n := end + p.size + 2
-			if n > maxMessage {
-				return 0, protocolError(ErrResourceExceeded, "Memcached response exceeds message limit")
-			}
-			if n > len(w) {
-				return n, nil
-			}
+			n := c.pendingEnd
+			isSet := c.pendingSet
+			c.pendingEnd = 0
+			c.pendingSet = false
 			if !bytes.Equal(w[n-2:n], []byte("\r\n")) {
+				c.reset()
 				return 0, memcachedMalformed("data block terminator")
 			}
-			if p.command == "set" {
-				if values != 0 {
+			if isSet {
+				if c.values != 0 {
+					c.reset()
 					return 0, memcachedMalformed("request embedded in retrieval response")
 				}
+				c.reset()
 				return n, nil
 			}
-			values++
-			if values > maxElements {
+			c.values++
+			if c.values > maxElements {
+				c.reset()
 				return 0, protocolError(ErrResourceExceeded, "Memcached returned value collection limit")
 			}
-			pos = n
-			if pos == len(w) {
+			c.pos = n
+			c.lineScan = n
+			if c.pos == len(w) {
 				return 0, nil
 			}
 			continue
 		}
+		if c.pos >= len(w) {
+			return 0, nil
+		}
+		scan := c.pos
+		if c.lineScan > c.pos {
+			scan = c.lineScan - 1
+		}
+		i := bytes.Index(w[scan:], []byte("\r\n"))
+		if i < 0 {
+			c.lineScan = len(w)
+			if len(w) > maxMessage {
+				c.reset()
+				return 0, protocolError(ErrResourceExceeded, "Memcached line exceeds message limit")
+			}
+			return 0, nil
+		}
+		nl := scan + i
+		line := w[c.pos:nl]
+		p, err := memcachedParseLine(line, maxMessage, maxElements)
+		if err != nil {
+			c.reset()
+			return 0, err
+		}
+		end := nl + 2
+		if p.command == "set" || p.command == "VALUE" {
+			n := end + p.size + 2
+			if n > maxMessage {
+				c.reset()
+				return 0, protocolError(ErrResourceExceeded, "Memcached response exceeds message limit")
+			}
+			c.pendingEnd = n
+			c.pendingSet = p.command == "set"
+			c.lineScan = end
+			continue
+		}
+		values := c.values
+		c.reset()
 		if values > 0 && p.command != "END" {
 			return 0, memcachedMalformed("retrieval values must end with END")
 		}
@@ -291,6 +341,11 @@ func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
 		}
 		return end, nil
 	}
+}
+
+func memcachedFrameSize(w []byte, maxMessage, maxElements int) (int, error) {
+	var c memcachedFrameCursor
+	return c.frameSize(w, maxMessage, maxElements)
 }
 func probeMemcached(w []byte, limit int) ProbeResult {
 	if len(w) == 0 {

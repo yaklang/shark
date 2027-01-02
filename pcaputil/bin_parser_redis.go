@@ -49,140 +49,334 @@ func redisVersion(b byte) string {
 	}
 }
 
+type redisFrameCursor struct {
+	active        bool
+	baseDepth     int
+	pos           int
+	lineScan      int
+	used          int
+	bulkEnd       int
+	bulkHeaderEnd int
+	bulkCount     uint64
+	bulkKind      byte
+	stack         []uint64
+}
+
+func (c *redisFrameCursor) reset() {
+	stack := c.stack
+	if cap(stack) <= 64 {
+		stack = stack[:0]
+	} else {
+		stack = nil
+	}
+	*c = redisFrameCursor{stack: stack}
+}
+
+func (c *redisFrameCursor) release() {
+	*c = redisFrameCursor{}
+}
+
+func (c *redisFrameCursor) finishElement() {
+	for len(c.stack) > 0 {
+		top := len(c.stack) - 1
+		c.stack[top]--
+		if c.stack[top] > 0 {
+			return
+		}
+		c.stack = c.stack[:top]
+	}
+}
+
 func redisFrameLength(w []byte, depth int) (int, error) {
 	used := 0
 	return redisFrameLengthBudget(w, depth, DefaultParserBudget(), &used)
 }
 
 func redisFrameLengthBudget(w []byte, depth int, budget ParserBudget, used *int) (int, error) {
-	if depth >= budget.MaxRecursionDepth {
-		return 0, protocolError(ErrResourceExceeded, "Redis nesting exceeds limit")
-	}
-	if len(w) == 0 {
-		return 0, nil
-	}
-	nl := bytes.Index(w, []byte("\r\n"))
-	if !redisPrefix(w[0]) {
-		return 0, fmt.Errorf("redis: invalid RESP prefix")
-	}
-	if nl < 0 {
-		switch w[0] {
-		case ':', '(':
-			digits := w[1:]
-			if len(digits) > 0 && (digits[0] == '+' || digits[0] == '-') {
-				digits = digits[1:]
-			}
-			if err := redisUnsignedPrefix(digits); err != nil {
-				return 0, err
-			}
-		case '$', '!', '=', '*', '%', '~', '>', '|':
-			if err := redisLengthDigits(w[1:]); err != nil {
-				return 0, err
-			}
-		}
-		return 0, nil
-	}
-	value := string(w[1:nl])
-	if strings.ContainsAny(value, "\r\n") {
-		return 0, fmt.Errorf("redis: invalid line")
-	}
-	switch w[0] {
-	case '+', '-':
-		return nl + 2, nil
-	case '_':
-		if value != "" {
-			return 0, fmt.Errorf("redis: invalid null")
-		}
-		return nl + 2, nil
-	case '#':
-		if value != "t" && value != "f" {
-			return 0, fmt.Errorf("redis: invalid boolean")
-		}
-		return nl + 2, nil
-	case ':', '(':
-		digits := value
-		if len(digits) > 0 && (digits[0] == '-' || digits[0] == '+') {
-			digits = digits[1:]
-		}
-		if digits == "" || strings.Trim(digits, "0123456789") != "" {
-			return 0, fmt.Errorf("redis: invalid integer")
-		}
-		if w[0] == ':' {
-			if _, err := strconv.ParseInt(value, 10, 64); err != nil {
-				return 0, fmt.Errorf("redis: integer overflow")
-			}
-		}
-		return nl + 2, nil
-	case ',':
-		if value != "inf" && value != "-inf" && value != "nan" {
-			n, err := strconv.ParseFloat(value, 64)
-			if err != nil || math.IsInf(n, 0) || math.IsNaN(n) {
-				return 0, fmt.Errorf("redis: invalid double")
-			}
-		}
-		return nl + 2, nil
-	}
-	if value == "-1" && (w[0] == '$' || w[0] == '*') {
-		return nl + 2, nil
-	}
-	if value == "" || strings.Trim(value, "0123456789") != "" {
-		return 0, fmt.Errorf("redis: invalid unsigned length")
-	}
-	count, err := strconv.ParseUint(value, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("redis: length overflow")
-	}
-	if w[0] == '$' || w[0] == '!' || w[0] == '=' {
-		if count > uint64(budget.MaxMessageBytes) || count+uint64(nl)+4 > uint64(budget.MaxMessageBytes) {
-			return 0, protocolError(ErrResourceExceeded, "Redis bulk exceeds message limit")
-		}
-		need := nl + 4 + int(count)
-		if need > len(w) {
-			return 0, nil
-		}
-		if !bytes.Equal(w[need-2:need], []byte("\r\n")) {
-			return 0, fmt.Errorf("redis: missing bulk terminator")
-		}
-		if w[0] == '=' && (count < 4 || w[nl+5] != ':') {
-			return 0, fmt.Errorf("redis: invalid verbatim format")
-		}
-		return need, nil
-	}
-	multiplier := uint64(1)
-	if w[0] == '%' || w[0] == '|' {
-		multiplier = 2
-	}
-	if count > uint64(budget.MaxCollectionElements)/multiplier {
-		return 0, protocolError(ErrResourceExceeded, "Redis aggregate exceeds limit")
-	}
-	count *= multiplier
-	if int(count) > budget.MaxCollectionElements-*used {
-		return 0, protocolError(ErrResourceExceeded, "Redis total elements exceed limit")
-	}
-	*used += int(count)
-	at := nl + 2
-	for i := uint64(0); i < count; i++ {
-		n, err := redisFrameLengthBudget(w[at:], depth+1, budget, used)
-		if err != nil {
-			return 0, err
-		}
-		if n == 0 {
-			return 0, nil
-		}
-		at += n
-	}
-	return at, nil
+	var c redisFrameCursor
+	return c.frameLength(w, depth, budget, used)
 }
 
-func (f *binFlow) frameRedis(w []byte) (int, *binSpec, error) {
+func (c *redisFrameCursor) frameLength(w []byte, depth int, budget ParserBudget, used *int) (int, error) {
+	if c.active && (c.pos > len(w) || c.lineScan > len(w)) {
+		c.reset()
+	}
+	if !c.active {
+		c.active = true
+		c.baseDepth = depth
+		c.pos = 0
+		c.lineScan = 0
+		c.bulkEnd = 0
+		c.used = 0
+		if used != nil {
+			c.used = *used
+		}
+		c.stack = append(c.stack[:0], 1)
+	}
+	for len(c.stack) > 0 {
+		if c.baseDepth+len(c.stack)-1 >= budget.MaxRecursionDepth {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, protocolError(ErrResourceExceeded, "Redis nesting exceeds limit")
+		}
+		if c.bulkEnd > 0 {
+			if len(w) < c.bulkEnd {
+				if used != nil {
+					*used = c.used
+				}
+				return 0, nil
+			}
+			end := c.bulkEnd
+			kind := c.bulkKind
+			count := c.bulkCount
+			headerEnd := c.bulkHeaderEnd
+			c.bulkEnd = 0
+			if !bytes.Equal(w[end-2:end], []byte("\r\n")) {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, fmt.Errorf("redis: missing bulk terminator")
+			}
+			if kind == '=' && (count < 4 || w[headerEnd+3] != ':') {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, fmt.Errorf("redis: invalid verbatim format")
+			}
+			c.pos = end
+			c.lineScan = end
+			c.finishElement()
+			continue
+		}
+		if c.pos >= len(w) {
+			if used != nil {
+				*used = c.used
+			}
+			return 0, nil
+		}
+		kind := w[c.pos]
+		if !redisPrefix(kind) {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, fmt.Errorf("redis: invalid RESP prefix")
+		}
+		scan := c.pos
+		if c.lineScan > c.pos {
+			scan = c.lineScan - 1
+		}
+		rel := bytes.Index(w[scan:], []byte("\r\n"))
+		if rel < 0 {
+			switch kind {
+			case ':', '(':
+				start := c.pos + 1
+				if start < len(w) && (w[start] == '+' || w[start] == '-') {
+					start++
+				}
+				check := start
+				if c.lineScan-1 > check {
+					check = c.lineScan - 1
+				}
+				if check < len(w) {
+					if err := redisUnsignedPrefix(w[check:]); err != nil {
+						if used != nil {
+							*used = c.used
+						}
+						c.reset()
+						return 0, err
+					}
+				}
+			case '$', '!', '=', '*', '%', '~', '>', '|':
+				start := c.pos + 1
+				if start < len(w) && w[start] == '-' {
+					start++
+				}
+				check := start
+				if c.lineScan-1 > check {
+					check = c.lineScan - 1
+				}
+				if check < len(w) {
+					if err := redisUnsignedPrefix(w[check:]); err != nil {
+						if used != nil {
+							*used = c.used
+						}
+						c.reset()
+						return 0, err
+					}
+				}
+			}
+			c.lineScan = len(w)
+			if used != nil {
+				*used = c.used
+			}
+			return 0, nil
+		}
+		nl := scan + rel
+		lineLen := nl - c.pos
+		value := string(w[c.pos+1 : nl])
+		if strings.ContainsAny(value, "\r\n") {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, fmt.Errorf("redis: invalid line")
+		}
+		switch kind {
+		case '+', '-':
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		case '_':
+			if value != "" {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, fmt.Errorf("redis: invalid null")
+			}
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		case '#':
+			if value != "t" && value != "f" {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, fmt.Errorf("redis: invalid boolean")
+			}
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		case ':', '(':
+			digits := value
+			if len(digits) > 0 && (digits[0] == '-' || digits[0] == '+') {
+				digits = digits[1:]
+			}
+			if digits == "" || strings.Trim(digits, "0123456789") != "" {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, fmt.Errorf("redis: invalid integer")
+			}
+			if kind == ':' {
+				if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+					if used != nil {
+						*used = c.used
+					}
+					c.reset()
+					return 0, fmt.Errorf("redis: integer overflow")
+				}
+			}
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		case ',':
+			if value != "inf" && value != "-inf" && value != "nan" {
+				n, err := strconv.ParseFloat(value, 64)
+				if err != nil || math.IsInf(n, 0) || math.IsNaN(n) {
+					if used != nil {
+						*used = c.used
+					}
+					c.reset()
+					return 0, fmt.Errorf("redis: invalid double")
+				}
+			}
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		}
+		if value == "-1" && (kind == '$' || kind == '*') {
+			c.pos = nl + 2
+			c.lineScan = c.pos
+			c.finishElement()
+			continue
+		}
+		if value == "" || strings.Trim(value, "0123456789") != "" {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, fmt.Errorf("redis: invalid unsigned length")
+		}
+		count, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, fmt.Errorf("redis: length overflow")
+		}
+		if kind == '$' || kind == '!' || kind == '=' {
+			if count > uint64(budget.MaxMessageBytes) || count+uint64(lineLen)+4 > uint64(budget.MaxMessageBytes) {
+				if used != nil {
+					*used = c.used
+				}
+				c.reset()
+				return 0, protocolError(ErrResourceExceeded, "Redis bulk exceeds message limit")
+			}
+			c.bulkEnd = nl + 4 + int(count)
+			c.bulkHeaderEnd = nl + 2
+			c.bulkCount = count
+			c.bulkKind = kind
+			c.lineScan = nl + 2
+			continue
+		}
+		multiplier := uint64(1)
+		if kind == '%' || kind == '|' {
+			multiplier = 2
+		}
+		if count > uint64(budget.MaxCollectionElements)/multiplier {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, protocolError(ErrResourceExceeded, "Redis aggregate exceeds limit")
+		}
+		count *= multiplier
+		if int(count) > budget.MaxCollectionElements-c.used {
+			if used != nil {
+				*used = c.used
+			}
+			c.reset()
+			return 0, protocolError(ErrResourceExceeded, "Redis total elements exceed limit")
+		}
+		c.used += int(count)
+		c.pos = nl + 2
+		c.lineScan = c.pos
+		if count == 0 {
+			c.finishElement()
+		} else {
+			c.stack = append(c.stack, count)
+		}
+	}
+	total := c.pos
+	if used != nil {
+		*used = c.used
+	}
+	c.reset()
+	return total, nil
+}
+
+func (f *binFlow) frameRedis(dir int, w []byte) (int, *binSpec, error) {
 	if f.redis == nil {
 		return 0, nil, sessionContext("Redis session was not observed")
 	}
 	if err := f.reserveSession(f.redis.storage()); err != nil {
 		return 0, nil, err
 	}
-	used := 0
-	n, err := redisFrameLengthBudget(w, 0, f.a.budget, &used)
+	n, err := f.redis.framing[dir].frameLength(w, 0, f.a.budget, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -229,20 +423,6 @@ func redisTypeName(b byte) string {
 		return "Attribute"
 	}
 	return "Unknown"
-}
-
-func redisLengthDigits(w []byte) error {
-	if len(w) == 0 {
-		return nil
-	}
-	i := 0
-	if w[0] == '-' {
-		i = 1
-	}
-	if i >= len(w) {
-		return nil
-	}
-	return redisUnsignedPrefix(w[i:])
 }
 
 func redisUnsignedPrefix(w []byte) error {
