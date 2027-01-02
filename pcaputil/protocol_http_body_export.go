@@ -16,9 +16,10 @@ type HTTP2DataFragment struct {
 // HTTP2DataFragment returns the app-visible bytes and END_STREAM flag of one
 // validated DATA frame. Padding is removed; HPACK and frame authentication are
 // validated by the protocol session before this event is published. An event
-// that retains only part of the frame has no fragment.
+// that retains only part of the frame, or whose frame the session did not
+// accept, has no fragment.
 func (e *ProtocolEvent) HTTP2DataFragment() (HTTP2DataFragment, bool) {
-	if e == nil || e.Protocol != "http2" && e.Protocol != "grpc" || !completeHTTP2Frame(e.Raw) || e.Raw[3] != 0 || e.Status == "malformed" {
+	if e == nil || e.Protocol != "http2" && e.Protocol != "grpc" || !e.admittedHTTP2Frame() || e.Raw[3] != 0 {
 		return HTTP2DataFragment{}, false
 	}
 	payload := grpcDATAPayload(e.Raw)
@@ -36,6 +37,23 @@ func (e *ProtocolEvent) HTTP2DataFragment() (HTTP2DataFragment, bool) {
 // and limited events retain only a prefix of the frame on the wire.
 func completeHTTP2Frame(raw []byte) bool {
 	return len(raw) >= 9 && len(raw) == h2FrameLength(raw)
+}
+
+// admittedHTTP2Frame reports whether the event holds one whole frame that the
+// HTTP/2 session accepted. A stream-scoped context or limit error (for example
+// an unsupported gRPC encoding) concerns the content of an accepted frame:
+// dropping it would leave a gap in the body, because later frames still count.
+func (e *ProtocolEvent) admittedHTTP2Frame() bool {
+	if !completeHTTP2Frame(e.Raw) {
+		return false
+	}
+	switch e.Status {
+	case "decoded", "deferred":
+		return true
+	case "context-required", "limited":
+		return e.Session["Error Scope"] == "stream"
+	}
+	return false
 }
 
 // HTTP2HeaderFragment describes a validated request or response header block.
@@ -63,7 +81,7 @@ func (e *ProtocolEvent) HTTP2HeaderFragment() (HTTP2HeaderFragment, bool) {
 }
 
 func (e *ProtocolEvent) HTTP2StreamReset() (uint64, bool) {
-	if e == nil || e.Protocol != "http2" && e.Protocol != "grpc" || !completeHTTP2Frame(e.Raw) || e.Raw[3] != 3 {
+	if e == nil || e.Protocol != "http2" && e.Protocol != "grpc" || !e.admittedHTTP2Frame() || e.Raw[3] != 3 {
 		return 0, false
 	}
 	return uint64(binary.BigEndian.Uint32(e.Raw[5:9]) & 0x7fffffff), true
