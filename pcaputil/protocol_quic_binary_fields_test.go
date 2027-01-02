@@ -15,7 +15,8 @@ import (
 // Frozen JSON used text for binary header fields. Keep its inputs and answers
 // intact, bind the historical lossy spelling to the literal old wire value,
 // and separately review only the new byte type and clear-header provenance.
-func quicReviewedLegacyExpectations(t *testing.T, e *ProtocolEvent, session, fields map[string]any) (map[string]any, map[string]any) {
+// sni carries each flow's frozen ClientHello SNI across the events of a replay.
+func quicReviewedLegacyExpectations(t *testing.T, e *ProtocolEvent, sni map[uint64]string, session, fields map[string]any) (map[string]any, map[string]any) {
 	t.Helper()
 	session, fields = cloneSession(session), cloneSession(fields)
 	w := e.Raw
@@ -104,7 +105,14 @@ func quicReviewedLegacyExpectations(t *testing.T, e *ProtocolEvent, session, fie
 	session["Wire Field Ranges"] = ranges
 	// The frozen expected CRYPTO plaintext independently supplies these new
 	// handshake facts; neither the actual parser tree nor ciphertext labels do.
-	tlsFrozenQUICMetadata(t, session)
+	if name := tlsFrozenQUICMetadata(t, session); name != "" {
+		sni[e.FlowID] = name
+	}
+	// SNI is connection state: every later authenticated packet repeats it.
+	if name := sni[e.FlowID]; name != "" && session["Authentication Verified"] == true {
+		require.NotContains(t, session, "SNI", "SNI is projected after freezing, never stored")
+		session["SNI"] = name
+	}
 	return session, fields
 }
 

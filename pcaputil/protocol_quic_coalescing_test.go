@@ -167,6 +167,7 @@ func testQUICCoalescingMatrix(t *testing.T) {
 				es, stats := discoveryReplay(t, raw, workers, deferred, observe, opts...)
 				require.Len(t, es, len(c.Events))
 				var flow uint64
+				sni := map[uint64]string{}
 				for i, e := range es {
 					w := c.Events[i]
 					require.Equal(t, uint64(i+1), e.ID)
@@ -214,7 +215,7 @@ func testQUICCoalescingMatrix(t *testing.T) {
 						require.Equal(t, "observed-datagram-padding", e.Admission)
 						require.Equal(t, "datagram-padding", e.Completeness)
 					} else {
-						w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, w.Session, w.Fields)
+						w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, sni, w.Session, w.Fields)
 					}
 					rocEqualFields(t, w.Session, e.Session)
 					fields, err := e.GetFields()
@@ -379,12 +380,13 @@ func testQUICCoalescingCallbackOwnership(t *testing.T) {
 			var stats ProtocolStats
 			count := 0
 			var flow uint64
+			sni := map[uint64]string{}
 			opts := []CaptureOption{WithProtocolDeferred(deferred), WithOnProtocolStats(func(s ProtocolStats) { stats = s }), WithOnProtocolMessage(func(e *ProtocolEvent) {
 				require.Less(t, count, len(want.Events))
 				w := want.Events[count]
 				count++
 				require.Equal(t, w.Raw, hex.EncodeToString(e.Raw))
-				w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, w.Session, w.Fields)
+				w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, sni, w.Session, w.Fields)
 				rocEqualFields(t, w.Session, e.Session)
 				if flow == 0 {
 					flow = e.FlowID

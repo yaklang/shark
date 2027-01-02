@@ -133,3 +133,23 @@ func FuzzSSHClientRoleNegotiationIsolation(f *testing.F) {
 		}
 	})
 }
+
+func TestSSHFingerprintRequiresObservedRole(t *testing.T) {
+	kex := sshKex("curve25519-sha256", "ssh-ed25519", "aes128-ctr", "hmac-sha2-256", "none")
+	for _, known := range []bool{false, true} {
+		options := []ProtocolSessionOption{WithSessionTransport("tcp")}
+		if known {
+			options = append(options, WithSessionClientDirection(0))
+		}
+		s, err := NewProtocolSessionWithOptions(DefaultParserBudget(), options...)
+		require.NoError(t, err)
+		for dir, key := range []string{"HASSH", "HASSHServer"} {
+			require.Nil(t, s.Feed(dir, time.Unix(1, 0), sshIdent("SSH-2.0-RoleEndpoint")).Err)
+			result := s.Feed(dir, time.Unix(1, 0), kex)
+			require.Nil(t, result.Err)
+			require.Len(t, result.Events, 1)
+			_, fingerprinted := result.Events[0].Session[key]
+			require.Equal(t, known, fingerprinted)
+		}
+	}
+}

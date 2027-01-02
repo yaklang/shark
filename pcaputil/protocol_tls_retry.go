@@ -225,6 +225,18 @@ func tlsALPNName(v []byte, server bool, limits ...int) ([]byte, error) {
 	return first, nil
 }
 
+// tlsALPNProtocols lists every name of a client offer.
+func tlsALPNProtocols(v []byte, limits ...int) ([]string, error) {
+	if _, err := tlsALPNName(v, false, limits...); err != nil {
+		return nil, err
+	}
+	var names []string
+	for v = v[2:]; len(v) > 0; v = v[1+int(v[0]):] {
+		names = append(names, string(v[1:1+int(v[0])]))
+	}
+	return names, nil
+}
+
 func tlsContains16(v []byte, n uint16) bool {
 	for len(v) >= 2 {
 		if binary.BigEndian.Uint16(v) == n {
