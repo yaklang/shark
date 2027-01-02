@@ -12,6 +12,7 @@ import (
 type binH2Stream struct {
 	unsupported    bool
 	grpcFailed     bool
+	headerFailed   [2]bool // that direction's header block was rejected
 	bodyExpected   [2]int64
 	bodyLengthSet  [2]bool
 	bodyBytes      [2]int64
@@ -312,25 +313,39 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 		if e != nil {
 			return nil, fmt.Errorf("http2: HPACK: %w", e)
 		}
+		info["Headers"], info["Decoded Strings Have Direct Wire Spans"] = headers, false
+		// The block has been applied to the shared HPACK table, so a malformed
+		// message (RFC 9113 8.1.1) ends this stream only.
+		reject := func(cause error) (map[string]any, error) {
+			stream.headerFailed[dir], stream.grpcFailed, stream.dohFailed = true, true, true
+			stream.ended[dir] = f.Flags&1 != 0
+			_, _ = h.finishStream(dir, f.Stream, stream, info)
+			info["Error Scope"] = "stream"
+			return info, cause
+		}
+		if stream.headerFailed[dir] {
+			stream.ended[dir] = f.Flags&1 != 0
+			return h.finishStream(dir, f.Stream, stream, info)
+		}
 		pseudo := map[string]string{}
 		regular := false
 		for _, header := range headers {
 			name, value := header["Name"].(string), header["Value"].(string)
 			if name == "" || strings.ToLower(name) != name || strings.ContainsAny(name, " \t\r\n") || strings.ContainsAny(value, "\r\n\x00") {
-				return nil, fmt.Errorf("http2: invalid header name/value")
+				return reject(fmt.Errorf("http2: invalid header name/value"))
 			}
 			if strings.HasPrefix(name, ":") {
 				if regular || stream.headers[dir] {
-					return nil, fmt.Errorf("http2: misplaced pseudo-header")
+					return reject(fmt.Errorf("http2: misplaced pseudo-header"))
 				}
 				if _, ok := pseudo[name]; ok {
-					return nil, fmt.Errorf("http2: duplicate pseudo-header")
+					return reject(fmt.Errorf("http2: duplicate pseudo-header"))
 				}
 				pseudo[name] = value
 			} else {
 				regular = true
 				if name == "connection" || name == "upgrade" || name == "keep-alive" || name == "proxy-connection" || name == "transfer-encoding" || name == "te" && value != "trailers" {
-					return nil, fmt.Errorf("http2: forbidden connection header")
+					return reject(fmt.Errorf("http2: forbidden connection header"))
 				}
 			}
 		}
@@ -340,14 +355,14 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 				kind = "request"
 				method := pseudo[":method"]
 				if len(method) > 256 {
-					return nil, sessionContext("HTTP/2 method exceeds local state limit")
+					return reject(sessionContext("HTTP/2 method exceeds local state limit"))
 				}
 				if method == "" || method != "CONNECT" && (pseudo[":path"] == "" || pseudo[":scheme"] == "") || method == "CONNECT" && (pseudo[":authority"] == "" || pseudo[":path"] != "" || pseudo[":scheme"] != "") {
-					return nil, fmt.Errorf("http2: missing/invalid request pseudo-headers")
+					return reject(fmt.Errorf("http2: missing/invalid request pseudo-headers"))
 				}
 				for k := range pseudo {
 					if k != ":method" && k != ":path" && k != ":scheme" && k != ":authority" {
-						return nil, fmt.Errorf("http2: invalid request pseudo-header")
+						return reject(fmt.Errorf("http2: invalid request pseudo-header"))
 					}
 				}
 				stream.method = method
@@ -357,11 +372,11 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 				kind = "response"
 				status := pseudo[":status"]
 				if len(pseudo) != 1 || len(status) != 3 || status[0] < '1' || status[0] > '5' || status[1] < '0' || status[1] > '9' || status[2] < '0' || status[2] > '9' || status == "101" {
-					return nil, fmt.Errorf("http2: invalid response status")
+					return reject(fmt.Errorf("http2: invalid response status"))
 				}
 				if status[0] == '1' {
 					if f.Flags&1 != 0 {
-						return nil, fmt.Errorf("http2: informational response ends stream")
+						return reject(fmt.Errorf("http2: informational response ends stream"))
 					}
 					kind = "informational"
 				} else {
@@ -369,16 +384,16 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 				}
 			}
 		} else if f.Flags&1 == 0 {
-			return nil, fmt.Errorf("http2: trailers must end stream")
+			return reject(fmt.Errorf("http2: trailers must end stream"))
 		}
 		stream.ended[dir] = f.Flags&1 != 0
-		info["Headers"], info["Header Kind"], info["Decoded Strings Have Direct Wire Spans"] = headers, kind, false
+		info["Header Kind"] = kind
 	}
 	if f.Type == 0 {
 		if stream == nil {
 			return nil, sessionContext("HTTP/2 DATA has no observed stream")
 		}
-		if !stream.headers[dir] || stream.ended[dir] {
+		if !stream.headers[dir] && !stream.headerFailed[dir] || stream.ended[dir] {
 			return nil, fmt.Errorf("http2: DATA outside open message")
 		}
 		n := int64(len(wire) - 9)
@@ -408,12 +423,19 @@ func (h *binHTTP2) consume(dir int, wire []byte) (map[string]any, error) {
 		info["Reset"] = true
 	}
 	if stream != nil {
-		info["Request Method"], info["End Stream"], info["Exchange Complete"] = stream.method, stream.ended[dir], stream.ended[0] && stream.ended[1]
-		if stream.ended[0] && stream.ended[1] {
-			delete(h.streams, f.Stream)
-		}
+		return h.finishStream(dir, f.Stream, stream, info)
 	}
-	if stream != nil && stream.unsupported {
+	return info, nil
+}
+
+// finishStream publishes the stream state after a frame and retires the stream
+// once both directions have ended.
+func (h *binHTTP2) finishStream(dir int, id uint32, stream *binH2Stream, info map[string]any) (map[string]any, error) {
+	info["Request Method"], info["End Stream"], info["Exchange Complete"] = stream.method, stream.ended[dir], stream.ended[0] && stream.ended[1]
+	if stream.ended[0] && stream.ended[1] {
+		delete(h.streams, id)
+	}
+	if stream.unsupported {
 		info["Error Scope"] = "stream"
 		return info, protocolError(ErrUnsupportedFeature, "HTTP/2 pushed stream application semantics unsupported")
 	}
