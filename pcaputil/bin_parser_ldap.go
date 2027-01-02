@@ -551,7 +551,7 @@ func ldapSensitiveFieldName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	attributeName, _, _ := strings.Cut(lower, ";")
 	switch attributeName {
-	case "krbprincipalkey", "krbmasterkey", "krbmkey", "krbextradata", "supplementalcredentials", "msds-managedpassword":
+	case "krbprincipalkey", "krbmasterkey", "krbmkey", "krbextradata", "supplementalcredentials", "msds-managedpassword", "dbcspwd", "ms-mcs-admpwd":
 		return true
 	}
 	return lower == "simple octets" || lower == "sasl octets" || strings.Contains(lower, "credential") || strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "unicodepwd") || strings.Contains(lower, "ntpwd") || strings.Contains(lower, "lmpwd") || lower == "auth value"
