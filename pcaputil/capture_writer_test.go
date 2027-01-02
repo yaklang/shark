@@ -15,7 +15,6 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/pcap"
 )
 
 func TestCaptureWriterReplayRoundTrip(t *testing.T) {
@@ -111,7 +110,7 @@ func TestCaptureWriterEmptyPcapng(t *testing.T) {
 }
 
 func TestCaptureWriterNativeBPFFilter(t *testing.T) {
-	if _, err := pcap.FindAllDevs(); err != nil {
+	if _, err := ListDevices(); err != nil {
 		t.Skipf("native pcap unavailable: %v", err)
 	}
 	input := binTestPcap(t, []tcpStep{{syn: true, seq: 0}, {seq: 1, data: string(binMQTTConnect)}}, 1883, false, false)

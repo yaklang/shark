@@ -17,7 +17,7 @@ func TestTLS13PHAPeerPrefixRequiresContributorACKs(t *testing.T) {
 			t.Run(fmt.Sprintf("%08x/%s", base, mode), func(t *testing.T) {
 				f, s := phaResponseTestFlow(t, 0x1301, 1)
 				peer := f.transportFlow.ServerConn
-				peer.isn, peer.nextSeq = base-1, base+30
+				peer.SetSequenceState(true, peer.SynSeen(), base-1, base+30)
 				e := &ProtocolEvent{Offset: 20, Length: 10}
 				f.directions[0].contributions = []contribution{{start: 20, end: 24, tcpACK: base + 12, tcpACKKnown: true}, {start: 24, end: 30, tcpACK: base + 20, tcpACKKnown: true}}
 				defer func() { f.directions[0].contributions = nil }()
@@ -31,9 +31,9 @@ func TestTLS13PHAPeerPrefixRequiresContributorACKs(t *testing.T) {
 				case "limited":
 					f.directions[0].evidenceLimited = true
 				case "no-SYN":
-					peer.synSeen = false
+					peer.SetSYNSeen(false)
 				case "TCP-incomplete":
-					f.transportFlow.reassemblyIncomplete = true
+					f.transportFlow.SetReassemblyIncomplete(true)
 				case "record-incomplete":
 					s.recordGap[1] = true
 				case "handshake-incomplete":
@@ -68,14 +68,14 @@ func TestTLS13PHALateRequestAssociatesWithoutRewritingPriorEvents(t *testing.T) 
 						if client == 1 {
 							peer = f.transportFlow.ClientConn
 						}
-						peer.nextSeq = 99 // response ACK acknowledges an undelivered peer byte
+						peer.SetNextSequence(99) // response ACK acknowledges an undelivered peer byte
 						certificate, err := phaResponseTestSend(t, f, s, client, phaResponseTestCertificate(context, empty), 22)
 						require.NoError(t, err)
 						first := phaResponseTestAssociation(t, certificate.Session["Handshake Messages"].([]map[string]any)[0])
 						require.Equal(t, "request not observed; association unavailable", first["Context Association"])
 						require.NotContains(t, first, "Request Ordinal")
 						request := func(complete bool) {
-							peer.nextSeq = 100
+							peer.SetNextSequence(100)
 							e, err := phaResponseTestSend(t, f, s, server, phaContextTestRequest(context), 22)
 							require.NoError(t, err)
 							admission := e.Session["Handshake Messages"].([]map[string]any)[0]["Certificate Request Admission"].(map[string]any)
@@ -136,12 +136,12 @@ func TestTCPQueuedContributorPreservesItsOriginalACK(t *testing.T) {
 			var payloads []string
 			var acknowledgements []uint32
 			var known []bool
-			pool.onFlowFrameDataFrameArrived = append(pool.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, frame *TrafficFrame) {
+			pool.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, frame *TrafficFrame) {
 				payloads = append(payloads, string(frame.Payload))
-				acknowledgements = append(acknowledgements, frame.evidence.tcpACK)
-				known = append(known, frame.evidence.tcpACKKnown)
+				acknowledgements = append(acknowledgements, frame.Evidence().TCPACK)
+				known = append(known, frame.Evidence().TCPACKKnown)
 			})
-			pool.startWorkers()
+			pool.StartWorkers()
 			ip := &layers.IPv4{SrcIP: net.IP{192, 0, 2, 1}, DstIP: net.IP{192, 0, 2, 2}}
 			feed := func(seq, ack uint32, syn bool, payload string) {
 				tcp := &layers.TCP{SrcPort: 12345, DstPort: 443, Seq: seq, Ack: ack, SYN: syn, ACK: !syn}
@@ -164,7 +164,7 @@ func TestTLS13PHAEarlyResponseLimitsCommitAtomically(t *testing.T) {
 	for _, mode := range []string{"collection", "retained-bytes"} {
 		t.Run(mode, func(t *testing.T) {
 			f, s := phaResponseTestFlow(t, 0x1301, 1)
-			f.transportFlow.ServerConn.nextSeq = 99
+			f.transportFlow.ServerConn.SetNextSequence(99)
 			_, err := phaResponseTestSend(t, f, s, 0, phaResponseTestCertificate([]byte{0xa1}, true), 22)
 			require.NoError(t, err)
 			_, err = phaResponseTestSend(t, f, s, 0, finishedTestMessage(32), 22)

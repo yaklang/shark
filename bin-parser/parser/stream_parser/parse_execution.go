@@ -45,9 +45,22 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 		}
 		typeName := utils.InterfaceToString(itypeName)
 		if utils.StringArrayContains(baseType, typeName) {
-			length, err := getNodeLength(node)
+			length, bounded, err := parseLengthByLengthConfig(node)
 			if err != nil {
 				return fmt.Errorf("get node length error: %w", err)
+			}
+			if length == 0 {
+				return nil
+			}
+			var buf []byte
+			if bounded {
+				buf, err = data.ReadBits(length)
+			} else {
+				// Only the source knows where this field ends.
+				buf, length, err = data.ReadRemaining()
+			}
+			if err != nil {
+				return fmt.Errorf("read bits error: %w", err)
 			}
 			if length == 0 {
 				return nil
@@ -59,10 +72,6 @@ func (p *parseExecution) parseTerminal(node *base.Node) error {
 				typeName = "raw"
 			case "utf16le", "utf16lez":
 				typeName = "raw"
-			}
-			buf, err := data.ReadBits(length)
-			if err != nil {
-				return fmt.Errorf("read bits error: %w", err)
 			}
 			rawRes, err := d.write(buf, length)
 			if err != nil {

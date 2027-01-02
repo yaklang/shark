@@ -36,8 +36,8 @@ func TestFlowAddrHashMatchesStringHash(t *testing.T) {
 		{"tcp6", &net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 1234}, &net.TCPAddr{IP: net.ParseIP("2001:db8:0:0:1::2"), Port: 80}},
 		{"tcp6", &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 1, Zone: "eth0"}, &net.TCPAddr{IP: net.ParseIP("::"), Port: 0}},
 	} {
-		require.Equal(t, p.flowhash(c.network, c.src.String(), c.dst.String()), p.addrHash(c.network, c.src, c.dst))
-		require.Equal(t, p.addrHash(c.network, c.src, c.dst), p.addrHash(c.network, c.dst, c.src))
+		require.Equal(t, p.FlowHash(c.network, c.src.String(), c.dst.String()), p.AddrHash(c.network, c.src, c.dst))
+		require.Equal(t, p.AddrHash(c.network, c.src, c.dst), p.AddrHash(c.network, c.dst, c.src))
 	}
 }
 

@@ -58,7 +58,7 @@ func TestIPv4ZeroLengthFragmentCannotSupplyReassemblyBytes(t *testing.T) {
 			}
 			require.False(t, consumed)
 			require.NotNil(t, q, "the intact retransmission can complete normally")
-			require.ElementsMatch(t, []PacketReference{{Number: 2, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).refs)
+			require.ElementsMatch(t, []PacketReference{{Number: 2, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).Refs)
 		})
 	}
 }
@@ -94,7 +94,7 @@ func TestIPv4ZeroLengthFragmentCannotExpireOrQuarantineAnExistingID(t *testing.T
 			q, consumed = a.networkPacket(fragmentClockPacket(original[1], domain, 3, time.Unix(101, 0), false))
 			require.False(t, consumed)
 			require.NotNil(t, q)
-			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).refs)
+			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(q).Refs)
 		})
 	}
 }
@@ -220,7 +220,7 @@ func FuzzIPv4ZeroLengthFragmentStateIsolation(f *testing.F) {
 		require.NotNil(t, q)
 		want := append(bytes.Clone(original[0].NetworkLayer().LayerPayload()), original[1].NetworkLayer().LayerPayload()...)
 		require.Equal(t, want, q.NetworkLayer().LayerPayload())
-		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: uint64(len(ops) + 2), Domain: domain}}, packetEvidence(q).refs)
+		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: uint64(len(ops) + 2), Domain: domain}}, packetEvidence(q).Refs)
 		require.Len(t, events, len(ops))
 		for _, event := range events {
 			require.Equal(t, "IPv4FragmentExtentUnavailable", event.ExpertCode)

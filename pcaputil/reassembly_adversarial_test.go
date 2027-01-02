@@ -88,9 +88,9 @@ func adversarialReplay(t testing.TB, steps []tcpStep, workers int, stream, ipv6 
 	defer p.Close()
 	var got bytes.Buffer
 	var flow *TrafficFlow
-	p.onFlowCreated = func(f *TrafficFlow) { flow = f }
-	p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { got.Write(f.Payload) })
-	p.startWorkers()
+	p.SetOnFlowCreated(func(f *TrafficFlow) { flow = f })
+	p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { got.Write(f.Payload) })
+	p.StartWorkers()
 	var ip gopacket.SerializableLayer = &layers.IPv4{SrcIP: net.IP{192, 0, 2, 1}, DstIP: net.IP{192, 0, 2, 2}}
 	if ipv6 {
 		ip = &layers.IPv6{SrcIP: net.ParseIP("2001:db8::1"), DstIP: net.ParseIP("2001:db8::2")}
@@ -110,9 +110,9 @@ func adversarialReplay(t testing.TB, steps []tcpStep, workers int, stream, ipv6 
 	if workers > 1 {
 		s := p.Stats()
 		require.Equal(t, s.AcceptedPackets, s.ProcessedPackets)
-		require.Zero(t, p.parallel.budget.bytes)
-		require.Zero(t, p.parallel.budget.segments)
-		require.Zero(t, p.parallel.budget.flows)
+		require.Zero(t, p.WorkerBudgetBytes())
+		require.Zero(t, p.WorkerBudgetSegments())
+		require.Zero(t, p.WorkerBudgetFlows())
 	}
 	return got.String(), p.Err()
 }
@@ -139,11 +139,11 @@ func TestTCPAdversarialRandomOverlap(t *testing.T) {
 }
 
 func TestTCPSequenceWindowAndFloodBounds(t *testing.T) {
-	_, err := (TCPReassemblyOptions{MaxSequenceGap: -1}).normalized()
+	_, err := (TCPReassemblyOptions{MaxSequenceGap: -1}).Normalized()
 	require.Error(t, err)
 	if uint64(^uint(0)>>1) >= 1<<31 {
 		invalid := uint64(1 << 31)
-		_, err = (TCPReassemblyOptions{MaxSequenceGap: int(invalid)}).normalized()
+		_, err = (TCPReassemblyOptions{MaxSequenceGap: int(invalid)}).Normalized()
 		require.Error(t, err)
 	}
 	for _, workers := range []int{1, 4} {
@@ -151,8 +151,8 @@ func TestTCPSequenceWindowAndFloodBounds(t *testing.T) {
 			p := newTrafficPool(context.Background(), TCPReassemblyOptions{Workers: workers, Stream: true, MaxSequenceGap: 64, MaxPendingBytes: 32, MaxPendingSegments: 8})
 			defer p.Close()
 			var got bytes.Buffer
-			p.onFlowFrameDataFrameReassembled = append(p.onFlowFrameDataFrameReassembled, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { got.Write(f.Payload) })
-			p.startWorkers()
+			p.AddFrameReassembledHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { got.Write(f.Payload) })
+			p.StartWorkers()
 			ip := &layers.IPv4{SrcIP: net.IP{192, 0, 2, 1}, DstIP: net.IP{192, 0, 2, 2}}
 			feed := func(seq uint32, data string, syn bool) {
 				tcp := &layers.TCP{SrcPort: 12345, DstPort: 80, Seq: seq, SYN: syn, ACK: !syn}
@@ -174,11 +174,11 @@ func TestTCPSequenceWindowAndFloodBounds(t *testing.T) {
 				require.Equal(t, s.AcceptedPackets, s.ProcessedPackets)
 				require.Equal(t, uint64(2001), s.InvalidSegments)
 				require.Zero(t, s.UnreassembledBytes)
-				require.Zero(t, p.parallel.budget.bytes)
-				require.Zero(t, p.parallel.budget.segments)
+				require.Zero(t, p.WorkerBudgetBytes())
+				require.Zero(t, p.WorkerBudgetSegments())
 			} else {
-				require.Zero(t, p.pendingBytes)
-				require.Zero(t, p.pendingSegments)
+				require.Zero(t, p.PendingBytes())
+				require.Zero(t, p.PendingSegments())
 			}
 		})
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
-	"github.com/yaklang/pcap"
 )
 
 // Exclusive bin-parser/worker captures own a finite-timeout native reader. No producer goroutine
@@ -28,7 +27,7 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 	var number uint64
 	for ctx.Err() == nil {
 		raw, ci, err := read()
-		if err == pcap.NextErrorTimeoutExpired {
+		if errors.Is(err, ErrCaptureTimeout) {
 			continue
 		}
 		if errors.Is(err, io.EOF) {
@@ -43,14 +42,14 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 			evidence.Ref.Number = number
 		}
 		ci = withEvidence(ci, evidence)
-		conf.trafficPool.observeCaptureInfo(len(raw), ci)
+		conf.trafficPool.ObserveCaptureInfo(len(raw), ci)
 		if conf.recorder != nil {
 			if err := conf.recorder.write(raw, ci, link); err != nil {
 				return err
 			}
 		}
 		if private {
-			if conf.trafficPool.parallel == nil {
+			if !conf.trafficPool.HasWorkers() {
 				d.feed(ctx, raw, ci)
 				continue
 			}
@@ -59,11 +58,10 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 					if conf.binParser != nil {
 						d.feed(ctx, raw, ci)
 					} else {
-						conf.trafficPool.malformedPacket(err.Error())
+						conf.trafficPool.MalformedPacket(err.Error())
 					}
 				} else if ok {
-					key.domain = evidence.Ref.Domain
-					conf.trafficPool.parallel.submit(workerPacket{data: raw, ts: ci.Timestamp, captureLength: ci.CaptureLength, originalLength: ci.Length, link: link, raw: true, key: key, evidence: evidence})
+					conf.trafficPool.SubmitRawPacket(raw, ci.Timestamp, ci.CaptureLength, ci.Length, link, evidence, key)
 				} else if conf.binParser != nil {
 					d.feed(ctx, raw, ci)
 				}

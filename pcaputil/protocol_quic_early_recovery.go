@@ -317,7 +317,7 @@ func (a *binParser) finishNativeQUICWire(e *ProtocolEvent, h quicHdr, raw []byte
 	// The authenticated session already parsed this header. Preserve the wire
 	// field view without executing a YAML operator for every ciphertext octet.
 	e.nativeQUICWire = err == nil
-	if bounded && len(raw) == h.size && e.Session != nil {
+	if !a.view && bounded && len(raw) == h.size && e.Session != nil {
 		observed := h
 		if !h.long {
 			// The session resolves a short header's CID size from observed

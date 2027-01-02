@@ -56,6 +56,7 @@ type binENIP struct {
 	seen                               map[enipPendingKey]bool
 	reserveMemory                      func(int64) error
 	pendingCapacity                    int
+	listIdentityID                     uint64
 }
 
 func parseENIPHeader(w []byte) (enipHeader, bool) {
@@ -92,7 +93,7 @@ func (f *binFlow) frameENIP(w []byte) (int, *binSpec, error) {
 	if !ok {
 		return 0, nil, nil
 	}
-	if h.command != enipCommandRegister && h.command != enipCommandSendRRData {
+	if h.command != enipCommandRegister && h.command != enipCommandSendRRData && h.command != enipCommandListIdentity {
 		return 0, nil, protocolError(ErrUnsupportedFeature, "EtherNet/IP encapsulation command 0x%04x is unsupported", h.command)
 	}
 	n := enipHeaderSize + int(h.length)
@@ -143,20 +144,13 @@ func (p *binENIP) consume(dir int, wire []byte, collectionLimit int) (map[string
 		}
 		// Reservations use the established high-water contract until Close.
 	}
-	fields := map[string]any{
-		"Command Code":   h.command,
-		"Command":        enipCommandName(h.command),
-		"Length":         h.length,
-		"Session Handle": h.session,
-		"Status":         h.status,
-		"Sender Context": bytes.Clone(h.context[:]),
-		"Options":        h.options,
-		"Encapsulation":  "EtherNet/IP",
-	}
+	fields := enipHeaderFields(h)
 	body := wire[enipHeaderSize:]
 	switch h.command {
 	case enipCommandRegister:
 		return p.consumeRegister(dir, h, body, fields)
+	case enipCommandListIdentity:
+		return p.consumeListIdentity(dir, h, body, fields)
 	case enipCommandSendRRData:
 		if !p.registered {
 			return nil, protocolError(ErrContextRequired, "SendRRData preceded a successful RegisterSession response")
@@ -435,6 +429,8 @@ func enipCommandName(command uint16) string {
 		return "RegisterSession"
 	case enipCommandSendRRData:
 		return "SendRRData"
+	case enipCommandListIdentity:
+		return "ListIdentity"
 	default:
 		return fmt.Sprintf("0x%04x", command)
 	}

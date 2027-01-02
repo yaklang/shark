@@ -252,7 +252,7 @@ func testNestedFragmentTunnelDepth(t *testing.T) {
 					} else {
 						require.Empty(t, es)
 						require.Len(t, complete, 1)
-						require.Len(t, evidenceFrom(complete[0].Metadata().CaptureInfo).refs, 16)
+						require.Len(t, evidenceFrom(complete[0].Metadata().CaptureInfo).Refs, 16)
 					}
 
 				})

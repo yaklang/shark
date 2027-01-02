@@ -18,10 +18,10 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/pcap"
 	cli "github.com/yaklang/urfavecli"
 
 	"github.com/yaklang/shark/internal/trafficfixture"
+	"github.com/yaklang/shark/pcaputil"
 )
 
 func udpPacket(t *testing.T, port layers.UDPPort, payload []byte) []byte {
@@ -76,14 +76,14 @@ func invoke(out io.Writer, args ...string) error {
 func TestProtocolFiltersCompileAndCompose(t *testing.T) {
 	for _, name := range protocolNames() {
 		t.Run(name, func(t *testing.T) {
-			_, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, protocolFilters[name])
+			_, err := pcaputil.CompileNativeBPF(layers.LinkTypeEthernet, 65535, protocolFilters[name])
 			require.NoError(t, err)
 		})
 	}
 	filter, err := buildFilter([]string{"dns,tls", "tcp", "DNS"}, "host 192.0.2.2")
 	require.NoError(t, err)
 	require.Equal(t, "((port 53) or (tcp and (port 443 or port 8443)) or (tcp)) and (host 192.0.2.2)", filter)
-	bpf, err := pcap.NewBPF(layers.LinkTypeEthernet, 65535, filter)
+	bpf, err := pcaputil.CompileNativeBPF(layers.LinkTypeEthernet, 65535, filter)
 	require.NoError(t, err)
 	p := dnsPacket(t)
 	require.True(t, bpf.Matches(gopacket.CaptureInfo{Length: len(p), CaptureLength: len(p)}, p))
