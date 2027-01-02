@@ -35,6 +35,7 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 	var failures readFailures
 	var watch deviceWatch
 	for ctx.Err() == nil {
+		began := time.Now()
 		raw, ci, err := read()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -47,7 +48,7 @@ func readLiveWorkerPackets(conf *CaptureConfig, ctx context.Context, read func()
 				}
 			} else {
 				now := time.Now()
-				if failures.add(&policy, err, now) {
+				if failures.add(&policy, err, began, now) {
 					return err
 				}
 				watch.add(&policy, err, now)

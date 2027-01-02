@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 			steps := tc.steps
 			r := liveTestReader(func() (gopacket.Packet, error) {
 				if steps[0] == idle {
-					time.Sleep(70 * time.Millisecond)
+					time.Sleep(120 * time.Millisecond) // longer than the limit
 					steps = steps[1:]
 				}
 				err := steps[0]
@@ -62,6 +63,9 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 				}
 				return packet, nil
 			})
+			if !slices.Contains(tc.steps, idle) {
+				r.limit = time.Minute // a loaded machine must not reach it
+			}
 			packets := 0
 			require.NoError(t, r.run(context.Background(), func(gopacket.Packet) { packets++ }))
 			require.Equal(t, 2, packets)
@@ -70,10 +74,60 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 }
 
 func TestLiveReaderReportsPersistentErrors(t *testing.T) {
-	r := liveTestReader(func() (gopacket.Packet, error) { return nil, ErrCaptureRead })
-	start := time.Now()
-	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), ErrCaptureRead)
-	require.GreaterOrEqual(t, time.Since(start), r.limit)
+	for _, delay := range []time.Duration{0, 30 * time.Millisecond} { // the second exceeds the poll interval
+		t.Run(delay.String(), func(t *testing.T) {
+			r := liveTestReader(func() (gopacket.Packet, error) { time.Sleep(delay); return nil, ErrCaptureRead })
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			start := time.Now()
+			require.ErrorIs(t, r.run(ctx, func(gopacket.Packet) {}), ErrCaptureRead)
+			require.GreaterOrEqual(t, time.Since(start), r.limit)
+		})
+	}
+}
+
+func TestReadFailuresLimit(t *testing.T) {
+	policy := liveErrorPolicy{limit: 10 * time.Second, poll: time.Second}
+	for _, tc := range []struct {
+		name      string
+		read, gap time.Duration // length of each failed read, and the pause after it
+		ends      int           // number of the failure that ends capture, 0 for none
+	}{
+		{"short pauses", 0, 500 * time.Millisecond, 21},
+		{"pauses longer than the poll interval", 0, 2 * time.Second, 6},
+		{"slow failures", 2 * time.Second, 0, 6},
+		{"idle reads without a timeout", time.Minute, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f readFailures
+			now, ended := time.Unix(100, 0), 0
+			for i := 1; i <= 30 && ended == 0; i++ {
+				began := now
+				now = now.Add(tc.read)
+				if f.add(&policy, ErrCaptureRead, began, now) {
+					ended = i
+				}
+				now = now.Add(tc.gap)
+			}
+			require.Equal(t, tc.ends, ended)
+		})
+	}
+}
+
+type readErrorHandle struct {
+	NativeCaptureHandle
+	detail error
+}
+
+func (h readErrorHandle) Error() error { return h.detail }
+
+func TestDescribeReadErrorWithoutDetail(t *testing.T) {
+	for _, detail := range []error{nil, errors.New("")} {
+		h := WrapNativeHandle(readErrorHandle{detail: detail})
+		require.EqualError(t, h.describeReadError(ErrCaptureRead), ErrCaptureRead.Error())
+		h.device = "eth0"
+		require.EqualError(t, h.describeReadError(ErrCaptureRead), "read device eth0: "+ErrCaptureRead.Error())
+	}
 }
 
 func TestLiveReaderReportsRemovedDevice(t *testing.T) {
@@ -163,12 +217,14 @@ func TestLiveWorkerReadErrors(t *testing.T) {
 		steps   []error           // the last one repeats
 		states  []liveDeviceState // the last one repeats
 		packets int
-		checks  int // expected number of device checks, if not zero
+		checks  int           // expected number of device checks, if not zero
+		delay   time.Duration // length of each read
 		want    error
 		detail  string
 	}{
 		{name: "recovers", steps: []error{nil, first, timeout, first, nil, io.EOF}, states: []liveDeviceState{up}, packets: 2},
 		{name: "keeps failing", steps: []error{nil, first}, states: []liveDeviceState{down}, packets: 1, want: first},
+		{name: "keeps failing slowly", steps: []error{nil, first}, states: []liveDeviceState{down}, packets: 1, delay: 30 * time.Millisecond, want: first},
 		{name: "device removed", steps: []error{nil, first, timeout}, states: []liveDeviceState{down, gone}, packets: 1, checks: 2, want: first, detail: "device is gone"},
 		{name: "device removed after a buffered packet", steps: []error{first, nil, timeout}, states: []liveDeviceState{down, gone}, packets: 1, checks: 2, want: first, detail: "device is gone"},
 		{name: "device up again", steps: []error{first, timeout}, states: []liveDeviceState{down, up, gone}, checks: 2},
@@ -195,9 +251,14 @@ func TestLiveWorkerReadErrors(t *testing.T) {
 					}
 					return state
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				limit := 400 * time.Millisecond
+				if tc.want != nil {
+					limit = 10 * time.Second // the error ends the capture
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), limit)
 				defer cancel()
 				err = readLiveWorkerPackets(a.conf, ctx, func() ([]byte, gopacket.CaptureInfo, error) {
+					time.Sleep(tc.delay)
 					step := steps[0]
 					if len(steps) > 1 {
 						steps = steps[1:]

@@ -34,17 +34,20 @@ func (w *PcapHandleWrapper) liveErrorPolicy() liveErrorPolicy {
 
 // readFailures is the current run of failed reads.
 type readFailures struct {
-	err         error // latest error of the run
-	since, last time.Time
+	err   error // latest error of the run
+	since time.Time
 }
 
 // add reports whether capture must end. Only native read errors can recover.
-func (f *readFailures) add(p *liveErrorPolicy, err error, now time.Time) bool {
-	// A read that blocked before failing was an idle, working device.
-	if f.err == nil || now.Sub(f.last) > p.poll {
+// The failed read ran from began to now.
+func (f *readFailures) add(p *liveErrorPolicy, err error, began, now time.Time) bool {
+	// Idle reads normally end in ErrCaptureTimeout. A driver without timeouts
+	// blocks instead, so a read as long as the limit was an idle device. Time
+	// between reads is not idle time.
+	if f.err == nil || now.Sub(began) >= p.limit {
 		f.since = now
 	}
-	f.err, f.last = err, now
+	f.err = err
 	return !errors.Is(err, ErrCaptureRead) || now.Sub(f.since) >= p.limit
 }
 
@@ -154,6 +157,7 @@ func (r *livePacketReader) produce(ctx context.Context, packets chan<- livePacke
 	}
 	var failures readFailures
 	for ctx.Err() == nil {
+		began := time.Now()
 		packet, err := r.read()
 		if err == nil {
 			failures = readFailures{}
@@ -168,7 +172,7 @@ func (r *livePacketReader) produce(ctx context.Context, packets chan<- livePacke
 			failures = readFailures{}
 			continue
 		}
-		final := failures.add(&r.liveErrorPolicy, err, time.Now())
+		final := failures.add(&r.liveErrorPolicy, err, began, time.Now())
 		send(livePacket{err: err, final: final})
 		if final {
 			return
@@ -187,10 +191,13 @@ func (w *PcapHandleWrapper) describeReadError(err error) error {
 	if w.isClose {
 		return err
 	}
-	if w.device == "" {
-		return fmt.Errorf("%w: %v", err, nativeHandleError(w.handle))
+	if detail := nativeHandleError(w.handle); detail != nil && detail.Error() != "" {
+		err = fmt.Errorf("%w: %v", err, detail)
 	}
-	return fmt.Errorf("read device %s: %w: %v", w.device, err, nativeHandleError(w.handle))
+	if w.device == "" {
+		return err
+	}
+	return fmt.Errorf("read device %s: %w", w.device, err)
 }
 
 // deviceState matches by index: a renamed device still captures, while a
