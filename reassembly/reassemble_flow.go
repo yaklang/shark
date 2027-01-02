@@ -85,7 +85,14 @@ type trafficFlowHTTP struct {
 	wg        sync.WaitGroup
 	started   sync.Once
 	requests  []*http.Request
-	responses []*http.Response
+	responses []stashedResponse
+}
+
+// The capture time is resolved when the response is stashed: its stream offset
+// may be gone by the time the matching request arrives.
+type stashedResponse struct {
+	*http.Response
+	time time.Time
 }
 
 func (t *TrafficFlow) httpState() *trafficFlowHTTP {
@@ -147,7 +154,7 @@ func (t *TrafficFlow) ShiftFlow() (*http.Request, *http.Response) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return shift(&h.requests), shift(&h.responses)
+	return shift(&h.requests), shift(&h.responses).Response
 }
 
 func (t *TrafficFlow) CanShiftHTTPFlow() bool {
@@ -165,13 +172,11 @@ func (t *TrafficFlow) AutoTriggerHTTPFlow(handle func(*TrafficFlow, *http.Reques
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.requests) > 0 && len(h.responses) > 0 {
-		req, rsp := shift(&h.requests), shift(&h.responses)
+		req, stashed := shift(&h.requests), shift(&h.responses)
+		rsp := stashed.Response
 		rsp.Request = req
-		if req != nil && rsp != nil {
-			if offset := codec.Atoi(rsp.Header.Get(tsconst)); offset > 0 {
-				rsp.Header.Del(tsconst)
-				*req = *req.WithContext(context.WithValue(req.Context(), responseTimeKey{}, t.GetHTTPResponseConnection().timestamps.at(offset)))
-			}
+		if req != nil && !stashed.time.IsZero() {
+			*req = *req.WithContext(context.WithValue(req.Context(), responseTimeKey{}, stashed.time))
 		}
 
 		handle(t, req, rsp)
@@ -372,7 +377,14 @@ func (t *TrafficFlow) StashHTTPResponse(rsp *http.Response) {
 	h := t.httpState()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.responses = append(h.responses, rsp)
+	stashed := stashedResponse{Response: rsp}
+	if rsp != nil && rsp.Header.Get(tsconst) != "" {
+		if conn := t.GetHTTPResponseConnection(); conn != nil {
+			stashed.time = conn.timestamps.at(codec.Atoi(rsp.Header.Get(tsconst)))
+		}
+		rsp.Header.Del(tsconst)
+	}
+	h.responses = append(h.responses, stashed)
 }
 
 func (t *TrafficFlow) GetHTTPRequestConnection() *TrafficConnection {
