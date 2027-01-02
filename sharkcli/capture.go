@@ -370,6 +370,13 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 	}()
 	var writer packetWriter
 	var ngWriter *pcapgo.NgWriter
+	outputSnaplen := uint32(cfg.snaplen)
+	if src.offline {
+		outputSnaplen = src.snaplen
+	}
+	if outputSnaplen == 0 {
+		outputSnaplen = 262144
+	}
 	type outputDomain struct {
 		domain pcaputil.CaptureDomain
 		link   layers.LinkType
@@ -387,12 +394,17 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			}
 		}()
 		if strings.EqualFold(filepath.Ext(cfg.output), ".pcapng") {
-			ng, err := pcapgo.NewNgWriter(file, src.link)
+			ngSnaplen := min(outputSnaplen, uint32(262144))
+			iface := pcapgo.DefaultNgInterface
+			iface.LinkType = src.link
+			iface.SnapLength = ngSnaplen
+			ng, err := pcapgo.NewNgWriterInterface(file, iface, pcapgo.DefaultNgWriterOptions)
 			if err != nil {
 				return err
 			}
 			writer = ng
 			ngWriter = ng
+			outputSnaplen = ngSnaplen
 			defer func() {
 				if err := ng.Flush(); result == nil {
 					result = err
@@ -400,11 +412,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			}()
 		} else {
 			p := pcapgo.NewWriterNanos(file)
-			snaplen := uint32(cfg.snaplen)
-			if src.offline {
-				snaplen = src.snaplen
-			}
-			if err := p.WriteFileHeader(snaplen, src.link); err != nil {
+			if err := p.WriteFileHeader(outputSnaplen, src.link); err != nil {
 				return err
 			}
 			writer = p
@@ -471,7 +479,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 					if len(interfaces) == 0 && link == src.link {
 						index = 0
 					} else {
-						index, err = ngWriter.AddInterface(pcapgo.NgInterface{Name: fmt.Sprintf("section-%d-interface-%d", domain.Section, domain.Interface), LinkType: link, TimestampResolution: 9})
+						index, err = ngWriter.AddInterface(pcapgo.NgInterface{Name: fmt.Sprintf("section-%d-interface-%d", domain.Section, domain.Interface), LinkType: link, SnapLength: outputSnaplen, TimestampResolution: 9})
 						if err != nil {
 							return fmt.Errorf("write output interface: %w", err)
 						}

@@ -2,12 +2,18 @@ package capture
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/pcaputil"
 )
+
+// unlimitedOfflineSnaplen is used for BPF compilation when a pcapng interface
+// records snaplen 0 (unlimited per the pcapng specification), since libpcap's
+// pcap_compile rejects a zero snaplen.
+const unlimitedOfflineSnaplen = 16 << 20
 
 func init() {
 	pcaputil.RegisterNativeCaptureDriver(nativeDriver{})
@@ -51,7 +57,7 @@ func (nativeDriver) OpenOffline(filename string) (pcaputil.NativeCaptureHandle, 
 	if err != nil {
 		return nil, fmt.Errorf("pcap.OpenOffline failed: %s", err)
 	}
-	return &pcapHandleAdapter{handle: handler}, nil
+	return &pcapHandleAdapter{handle: handler, offline: true}, nil
 }
 
 func (nativeDriver) FindAllDevices() ([]pcaputil.CaptureDevice, error) {
@@ -86,7 +92,10 @@ func toCaptureDevice(dev pcap.Interface) pcaputil.CaptureDevice {
 // pcapHandleAdapter adapts a native libpcap handle to pcaputil's pure-Go
 // NativeCaptureHandle interface.
 type pcapHandleAdapter struct {
-	handle *pcap.Handle
+	handle  *pcap.Handle
+	offline bool
+	bpfMu   sync.RWMutex
+	bpf     *pcap.BPF
 }
 
 func mapPcapReadError(err error) error {
@@ -100,13 +109,35 @@ func mapPcapReadError(err error) error {
 }
 
 func (a *pcapHandleAdapter) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	raw, ci, err := a.handle.ReadPacketData()
-	return raw, ci, mapPcapReadError(err)
+	for {
+		raw, ci, err := a.handle.ReadPacketData()
+		err = mapPcapReadError(err)
+		if err != nil {
+			return raw, ci, err
+		}
+		a.bpfMu.RLock()
+		bpf := a.bpf
+		a.bpfMu.RUnlock()
+		if bpf == nil || bpf.Matches(ci, raw) {
+			return raw, ci, nil
+		}
+	}
 }
 
 func (a *pcapHandleAdapter) ZeroCopyReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	raw, ci, err := a.handle.ZeroCopyReadPacketData()
-	return raw, ci, mapPcapReadError(err)
+	for {
+		raw, ci, err := a.handle.ZeroCopyReadPacketData()
+		err = mapPcapReadError(err)
+		if err != nil {
+			return raw, ci, err
+		}
+		a.bpfMu.RLock()
+		bpf := a.bpf
+		a.bpfMu.RUnlock()
+		if bpf == nil || bpf.Matches(ci, raw) {
+			return raw, ci, nil
+		}
+	}
 }
 
 func (a *pcapHandleAdapter) WritePacketData(data []byte) error {
@@ -122,6 +153,16 @@ func (a *pcapHandleAdapter) SnapLen() int {
 }
 
 func (a *pcapHandleAdapter) SetBPFFilter(expr string) error {
+	if a.offline && a.handle.SnapLen() == 0 {
+		bpf, err := pcap.NewBPF(a.handle.LinkType(), unlimitedOfflineSnaplen, expr)
+		if err != nil {
+			return err
+		}
+		a.bpfMu.Lock()
+		a.bpf = bpf
+		a.bpfMu.Unlock()
+		return nil
+	}
 	return a.handle.SetBPFFilter(expr)
 }
 
@@ -158,6 +199,9 @@ func (b *bpfAdapter) Matches(ci gopacket.CaptureInfo, data []byte) bool {
 }
 
 func (nativeDriver) CompileBPF(link layers.LinkType, snaplen int, expr string) (pcaputil.NativeBPF, error) {
+	if snaplen == 0 {
+		snaplen = unlimitedOfflineSnaplen
+	}
 	bpf, err := pcap.NewBPF(link, snaplen, expr)
 	if err != nil {
 		return nil, err
