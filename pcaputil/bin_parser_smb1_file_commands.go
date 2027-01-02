@@ -371,7 +371,7 @@ func (f *binFlow) consumeSMB1FileCommand(dir int, e *ProtocolEvent) (resultErr e
 			if level, ok := body["Information Level"].(uint16); ok {
 				pending.level, pending.hasLevel = level, true
 			}
-			pending.trans2 = smb1Trans2Start(header, body)
+			pending.trans2 = smb1Trans2Start(header, body, f.a.budget.MaxCollectionElements)
 		}
 		ledger.pending[tx.key] = pending
 		fields["Association Status"] = "request observed; response required"

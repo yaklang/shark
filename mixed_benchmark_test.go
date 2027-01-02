@@ -81,6 +81,26 @@ var otherWant = replayCounts{
 	events: 1419, accepted: 1418, acceptedBytes: 774855, dns: 219,
 }
 
+// Real QUIC handshakes without TLS secrets: every Initial is decrypted with
+// keys derived from its DCID, and the rest stays encrypted.
+func quicCaptures(t testing.TB) [][]byte {
+	t.Helper()
+	var files [][]byte
+	for _, name := range []string{"chromium-http3.pcap", "curl-http3.pcap", "quic-go-handshakes.pcap"} {
+		raw, err := trafficfixture.ReadFile("testdata/quic-initial/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, raw)
+	}
+	return files
+}
+
+var quicWant = replayCounts{
+	packets: 1531, captured: 1225253, input: 1055159,
+	events: 1564, accepted: 128, acceptedBytes: 137331,
+}
+
 func benchmarkEnterprise(b *testing.B, run replayFunc) {
 	benchmarkCaptures(b, enterpriseCaptures(b), enterpriseWant, run)
 }
@@ -122,6 +142,10 @@ func BenchmarkEnterpriseReplay(b *testing.B) {
 
 func BenchmarkOtherReplay(b *testing.B) {
 	benchmarkCaptures(b, otherCaptures(b), otherWant, eagerReplay)
+}
+
+func BenchmarkQUICInitialReplay(b *testing.B) {
+	benchmarkCaptures(b, quicCaptures(b), quicWant, eagerReplay)
 }
 
 func eagerReplay(raw []byte, r *replayCounts) (shark.Stats, error) {

@@ -163,6 +163,7 @@ func testQUICRetirementMatrix(t *testing.T) {
 				require.Len(t, es, len(c.Events))
 				flows := map[int]uint64{}
 				used := map[uint64]bool{}
+				sni := map[uint64]string{}
 				for i, e := range es {
 					w := c.Events[i]
 					require.Equal(t, uint64(i+1), e.ID)
@@ -212,7 +213,7 @@ func testQUICRetirementMatrix(t *testing.T) {
 						status = "deferred"
 					}
 					require.Equal(t, status, e.Status)
-					w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, w.Session, w.Fields)
+					w.Session, w.Fields = quicReviewedLegacyExpectations(t, e, sni, w.Session, w.Fields)
 					rocEqualFields(t, w.Fields, f)
 					rocEqualFields(t, w.Session, e.Session)
 					f["First Byte"] = byte(255)
