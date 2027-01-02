@@ -195,7 +195,7 @@ func TestNativeReaderOrdinalFailures(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, append(bytes.Clone(raw), raw[24:]...), 0600))
 	handle, err := OpenFile(file)
 	require.NoError(t, err)
-	w := WrapPcapHandle(handle)
+	w := handle
 	defer w.close()
 	data, ci, err := w.ReadPacketData()
 	require.NoError(t, err)

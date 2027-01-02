@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,7 @@ func TestScan(t *testing.T) {
 // The view may skip presentation work, never a refusal, state transition or
 // message. Compare every retained projection after recycling the input bytes.
 func TestEnterpriseViews(t *testing.T) {
-	for i, raw := range append(enterpriseCaptures(t), otherCaptures(t)...) {
+	for i, raw := range slices.Concat(enterpriseCaptures(t), otherCaptures(t), quicCaptures(t)) {
 		var events []*shark.Event
 		want, err := shark.Analyze(context.Background(), bytes.NewReader(raw), func(e *shark.Event) error {
 			events = append(events, e)

@@ -153,7 +153,7 @@ func (a *binParser) observeL2TPv3(p gopacket.Packet, evidence captureEvidence) (
 		return nil, false
 	}
 	e := &ProtocolEvent{Transport: "network", Domain: evidence.Ref.Domain, Timestamp: ci.Timestamp, Source: source, Destination: destination, Admission: admission, SourceBytes: networkObservationSource(evidence)}
-	e.CarrierLayers = append([]string(nil), evidence.carrierLayers...)
+	e.CarrierLayers = append([]string(nil), evidence.CarrierLayers...)
 	if udp {
 		e.Transport = "udp"
 		// This early tunnel ingress consumes the packet before datagramFields.
@@ -170,25 +170,25 @@ func (a *binParser) observeL2TPv3(p gopacket.Packet, evidence captureEvidence) (
 	if len(inner) == 0 {
 		return nil, true
 	}
-	if evidence.normalizedTunnels >= 4 {
+	if evidence.NormalizedTunnels >= 4 {
 		a.networkDiagnostic(evidence, ci, "limited", "L2TPEncapsulationDepth")
 		return nil, true
 	}
 	refs := CapturePacketReferences(p)
-	evidence.preserveNetworkPrefix(p, nil)
-	if len(evidence.networkPrefix) < maxCaptureTransportLayers {
-		evidence.networkPrefix = append(evidence.networkPrefix, captureL2TPv3Type)
+	evidence.PreserveNetworkPrefix(p, nil)
+	if len(evidence.NetworkPrefix) < maxCaptureTransportLayers {
+		evidence.NetworkPrefix = append(evidence.NetworkPrefix, captureL2TPv3Type)
 	} else {
-		evidence.networkPrefixLimited = true
+		evidence.NetworkPrefixLimited = true
 	}
-	evidence.refs = append([]PacketReference(nil), refs...)
-	evidence.parents = []uint64{parent}
+	evidence.Refs = append([]PacketReference(nil), refs...)
+	evidence.Parents = []uint64{parent}
 	evidence.Ref.Domain.Encapsulation += suffix
-	evidence.byteSourceKind = "decapsulated"
-	evidence.carrierOwned = true
-	evidence.carrierLayers = append(append([]string(nil), evidence.carrierLayers...), "L2TPv3")
-	evidence.normalizedTunnels++
-	evidence.ipv6Fragment = false
+	evidence.ByteSourceKind = "decapsulated"
+	evidence.CarrierOwned = true
+	evidence.CarrierLayers = append(append([]string(nil), evidence.CarrierLayers...), "L2TPv3")
+	evidence.NormalizedTunnels++
+	evidence.IPv6Fragment = false
 	ci.CaptureLength, ci.Length = len(inner), len(inner)
 	q := gopacket.NewPacket(inner, protocolPacketDecoder{decoder: layers.LayerTypeEthernet, datagramDecodeAs: a.datagramDecodeAs}, gopacket.DecodeOptions{NoCopy: true})
 	q.Metadata().CaptureInfo = withEvidence(ci, evidence)

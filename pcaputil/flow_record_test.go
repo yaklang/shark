@@ -11,7 +11,10 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/stretchr/testify/require"
+	"github.com/yaklang/shark/reassembly"
 )
+
+const tcpFinalACKGrace = reassembly.TCPFinalACKGrace
 
 // Vectors from the Community ID specification baseline (seed 0).
 func TestCommunityIDBaseline(t *testing.T) {
@@ -344,7 +347,7 @@ func TestPacketAnalyzerActiveFlows(t *testing.T) {
 		w, _ := recordAnalyzer(t, true, WithTCPReassemblyWorkers(workers))
 		drain := func() {
 			if workers > 1 {
-				w.a.pool.synchronizeProtocolContext()
+				w.a.pool.SynchronizeProtocolContext()
 			}
 		}
 		require.Zero(t, w.a.ActiveFlows())

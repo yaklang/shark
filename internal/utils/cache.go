@@ -88,6 +88,17 @@ func (c *TTLCache[T]) Get(k string) (T, bool) {
 	return zero, false
 }
 func (c *TTLCache[T]) Remove(k string) { c.remove(k, nil) }
+
+func (c *TTLCache[T]) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range c.items {
+		if e != nil && e.timer != nil {
+			e.timer.Stop()
+		}
+		delete(c.items, k)
+	}
+}
 func (c *TTLCache[T]) remove(k string, want *timerEntry[T]) {
 	c.mu.Lock()
 	e := c.items[k]

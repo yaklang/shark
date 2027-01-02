@@ -118,7 +118,7 @@ func probeDatagram(raw []byte, maxBytes int) ProbeResult {
 	if dnsDatagramEvidence(raw) {
 		return probeAccept("dns", "rfc1035", 98)
 	}
-	if _, ok := inspectBACnetIP(raw); ok {
+	if envelope, ok := inspectBACnetIP(raw, DefaultParserBudget().MaxCollectionElements); ok && envelope.apduOffset != 0 {
 		return probeAccept("bacnet", "bvlc-npdu", 98)
 	}
 	if len(raw) >= 13 && (raw[0] >= 20 && raw[0] <= 24) && raw[1] == 0xfe && (raw[2] == 0xfd || raw[2] == 0xff) {
@@ -301,4 +301,44 @@ func (f *binFlow) needsMoreSSHServerPreamble(dir int, wire []byte) bool {
 
 func radiusDatagramEvidence(w []byte, src, dst string) bool {
 	return radiusAdmittedDatagram(w, src, dst)
+}
+
+// ProtocolSessionObserver observes decoded events and close completion for a
+// protocol session without exposing internal session state.
+type ProtocolSessionObserver struct {
+	OnEvent func(transport string, firstPort, secondPort uint16, event *ProtocolEvent)
+	OnClose func(transport string, firstPort, secondPort uint16)
+}
+
+// WithSessionObserver installs one event/close observer.
+func WithSessionObserver(observer ProtocolSessionObserver) ProtocolSessionOption {
+	return func(s *captureSession) error {
+		if observer.OnEvent == nil && observer.OnClose == nil {
+			return fmt.Errorf("session observer is empty")
+		}
+		s.sessionObservers = append(s.sessionObservers, observer)
+		if observer.OnClose != nil {
+			onClose := observer.OnClose
+			s.closeObservers = append(s.closeObservers, func() {
+				onClose(s.transport, s.f.ports[0], s.f.ports[1])
+			})
+		}
+		return nil
+	}
+}
+
+// WithSessionObserverFactory instantiates a dedicated observer per protocol
+// session so a single option value can be reused across independent sessions.
+func WithSessionObserverFactory(factory func() ProtocolSessionObserver) ProtocolSessionOption {
+	return func(s *captureSession) error {
+		if factory == nil {
+			return fmt.Errorf("session observer factory is nil")
+		}
+		return WithSessionObserver(factory())(s)
+	}
+}
+
+// WithSessionEventObserver is a convenience wrapper for event-only observers.
+func WithSessionEventObserver(observer func(transport string, firstPort, secondPort uint16, event *ProtocolEvent)) ProtocolSessionOption {
+	return WithSessionObserver(ProtocolSessionObserver{OnEvent: observer})
 }

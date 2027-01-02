@@ -1,0 +1,163 @@
+package capture
+
+import (
+	"fmt"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/yaklang/pcap"
+	"github.com/yaklang/shark/pcaputil"
+)
+
+func init() {
+	pcaputil.RegisterNativeCaptureDriver(nativeDriver{})
+}
+
+type nativeDriver struct{}
+
+func (nativeDriver) OpenLive(iface string, opts pcaputil.NativeLiveOptions) (pcaputil.NativeCaptureHandle, error) {
+	var (
+		handler *pcap.Handle
+		err     error
+	)
+	if opts.BufferSize > 0 {
+		inactive, createErr := pcap.NewInactiveHandle(iface)
+		if createErr != nil {
+			return nil, fmt.Errorf("pcap create %s: %w", iface, createErr)
+		}
+		defer inactive.CleanUp()
+		for _, setting := range []func() error{
+			func() error { return inactive.SetSnapLen(int(opts.SnapLen)) },
+			func() error { return inactive.SetPromisc(opts.Promisc) },
+			func() error { return inactive.SetTimeout(opts.Timeout) },
+			func() error { return inactive.SetBufferSize(opts.BufferSize) },
+		} {
+			if err := setting(); err != nil {
+				return nil, fmt.Errorf("pcap configure %s: %w", iface, err)
+			}
+		}
+		handler, err = inactive.Activate()
+	} else {
+		handler, err = pcap.OpenLive(iface, opts.SnapLen, opts.Promisc, opts.Timeout)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("pcap.OpenLive %s failed: %w", iface, err)
+	}
+	return &pcapHandleAdapter{handle: handler}, nil
+}
+
+func (nativeDriver) OpenOffline(filename string) (pcaputil.NativeCaptureHandle, error) {
+	handler, err := pcap.OpenOffline(filename)
+	if err != nil {
+		return nil, fmt.Errorf("pcap.OpenOffline failed: %s", err)
+	}
+	return &pcapHandleAdapter{handle: handler}, nil
+}
+
+func (nativeDriver) FindAllDevices() ([]pcaputil.CaptureDevice, error) {
+	devs, err := pcap.FindAllDevs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pcaputil.CaptureDevice, 0, len(devs))
+	for _, dev := range devs {
+		out = append(out, toCaptureDevice(dev))
+	}
+	return out, nil
+}
+
+func toCaptureDevice(dev pcap.Interface) pcaputil.CaptureDevice {
+	out := pcaputil.CaptureDevice{
+		Name:        dev.Name,
+		Description: dev.Description,
+		Flags:       dev.Flags,
+		Addresses:   make([]pcaputil.CaptureDeviceAddress, 0, len(dev.Addresses)),
+	}
+	for _, addr := range dev.Addresses {
+		out.Addresses = append(out.Addresses, pcaputil.CaptureDeviceAddress{
+			IP:        addr.IP,
+			Netmask:   append([]byte(nil), addr.Netmask...),
+			Broadcast: addr.Broadaddr,
+		})
+	}
+	return out
+}
+
+// pcapHandleAdapter adapts a native libpcap handle to pcaputil's pure-Go
+// NativeCaptureHandle interface.
+type pcapHandleAdapter struct {
+	handle *pcap.Handle
+}
+
+func mapPcapReadError(err error) error {
+	if err == pcap.NextErrorTimeoutExpired {
+		return pcaputil.ErrCaptureTimeout
+	}
+	return err
+}
+
+func (a *pcapHandleAdapter) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	raw, ci, err := a.handle.ReadPacketData()
+	return raw, ci, mapPcapReadError(err)
+}
+
+func (a *pcapHandleAdapter) ZeroCopyReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	raw, ci, err := a.handle.ZeroCopyReadPacketData()
+	return raw, ci, mapPcapReadError(err)
+}
+
+func (a *pcapHandleAdapter) WritePacketData(data []byte) error {
+	return a.handle.WritePacketData(data)
+}
+
+func (a *pcapHandleAdapter) LinkType() layers.LinkType {
+	return a.handle.LinkType()
+}
+
+func (a *pcapHandleAdapter) SnapLen() int {
+	return a.handle.SnapLen()
+}
+
+func (a *pcapHandleAdapter) SetBPFFilter(expr string) error {
+	return a.handle.SetBPFFilter(expr)
+}
+
+func (a *pcapHandleAdapter) Error() error {
+	return a.handle.Error()
+}
+
+func (a *pcapHandleAdapter) Close() {
+	a.handle.Close()
+}
+
+func (a *pcapHandleAdapter) Resolution() gopacket.TimestampResolution {
+	return a.handle.Resolution()
+}
+
+func (a *pcapHandleAdapter) Stats() (pcaputil.NativeCaptureStats, error) {
+	stats, err := a.handle.Stats()
+	if err != nil {
+		return pcaputil.NativeCaptureStats{}, err
+	}
+	return pcaputil.NativeCaptureStats{
+		PacketsReceived:  stats.PacketsReceived,
+		PacketsDropped:   stats.PacketsDropped,
+		PacketsIfDropped: stats.PacketsIfDropped,
+	}, nil
+}
+
+var _ pcaputil.NativeCaptureHandle = (*pcapHandleAdapter)(nil)
+
+type bpfAdapter struct{ bpf *pcap.BPF }
+
+func (b *bpfAdapter) Matches(ci gopacket.CaptureInfo, data []byte) bool {
+	return b.bpf != nil && b.bpf.Matches(ci, data)
+}
+
+func (nativeDriver) CompileBPF(link layers.LinkType, snaplen int, expr string) (pcaputil.NativeBPF, error) {
+	bpf, err := pcap.NewBPF(link, snaplen, expr)
+	if err != nil {
+		return nil, err
+	}
+	return &bpfAdapter{bpf: bpf}, nil
+}

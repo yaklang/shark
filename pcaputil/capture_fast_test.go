@@ -112,7 +112,7 @@ func TestOfflineDecoderTruncatedAndNonTCP(t *testing.T) {
 		}
 		d.feed(context.Background(), raw, gopacket.CaptureInfo{})
 	}
-	require.Zero(t, p.flowCache.Count())
+	require.Zero(t, p.FlowCount())
 }
 
 func TestCaptureOptionsAndErrors(t *testing.T) {

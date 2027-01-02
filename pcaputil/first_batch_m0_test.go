@@ -168,17 +168,17 @@ func TestFirstBatchT01(t *testing.T) {
 					order.PutUint32(b[16:], tc.orig)
 					b = append(b, tc.extra...)
 					raw := append(firstBatchNGPrefix(order), firstBatchNG(order, 6, b)...)
-					guard := &boundedNgInput{input: bytes.NewReader(raw)}
+					guard := newBoundedNgInput(bytes.NewReader(raw))
 					_, err := io.ReadAll(guard)
 					require.Error(t, err)
-					require.LessOrEqual(t, cap(guard.block), 64, "invalid caplen must be rejected before growing the block buffer")
+					require.LessOrEqual(t, guard.BlockCapacity(), 64, "invalid caplen must be rejected before growing the block buffer")
 					require.Error(t, ReplayPcap(bytes.NewReader(raw)))
 				})
 			}
 			t.Run("trailer", func(t *testing.T) {
 				raw := firstBatchNGPrefix(order)
 				raw[len(raw)-1] ^= 1
-				_, err := io.ReadAll(&boundedNgInput{input: bytes.NewReader(raw)})
+				_, err := io.ReadAll(newBoundedNgInput(bytes.NewReader(raw)))
 				require.Error(t, err)
 			})
 			for _, code := range []uint16{9, 11, 14} {

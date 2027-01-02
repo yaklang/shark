@@ -3,6 +3,9 @@ package shark_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -111,6 +114,7 @@ func TestCoreContractTLS(t *testing.T) {
 	require.Equal(t, "37f463bf4616ecd445d4a1937da06e19", contractAt[string](t, client.Fields, "JA3"))
 	require.True(t, strings.HasPrefix(contractAt[string](t, client.Fields, "JA3 String"), "771,49196-49195-"))
 	require.Equal(t, "t12d190700_d83cc789557e_2dae41c691ec", contractAt[string](t, client.Fields, "JA4"))
+	require.NotContains(t, client.Fields, "Offered ALPN", "no ALPN extension")
 	require.Equal(t, uint16(0x303), contractAt[uint16](t, client.Fields, "Record Version"))
 	require.Equal(t, uint8(22), contractAt[uint8](t, client.Fields, "Record Type"))
 	messages := contractAt[[]map[string]any](t, client.Fields, "Handshake Messages")
@@ -126,6 +130,8 @@ func TestCoreContractTLS(t *testing.T) {
 	client = hello(contractEvents(t, contractHosts, "tls"), "apps.mzstatic.com")
 	require.Equal(t, "773906b0efdefa24a7f2b8eb6985bf37", client.Fields["JA3"])
 	require.Equal(t, "t13d2014h2_a09f3c656075_14788d8d241b", client.Fields["JA4"])
+	// Offered ALPN matches TShark 4.4.19 tls.handshake.extensions_alpn_str.
+	require.Equal(t, []string{"h2", "http/1.1"}, contractAt[[]string](t, client.Fields, "Offered ALPN"))
 }
 
 func TestCoreContractTLSScanView(t *testing.T) {
@@ -161,6 +167,76 @@ func TestCoreContractQUICJA4(t *testing.T) {
 	require.Equal(t, "fba031624cba821977f6958075edb4fa", contractAt[string](t, client.Session, "JA3"))
 	server := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "JA3S") })
 	require.Equal(t, "f4febc55ea12b31ae17cfb7e614afda8", contractAt[string](t, server.Session, "JA3S"))
+}
+
+// Without TLS secrets, QUIC Initial packets still expose the ClientHello and
+// ServerHello. Expected values are TShark 4.4.19 output for the same captures.
+func TestCoreContractQUICInitial(t *testing.T) {
+	raw, err := trafficfixture.ReadFile("testdata/quic-initial/tshark-hellos.json")
+	require.NoError(t, err)
+	var expected struct {
+		Captures map[string]struct {
+			ClientHellos []struct {
+				ClientRandom string   `json:"client_random"`
+				SNI          string   `json:"sni"`
+				ALPN         []string `json:"alpn"`
+				JA4          string   `json:"ja4"`
+				JA3          string   `json:"ja3"`
+			} `json:"client_hellos"`
+			ServerHellos []struct {
+				ClientPort int    `json:"client_port"`
+				JA3S       string `json:"ja3s"`
+			} `json:"server_hellos"`
+		} `json:"captures"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &expected))
+	require.Len(t, expected.Captures, 3)
+	for name, want := range expected.Captures {
+		t.Run(name, func(t *testing.T) {
+			events := contractEvents(t, "testdata/quic-initial/"+name, "quic")
+			clients := map[string]*shark.Event{}
+			servers := map[string]string{}
+			for _, e := range events {
+				if contractHas(e.Session, "JA4") {
+					clients[contractAt[string](t, e.Session, "Client Random")] = e
+				}
+				if contractHas(e.Session, "JA3S") {
+					port := e.Destination[strings.LastIndexByte(e.Destination, ':')+1:]
+					servers[port] = contractAt[string](t, e.Session, "JA3S")
+				}
+			}
+			require.Len(t, clients, len(want.ClientHellos))
+			for _, hello := range want.ClientHellos {
+				e := clients[hello.ClientRandom]
+				require.NotNil(t, e, hello.ClientRandom)
+				require.Equal(t, "decoded", e.Status)
+				require.Equal(t, hello.SNI, contractAt[string](t, e.Session, "SNI"))
+				require.Equal(t, hello.ALPN, contractAt[[]string](t, e.Session, "Offered ALPN"))
+				require.Equal(t, hello.JA4, contractAt[string](t, e.Session, "JA4"))
+				require.Equal(t, hello.JA3, contractAt[string](t, e.Session, "JA3"))
+			}
+			require.Len(t, servers, len(want.ServerHellos))
+			for _, hello := range want.ServerHellos {
+				require.Equal(t, hello.JA3S, servers[fmt.Sprint(hello.ClientPort)])
+			}
+		})
+	}
+
+	// RFC 9000 6.2: a Version Negotiation without the attempted version ends
+	// that attempt; the client's v1 restart is a separate connection.
+	events := contractEvents(t, "testdata/quic-initial/quic-go-handshakes.pcap", "quic")
+	vn := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Packet Name"] == "Version Negotiation" })
+	require.True(t, contractAt[bool](t, vn.Session, "Attempt Abandoned"))
+	versions := contractAt[[]uint32](t, vn.Session, "Supported Versions")
+	require.Contains(t, versions, uint32(1))
+	require.NotContains(t, versions, uint32(0x6b3343cf))
+	restart := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["SNI"] == "vn.omniel.test" && e.Session["Version"] == uint32(1) && contractHas(e.Session, "JA3S")
+	})
+	require.NotEqual(t, vn.FlowID, restart.FlowID)
+	retry := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Retry Integrity Verified"] == true })
+	server := contractFind(t, events, func(e *shark.Event) bool { return e.FlowID == retry.FlowID && contractHas(e.Session, "JA3S") })
+	require.Equal(t, "omniel.test", contractAt[string](t, server.Session, "SNI"))
 }
 
 func TestCoreContractDNS(t *testing.T) {
@@ -298,6 +374,28 @@ func TestCoreContractSSH(t *testing.T) {
 	for _, key := range []string{"Kex Algorithms", "Host Key Algorithms", "Encryption C2S", "Encryption S2C", "MAC C2S", "MAC S2C", "Compression C2S", "Compression S2C"} {
 		require.NotEmpty(t, contractAt[string](t, payload, key), key)
 	}
+
+	// HASSH of the client KEXINIT, HASSHServer of the server's. Ports 58395
+	// and 58496 match TShark 4.4.19 ssh.kex.hassh/hasshserver; TShark does
+	// not dissect the 1240 handshake; its values come from an independent
+	// parse of the raw KEXINIT payloads.
+	hassh := map[string]string{}
+	for _, e := range events {
+		for _, key := range []string{"HASSH", "HASSHServer"} {
+			if contractHas(e.Session, key) {
+				hassh[e.Source+" "+key] = contractAt[string](t, e.Session, key)
+				require.Equal(t, hassh[e.Source+" "+key], fmt.Sprintf("%x", md5.Sum([]byte(contractAt[string](t, e.Session, key+" String")))))
+			}
+		}
+	}
+	require.Equal(t, map[string]string{
+		"172.16.238.1:58395 HASSH":      "21b457a327ce7a2d4fce5ef2c42400bd",
+		"172.16.238.168:22 HASSHServer": "b1c6c0d56317555b85c7005a3de29325",
+		"127.0.0.1:58496 HASSH":         "c11b200866cf918393e62ea25d851d90",
+		"127.0.0.1:8000 HASSHServer":    "ca6dd86b2d9a44e4a3f1a55c53e6b0fa",
+		"177.225.151.243:1240 HASSH":    "94d49941162efe05e0c8e3126b963e4e",
+		"147.83.42.187:22 HASSHServer":  "ce3c327f37ea2ec21f317fbc3fd1ea43",
+	}, hassh)
 }
 
 func TestCoreContractMySQL(t *testing.T) {
@@ -440,4 +538,258 @@ func TestCoreContractIEC104(t *testing.T) {
 		return e.Session["Format"] == "U"
 	})
 	require.Equal(t, "STARTDT act", contractAt[string](t, u.Session, "Function"))
+}
+
+// ICS device identity. Values are TShark 4.4.19 answers on the same frames.
+const contractICS = "testdata/ics-asset/"
+
+func TestCoreContractS7commSZL(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-s7comm.pcap", "s7comm")
+	request := contractFind(t, events, func(e *shark.Event) bool {
+		return e.Session["Userdata Type"] == "request" && e.Session["SZL ID"] == uint16(0x0011)
+	})
+	require.Equal(t, "Read SZL", contractAt[string](t, request.Session, "Userdata Service"))
+	require.Equal(t, uint8(4), contractAt[uint8](t, request.Session, "Function Group"))
+	require.Equal(t, uint8(1), contractAt[uint8](t, request.Session, "Subfunction"))
+	require.Equal(t, uint16(0), contractAt[uint16](t, request.Session, "SZL Index"))
+
+	// s7comm.szl.xy11.0001.*: MlfB, BGTyp, and Ausbg/Ausbe 0x5603/0x0207 of index 7.
+	module := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "Order Number") })
+	require.Equal(t, "response", contractAt[string](t, module.Session, "Userdata Type"))
+	require.Equal(t, uint16(0x0011), contractAt[uint16](t, module.Session, "SZL ID"))
+	require.Equal(t, uint16(4), contractAt[uint16](t, module.Session, "SZL Record Count"))
+	require.Equal(t, "6ES7 315-2EH14-0AB0", contractAt[string](t, module.Session, "Order Number"))
+	require.Equal(t, "6ES7 315-2EH14-0AB0", contractAt[string](t, module.Session, "Hardware Order Number"))
+	require.Equal(t, uint16(0x00c0), contractAt[uint16](t, module.Session, "Module Type ID"))
+	require.Equal(t, "V3.2.7", contractAt[string](t, module.Session, "Firmware Version"))
+
+	// SZL 0x001C spans two userdata PDUs with data unit reference 213.
+	component := contractFind(t, events, func(e *shark.Event) bool { return contractHas(e.Session, "PLC Name") })
+	require.Equal(t, true, contractAt[bool](t, component.Session, "SZL Reassembled"))
+	require.Equal(t, uint8(213), contractAt[uint8](t, component.Session, "Data Unit Reference"))
+	require.Equal(t, uint16(10), contractAt[uint16](t, component.Session, "SZL Record Count"))
+	require.Equal(t, "S7300/ET200M station_1", contractAt[string](t, component.Session, "PLC Name"))
+	require.Equal(t, "PLC_1", contractAt[string](t, component.Session, "Module Name"))
+	require.Equal(t, "", contractAt[string](t, component.Session, "Plant Identification"))
+	require.Equal(t, "Original Siemens Equipment", contractAt[string](t, component.Session, "Copyright"))
+	require.Equal(t, "S C-B1U393142011", contractAt[string](t, component.Session, "Serial Number"))
+	require.Equal(t, "CPU 315-2 PN/DP", contractAt[string](t, component.Session, "Module Type Name"))
+	require.Equal(t, "MMC 4A1AC019", contractAt[string](t, component.Session, "Memory Card Serial Number"))
+	require.Equal(t, uint16(0x002a), contractAt[uint16](t, component.Session, "Manufacturer ID"))
+	require.Equal(t, uint16(0xf600), contractAt[uint16](t, component.Session, "Profile ID"))
+	require.Equal(t, uint16(1), contractAt[uint16](t, component.Session, "Profile Specific Type"))
+
+	snap7 := contractFind(t, events, func(e *shark.Event) bool { return e.Session["PLC Name"] == "SNAP7-SERVER" })
+	require.Equal(t, "S C-C2UR28922012", contractAt[string](t, snap7.Session, "Serial Number"))
+	require.NotContains(t, snap7.Session, "SZL Reassembled")
+}
+
+func TestCoreContractModbusDeviceID(t *testing.T) {
+	events := contractEvents(t, contractICS+"modbus-device-id.pcap", "modbus")
+	request := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Role"] == "request" })
+	require.Equal(t, 43, contractAt[int](t, request.Session, "Function Code"))
+	require.Equal(t, "Read Device Identification", contractAt[string](t, request.Session, "Packet Name"))
+	require.Equal(t, 14, contractAt[int](t, request.Session, "MEI Type"))
+	require.Equal(t, 1, contractAt[int](t, request.Session, "Read Device ID Code"))
+	require.Equal(t, 0, contractAt[int](t, request.Session, "Object ID"))
+
+	response := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Role"] == "response" })
+	require.Equal(t, "Read Device Identification", contractAt[string](t, response.Session, "In Reply To"))
+	require.Equal(t, 0x83, contractAt[int](t, response.Session, "Conformity Level"))
+	require.Equal(t, false, contractAt[bool](t, response.Session, "More Follows"))
+	require.Equal(t, 0, contractAt[int](t, response.Session, "Next Object ID"))
+	require.Equal(t, 3, contractAt[int](t, response.Session, "Number of Objects"))
+	require.Equal(t, "Zeek Modbus Test", contractAt[string](t, response.Session, "Vendor Name"))
+	require.Equal(t, "Protocol Parsing is fun!", contractAt[string](t, response.Session, "Product Code"))
+	require.Equal(t, "1.2.3.6", contractAt[string](t, response.Session, "Major Minor Revision"))
+	objects := contractAt[[]map[string]any](t, response.Session, "Objects")
+	require.Len(t, objects, 3)
+	require.Equal(t, 2, contractAt[int](t, objects[2], "Object ID"))
+	require.Equal(t, "1.2.3.6", contractAt[string](t, objects[2], "Value"))
+}
+
+func TestCoreContractBACnetDevice(t *testing.T) {
+	events := contractEvents(t, contractICS+"bacnet-device-identity.pcap", "bacnet")
+	iam := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Device Instance"] == uint32(501) })
+	require.Equal(t, "I-Am", contractAt[string](t, iam.Session, "Service"))
+	require.Equal(t, uint32(1024), contractAt[uint32](t, iam.Session, "Max APDU Length Accepted"))
+	require.Equal(t, "no-segmentation", contractAt[string](t, iam.Session, "Segmentation Supported"))
+	require.Equal(t, uint32(85), contractAt[uint32](t, iam.Session, "Vendor ID"))
+
+	property := func(key string) *shark.Event {
+		return contractFind(t, events, func(e *shark.Event) bool {
+			return e.Session["Object Instance"] == uint32(501) && contractHas(e.Session, key)
+		})
+	}
+	name := property("Object Name")
+	require.Equal(t, "ComplexACK", contractAt[string](t, name.Session, "APDU Type"))
+	require.Equal(t, uint32(8), contractAt[uint32](t, name.Session, "Object Type"))
+	require.Equal(t, uint32(77), contractAt[uint32](t, name.Session, "Property Identifier"))
+	require.Equal(t, "PLC_28", contractAt[string](t, name.Session, "Object Name"))
+	require.Equal(t, "HIY-054", contractAt[string](t, property("Model Name").Session, "Model Name"))
+	require.Equal(t, "4.2.1", contractAt[string](t, property("Firmware Revision").Session, "Firmware Revision"))
+	require.Equal(t, "0.5.7", contractAt[string](t, property("Application Software Version").Session, "Application Software Version"))
+	require.Equal(t, "bay_7080", contractAt[string](t, property("Location").Session, "Location"))
+
+	// Object names of non-device objects are not device identity.
+	for _, e := range events {
+		if contractHas(e.Session, "Object Name") {
+			require.Equal(t, uint32(8), e.Session["Object Type"])
+		}
+	}
+
+	lab := contractFind(t, contractEvents(t, "bin-parser/testdata/winlab5013/captures/ics-02-bacnet.pcapng", "bacnet"), func(e *shark.Event) bool {
+		return e.Session["Service"] == "I-Am"
+	})
+	require.Equal(t, uint32(5013), contractAt[uint32](t, lab.Session, "Device Instance"))
+	require.Equal(t, uint32(480), contractAt[uint32](t, lab.Session, "Max APDU Length Accepted"))
+}
+
+func TestCoreContractENIPListIdentity(t *testing.T) {
+	for _, capture := range []struct{ file, profile string }{
+		{"enip-list-identity-tcp.pcap", "ethernet-ip-cip-explicit"},
+		{"enip-list-identity-udp.pcap", "ethernet-ip-list-identity"},
+	} {
+		t.Run(capture.file, func(t *testing.T) {
+			events := contractEvents(t, contractICS+capture.file, "enip")
+			request := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Role"] == "ListIdentity Request" })
+			require.Equal(t, capture.profile, request.Profile)
+			require.Equal(t, "ListIdentity", contractAt[string](t, request.Session, "Command"))
+			require.Equal(t, uint16(0x63), contractAt[uint16](t, request.Session, "Command Code"))
+
+			response := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Role"] == "ListIdentity Response" })
+			require.Equal(t, uint16(1), contractAt[uint16](t, response.Session, "Encapsulation Version"))
+			require.Equal(t, "10.1.1.164", contractAt[string](t, response.Session, "Socket Address"))
+			require.Equal(t, uint16(44818), contractAt[uint16](t, response.Session, "Socket Port"))
+			require.Equal(t, uint16(1), contractAt[uint16](t, response.Session, "Vendor ID"))
+			require.Equal(t, uint16(12), contractAt[uint16](t, response.Session, "Device Type"))
+			require.Equal(t, uint16(58), contractAt[uint16](t, response.Session, "Product Code"))
+			require.Equal(t, "4.03", contractAt[string](t, response.Session, "Revision"))
+			require.Equal(t, uint16(0x0030), contractAt[uint16](t, response.Session, "Device Status"))
+			require.Equal(t, uint32(0x00524d8e), contractAt[uint32](t, response.Session, "Serial Number"))
+			require.Equal(t, "1756-ENBT/A", contractAt[string](t, response.Session, "Product Name"))
+			require.Equal(t, uint8(3), contractAt[uint8](t, response.Session, "State"))
+			if capture.profile == "ethernet-ip-cip-explicit" {
+				require.Equal(t, request.ID, response.ResponseTo)
+			}
+		})
+	}
+}
+
+// TShark 4.4.19 reports 23 exchanges on tcp.stream 0, then a separate
+// FC 3 exception exchange. Frames 44-94 must stay on the same connection.
+func TestCoreContractModbusMixedFunctions(t *testing.T) {
+	events := contractEvents(t, contractICS+"modbus-functions.pcap", "modbus", pcaputil.WithTCPReassemblyWorkers(1))
+	require.Len(t, events, 48)
+	for i, e := range events[:46] {
+		require.Equal(t, "decoded", e.Status, "event %d: %s", i, e.Error)
+		require.Equal(t, events[0].TCPFlowID, e.TCPFlowID)
+		require.Equal(t, i/2+1, contractAt[int](t, e.Session, "Transaction ID"))
+		if i%2 == 1 {
+			require.Equal(t, events[i-1].Session["Packet Name"], contractAt[string](t, e.Session, "In Reply To"))
+		}
+	}
+
+	require.Equal(t, 7, contractAt[int](t, events[20].Session, "Function Code"))
+	require.Equal(t, 0, contractAt[int](t, events[21].Session, "Exception Status"))
+	require.Equal(t, 2, contractAt[int](t, events[22].Session, "Diagnostic Code"))
+	require.Equal(t, []byte{0, 0}, contractAt[[]byte](t, events[23].Session, "Diagnostic Data"))
+	require.Equal(t, 50, contractAt[int](t, events[29].Session, "Byte Count"))
+	require.Equal(t, []byte("Zeek Modbus Test-Protocol Parsing is fun!-1.2.3.6\xff"), contractAt[[]byte](t, events[29].Session, "Server ID Data"))
+	for i, e := range events[30:34] {
+		require.Equal(t, 20+i/2, contractAt[int](t, e.Session, "Function Code"))
+		require.Equal(t, "unsupported-function", contractAt[string](t, e.Session, "Semantic Status"))
+		require.Equal(t, []byte{0}, contractAt[[]byte](t, e.Fields, "Function Data"))
+	}
+
+	mask := events[36].Session
+	require.Equal(t, 10, contractAt[int](t, mask, "Address"))
+	require.Equal(t, 0xffff, contractAt[int](t, mask, "AND Mask"))
+	require.Equal(t, 0xdead, contractAt[int](t, mask, "OR Mask"))
+	rw := events[40].Session
+	require.Equal(t, 1, contractAt[int](t, rw, "Read Address"))
+	require.Equal(t, 4, contractAt[int](t, rw, "Read Quantity"))
+	require.Equal(t, 2, contractAt[int](t, rw, "Write Address"))
+	require.Equal(t, 3, contractAt[int](t, rw, "Write Quantity"))
+	require.Equal(t, []int{170, 187, 204}, contractAt[[]int](t, rw, "Register Values"))
+	require.Equal(t, []int{170, 170, 187, 204}, contractAt[[]int](t, events[41].Session, "Register Values"))
+	require.Equal(t, 0, contractAt[int](t, events[43].Session, "FIFO Count"))
+
+	id := events[45].Session
+	require.Equal(t, 43, contractAt[int](t, id, "Function Code"))
+	require.Equal(t, "Zeek Modbus Test", contractAt[string](t, id, "Vendor Name"))
+	require.Equal(t, "Protocol Parsing is fun!", contractAt[string](t, id, "Product Code"))
+	require.Equal(t, "1.2.3.6", contractAt[string](t, id, "Major Minor Revision"))
+	require.Equal(t, 0x83, contractAt[int](t, events[47].Session, "Function Code"))
+	require.Equal(t, 2, contractAt[int](t, events[47].Session, "Exception Code"))
+}
+
+func TestCoreContractBACnetGlobalBroadcast(t *testing.T) {
+	events := contractEvents(t, contractNDPI+"ndpi-bacnet.pcap", "bacnet")
+	iams := 0
+	for _, e := range events {
+		if e.Session["Service"] == "I-Am" && contractHas(e.Session, "Destination Network") {
+			iams++
+			require.Equal(t, uint16(65535), contractAt[uint16](t, e.Session, "Destination Network"))
+			require.Equal(t, uint8(255), contractAt[uint8](t, e.Session, "Hop Count"))
+			require.Equal(t, uint32(0), contractAt[uint32](t, e.Session, "Device Instance"))
+			require.Equal(t, uint32(260), contractAt[uint32](t, e.Session, "Vendor ID"))
+		}
+	}
+	require.Equal(t, 4, iams)
+
+	numberIs := contractFind(t, events, func(e *shark.Event) bool { return e.Session["Network Message Type"] == uint8(0x13) })
+	require.Equal(t, "Network-Number-Is", contractAt[string](t, numberIs.Session, "Network Message"))
+	require.Equal(t, []uint16{0}, contractAt[[]uint16](t, numberIs.Session, "Networks"))
+}
+
+// TShark 4.4.19, Redline frame 1: dhcp.option.{hostname,vendor_class_id,
+// request_list_item} and dhcp.fqdn.{flags,name}.
+func TestCoreContractDHCPClient(t *testing.T) {
+	req := contractFind(t, contractEvents(t, contractRedline, "dhcp"), func(e *shark.Event) bool {
+		return e.Session["Message Type"] == byte(3)
+	})
+	require.Equal(t, []byte("DESKTOP-9PEA63H"), contractAt[[]byte](t, req.Session, "Hostname"))
+	require.Equal(t, []byte("MSFT 5.0"), contractAt[[]byte](t, req.Session, "Vendor Class"))
+	require.Equal(t, []uint16{1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252}, contractAt[[]uint16](t, req.Session, "Parameter Request List"))
+	require.Equal(t, "1,3,6,15,31,33,43,44,46,47,119,121,249,252", contractAt[string](t, req.Session, "Parameter Request List String"))
+	require.Equal(t, byte(0), contractAt[byte](t, req.Session, "Client FQDN Flags"))
+	require.Equal(t, "DESKTOP-9PEA63H.coolweathercoat.com", contractAt[string](t, req.Session, "Client FQDN"))
+}
+
+// TShark 4.4.19, PsExec frames 4 and 5: ntlmssp.version.* and
+// ntlmssp.challenge.target_info.* (also echoed in ntlmssp.ntlmv2_response.*).
+func TestCoreContractNTLMMetadata(t *testing.T) {
+	events := contractEvents(t, contractPsexec, "smb2")
+	for _, tc := range []struct {
+		name    string
+		build   uint16
+		version string
+	}{
+		{"CHALLENGE", 14393, "10.0.14393"},
+		{"AUTHENTICATE", 10586, "10.0.10586"},
+	} {
+		e := contractFind(t, events, func(e *shark.Event) bool {
+			auth, _ := e.Session["Authentication"].(map[string]any)
+			m, _ := auth["Mechanism"].(map[string]any)
+			return m["Message Name"] == tc.name
+		})
+		m := contractAt[map[string]any](t, e.Session, "Authentication", "Mechanism")
+		require.Equal(t, m, contractAt[map[string]any](t, e.Fields, "Authentication", "Mechanism"))
+		require.Equal(t, byte(10), contractAt[byte](t, m, "Product Major Version"))
+		require.Equal(t, byte(0), contractAt[byte](t, m, "Product Minor Version"))
+		require.Equal(t, tc.build, contractAt[uint16](t, m, "Product Build"))
+		require.Equal(t, byte(15), contractAt[byte](t, m, "NTLM Revision"))
+		require.Equal(t, tc.version, contractAt[string](t, m, "Version"))
+		if tc.name == "CHALLENGE" {
+			require.Equal(t, map[string]any{
+				"NetBIOS Computer Name": "01566S-WIN16-IR", "NetBIOS Domain Name": "3B",
+				"DNS Computer Name": "01566s-win16-ir.threebeesco.com",
+				"DNS Domain Name":   "threebeesco.com", "DNS Tree Name": "threebeesco.com",
+				"Timestamp": uint64(132396380811663607), // 2020-07-19 13:14:41.166360700 UTC
+			}, contractAt[map[string]any](t, m, "Target Info"))
+		} else {
+			require.NotContains(t, m, "Target Info")
+		}
+	}
 }

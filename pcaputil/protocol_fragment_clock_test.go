@@ -64,7 +64,7 @@ func TestFragmentLifetimeIsolatedByCapturedDomain(t *testing.T) {
 						}
 					}
 					require.Equal(t, expected, q.Data()[len(q.Data())-len(expected):])
-					refs := packetEvidence(q).refs
+					refs := packetEvidence(q).Refs
 					require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, refs)
 					require.Len(t, a.fragments.sets, 1, "the independent foreign fragment remains pending")
 				})
@@ -167,6 +167,6 @@ func FuzzFragmentDomainClockCannotEraseAnotherAssembly(f *testing.F) {
 			expected = append(expected, p.Layer(layers.LayerTypeIPv6Fragment).LayerPayload()...)
 		}
 		require.Equal(t, expected, q.Data()[len(q.Data())-len(expected):])
-		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: uint64(len(operations) + 2), Domain: domain}}, packetEvidence(q).refs)
+		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: uint64(len(operations) + 2), Domain: domain}}, packetEvidence(q).Refs)
 	})
 }

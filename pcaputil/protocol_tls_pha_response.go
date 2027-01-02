@@ -61,9 +61,14 @@ func (f *binFlow) phaPeerPrefixComplete(dir int, e *ProtocolEvent) bool {
 	if dir == 1 {
 		peer = tf.ClientConn
 	}
-	if peer == nil || !peer.initialed || !peer.synSeen || tf.reassemblyIncomplete || len(f.directions[1-dir].buffer) != 0 || f.directions[1-dir].stopped {
+	if peer == nil || tf.ReassemblyIncomplete() || len(f.directions[1-dir].buffer) != 0 || f.directions[1-dir].stopped {
 		return false
 	}
+	peerSeq := peer.SequenceObservation()
+	if !peerSeq.Initialized || !peerSeq.SYNObserved {
+		return false
+	}
+	peerISN, peerNext := peer.SequenceState()
 	if f.tls != nil && (len(f.tls.handshake[1-dir]) != 0 || f.tls.recordGap[1-dir] || f.tls.handshakeGap[1-dir]) {
 		return false
 	}
@@ -77,7 +82,7 @@ func (f *binFlow) phaPeerPrefixComplete(dir int, e *ProtocolEvent) bool {
 		}
 		// The complete interval must have captured ACK evidence. Differences
 		// at half the sequence space are ambiguous, including around wrap.
-		if !part.tcpACKKnown || part.start > covered || uint32(part.tcpACK-(peer.isn+1)) >= 1<<31 || uint32(peer.nextSeq-part.tcpACK) >= 1<<31 {
+		if !part.tcpACKKnown || part.start > covered || uint32(part.tcpACK-(peerISN+1)) >= 1<<31 || uint32(peerNext-part.tcpACK) >= 1<<31 {
 			return false
 		}
 		covered = max(covered, part.end)

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/pcaputil"
 	"github.com/yaklang/shark/internal/trafficfixture"
+	"github.com/yaklang/shark/pcaputil"
 )
 
 func streamPrefixTLSForTest(t *testing.T, wire []byte, malformed bool) (*streamSnapshot, *pcaputil.ProtocolEvent) {

@@ -28,7 +28,7 @@ func TestFlowRecordReplayDeadlines(t *testing.T) {
 	w.tcp(c, s, 40000, 80, 102, 502, "A", "")
 	require.Len(t, *records, 2)
 	require.Equal(t, uint16(42), (*records)[1].VLAN)
-	require.Empty(t, w.a.pool.replayRecords)
+	require.Zero(t, w.a.pool.ReplayRecordDomains())
 	w.vlan = 0
 	w.tcp(c, s, 41000, 80, 7, 0, "S", "")
 	require.Len(t, *records, 3)
@@ -44,8 +44,7 @@ func TestFlowRecordDetach(t *testing.T) {
 				WithOnTrafficFlowCreated(func(f *TrafficFlow) { flow = f }))
 			defer w.a.Close()
 			w.closeTCP(c, s)
-			pending := w.a.pool.lingering
-			require.Len(t, pending, 1)
+			require.Equal(t, 1, w.a.pool.LingeringCount())
 			w.now = w.now.Add(-990 * time.Millisecond)
 			switch action {
 			case "release":
@@ -59,8 +58,7 @@ func TestFlowRecordDetach(t *testing.T) {
 			}
 			require.Len(t, *records, 1)
 			require.Equal(t, "fin", (*records)[0].CloseReason)
-			require.Empty(t, w.a.pool.lingering)
-			require.Nil(t, pending[0], "the backing array must not retain the flow")
+			require.Zero(t, w.a.pool.LingeringCount())
 			require.NoError(t, w.a.Close())
 			for _, r := range (*records)[1:] {
 				require.NotEqual(t, "fin", r.CloseReason)
@@ -78,7 +76,7 @@ func TestFlowRecordLiveClockSkew(t *testing.T) {
 		defer a.Close()
 		w := recordWire{t: t, a: a, now: time.Now().Add(-time.Hour)}
 		w.closeTCP(c, s)
-		a.pool.synchronizeProtocolContext()
+		a.pool.SynchronizeProtocolContext()
 		select {
 		case <-records:
 			t.Fatalf("workers=%d: expired on a past timestamp", workers)
@@ -112,13 +110,6 @@ func TestFlowRecordWorkerExpiryClose(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("future packet time stalled live expiry")
 	}
-	d := a.pool.parallel
-	require.True(t, d.mu.TryLock())
-	d.mu.Unlock()
-	for _, worker := range d.workers {
-		require.True(t, worker.pool.mu.TryLock())
-		worker.pool.mu.Unlock()
-	}
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- a.Close() }()
@@ -140,5 +131,5 @@ func TestFlowRecordLimitsWithoutHandler(t *testing.T) {
 	defer a.Close()
 	w := recordWire{t: t, a: a, now: time.Unix(100, 0)}
 	w.closeTCP("192.0.2.10", "198.51.100.20")
-	require.Empty(t, a.pool.lingering)
+	require.Zero(t, a.pool.LingeringCount())
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/pcaputil"
 )
 
@@ -51,11 +50,11 @@ type packetReader interface {
 type captureSource struct {
 	reader  packetReader
 	file    *os.File
-	bpf     *pcap.BPF
+	bpf     pcaputil.NativeBPF
 	filter  string
-	bpfs    map[layers.LinkType]*pcap.BPF
+	bpfs    map[layers.LinkType]pcaputil.NativeBPF
 	snaplen uint32
-	handle  *pcap.Handle
+	handle  *pcaputil.PcapHandleWrapper
 	name    string
 	gateway string
 	offline bool
@@ -63,7 +62,7 @@ type captureSource struct {
 }
 
 func openCapture(cfg captureConfig) (*captureSource, error) {
-	var h *pcap.Handle
+	var h *pcaputil.PcapHandleWrapper
 	var err error
 	name := cfg.input
 	gateway := ""
@@ -81,7 +80,7 @@ func openCapture(cfg captureConfig) (*captureSource, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve capture interface: %w", err)
 		}
-		h, err = pcap.OpenLive(name, int32(cfg.snaplen), cfg.promisc, 100*time.Millisecond)
+		h, err = pcaputil.OpenIfaceLive(name, pcaputil.WithSnapLen(int32(cfg.snaplen)), pcaputil.WithPromisc(cfg.promisc), pcaputil.WithTimeout(100*time.Millisecond))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open capture %q: %w (live capture requires capture permissions and libpcap/Npcap)", name, err)
@@ -119,10 +118,10 @@ func openOffline(name, filter string, ignoreSecrets ...bool) (_ *captureSource, 
 	if err != nil {
 		return nil, fmt.Errorf("read capture header: %w", err)
 	}
-	src := &captureSource{file: f, name: name, offline: true, reader: reader, link: reader.LinkType(), snaplen: reader.Snaplen(), filter: filter, bpfs: make(map[layers.LinkType]*pcap.BPF)}
+	src := &captureSource{file: f, name: name, offline: true, reader: reader, link: reader.LinkType(), snaplen: reader.Snaplen(), filter: filter, bpfs: make(map[layers.LinkType]pcaputil.NativeBPF)}
 
 	if filter != "" {
-		src.bpf, err = pcap.NewBPF(bpfLinkType(src.link), int(src.snaplen), filter)
+		src.bpf, err = pcaputil.CompileNativeBPF(bpfLinkType(src.link), int(src.snaplen), filter)
 		if err != nil {
 			return nil, fmt.Errorf("invalid capture BPF %q: %w", filter, err)
 		}
@@ -428,7 +427,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 			}
 			lastStats = time.Now()
 		}
-		if errors.Is(err, pcap.NextErrorTimeoutExpired) {
+		if errors.Is(err, pcaputil.ErrCaptureTimeout) {
 			if s.streams != nil {
 				s.streams.tick(time.Now())
 			}
@@ -450,7 +449,7 @@ func (s *captureSession) capture(ctx context.Context, src *captureSource, cfg ca
 		if src.offline && src.filter != "" {
 			bpf := src.bpfs[link]
 			if bpf == nil {
-				bpf, err = pcap.NewBPF(bpfLinkType(link), int(src.snaplen), src.filter)
+				bpf, err = pcaputil.CompileNativeBPF(bpfLinkType(link), int(src.snaplen), src.filter)
 				if err != nil {
 					return fmt.Errorf("compile capture BPF for link %d: %w", link, err)
 				}

@@ -60,7 +60,7 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	read, link, ng := r.readBorrowed, r.LinkType(), r.ng
+	read, link, ng := r.ReadBorrowed, r.LinkType(), r.NG()
 
 	closeOutput, err := conf.openCaptureOutput()
 	if err != nil {
@@ -79,8 +79,8 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 	ctx, cancel := context.WithCancel(parent)
 	conf.Context = ctx
 	pool := newTrafficPool(ctx, conf.tcpPoolOptions())
-	pool.captureAccountingAvailable = true
-	pool.bindCapture(conf)
+	pool.SetCaptureAccountingAvailable(true)
+	bindCapture(pool, conf)
 	defer func() {
 		pool.Close()
 		cancel()
@@ -93,12 +93,12 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 	for _, init := range conf.onPoolCreated {
 		init(pool)
 	}
-	pool.startWorkers()
+	pool.StartWorkers()
 	d := offlineDecoder{conf: conf}
 	for ctx.Err() == nil {
 		raw, ci, err := read()
 		if errors.Is(err, io.EOF) {
-			if conf.recorder != nil && ng != nil && conf.recorder.writer == nil {
+			if conf.recorder != nil && ng != nil && !conf.recorder.initialized() {
 				iface, err := ng.Interface(0)
 				if err != nil {
 					return fmt.Errorf("empty pcapng recording has no interface: %w", err)
@@ -117,9 +117,9 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 			}
 			link = iface.LinkType
 		}
-		e := captureEvidence{Ref: PacketReference{Number: r.number, Domain: CaptureDomain{Section: r.section, Interface: ci.InterfaceIndex}}}
+		e := captureEvidence{Ref: PacketReference{Number: r.Number(), Domain: CaptureDomain{Section: r.Section(), Interface: ci.InterfaceIndex}}}
 		d.link = link
-		pool.observeCaptureInfo(len(raw), ci)
+		pool.ObserveCaptureInfo(len(raw), ci)
 		if conf.recorder != nil {
 			if err := conf.recorder.write(raw, ci, link); err != nil {
 				return err
@@ -136,16 +136,15 @@ func replayWithConfig(input io.Reader, conf *CaptureConfig) (resultErr error) {
 			packet := gopacket.NewPacket(raw, captureLinkDecoder(link), gopacket.DecodeOptions{Lazy: true, NoCopy: false, DecodeStreamsAsDatagrams: conf.binParser == nil && !conf.reassemblyOptions.Stream})
 			packet.Metadata().CaptureInfo = withEvidence(ci, e)
 			conf.packetHandlerWithLink(ctx, packet, link)
-		} else if pool.parallel != nil && !conf.DisableAssembly {
+		} else if pool.CanSubmitWorkers() && !conf.DisableAssembly {
 			if key, ok, err := rawFlowKey(raw, link); err != nil {
 				if conf.binParser != nil || conf.transportNormalizer != nil {
 					d.feedWithEvidence(ctx, raw, ci, e)
 				} else {
-					pool.malformedPacket(err.Error())
+					pool.MalformedPacket(err.Error())
 				}
 			} else if ok {
-				key.domain = e.Ref.Domain
-				pool.parallel.submit(workerPacket{data: raw, ts: ci.Timestamp, captureLength: ci.CaptureLength, originalLength: ci.Length, link: link, raw: true, key: key, evidence: e})
+				pool.SubmitRawPacket(raw, ci.Timestamp, ci.CaptureLength, ci.Length, link, e, key)
 			} else if conf.binParser != nil || conf.transportNormalizer != nil {
 				d.feedWithEvidence(ctx, raw, ci, e) // datagrams; TCP still uses the private worker path
 			}

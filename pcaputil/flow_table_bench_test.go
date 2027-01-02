@@ -28,7 +28,7 @@ func benchmarkMillionFlows(b *testing.B, stream bool) {
 	var retained uint64
 	b.ReportAllocs()
 	for n := 0; n < b.N; n++ {
-		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Stream: stream, MaxFlows: flows, captureReplay: true, disableIdleExpiry: true})
+		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Stream: stream, MaxFlows: flows}.WithReplayClock(true))
 		ip := &layers.IPv4{SrcIP: make(net.IP, 4), DstIP: net.IPv4(10, 255, 0, 1).To4()}
 		tcp := &layers.TCP{DstPort: 443, SYN: true}
 		before := heapInUse()
@@ -39,7 +39,7 @@ func benchmarkMillionFlows(b *testing.B, stream bool) {
 			p.Feed(eth, ip, tcp, ts)
 		}
 		created += time.Since(start)
-		if got := p.flowCache.Count(); got != flows {
+		if got := p.FlowCount(); got != flows {
 			b.Fatalf("open flows = %d", got)
 		}
 		retained += heapInUse() - before
@@ -77,7 +77,7 @@ func BenchmarkFlowRecordMillionDatagrams(b *testing.B) {
 		if err := WithOnFlowRecord(func(*FlowRecord) { records++ })(c); err != nil {
 			b.Fatal(err)
 		}
-		c.flowRecords.limits.MaxFlows = flows
+		c.flowRecords.SetLimits(FlowRecordLimits{MaxFlows: flows})
 		before := heapInUse()
 		start := time.Now()
 		for i := 0; i < flows; i++ {
@@ -87,7 +87,7 @@ func BenchmarkFlowRecordMillionDatagrams(b *testing.B) {
 		created += time.Since(start)
 		retained += heapInUse() - before
 		start = time.Now()
-		c.flowRecords.close()
+		c.flowRecords.Close()
 		closed += time.Since(start)
 		runtime.KeepAlive(c)
 	}

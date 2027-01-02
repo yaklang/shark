@@ -1,7 +1,6 @@
 package pcaputil
 
 import (
-	"crypto/md5"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -10,11 +9,12 @@ import (
 	"strconv"
 )
 
-// projectTLSFingerprints adds JA3 and JA4 for a ClientHello, or JA3S for a
-// ServerHello, to info. body is the hello without its handshake header and
-// network is the JA4 transport letter ('t' for TCP, 'q' for QUIC). JA4S and
-// the rest of JA4+ use a different licence and are deliberately absent.
-func projectTLSFingerprints(info map[string]any, typ byte, body []byte, network byte) {
+// projectTLSHello adds JA3, JA4 and the offered ALPN of a ClientHello, or JA3S
+// of a ServerHello, to info. All of them are visible without TLS secrets. body
+// is the hello without its handshake header and network is the JA4 transport
+// letter ('t' for TCP, 'q' for QUIC). JA4S and the rest of JA4+ use a different
+// licence and are deliberately absent.
+func projectTLSHello(info map[string]any, typ byte, body []byte, network byte) {
 	h, err := tlsHello(body, typ == 1)
 	if err != nil {
 		return
@@ -24,7 +24,7 @@ func projectTLSFingerprints(info map[string]any, typ byte, body []byte, network 
 	exts := slices.DeleteFunc(h.order, tlsGREASE)
 	if typ == 2 {
 		ja3s := fmt.Sprintf("%d,%d,%s", version, h.suite, tlsJoin(exts, 10, "-"))
-		info["JA3S"], info["JA3S String"] = tlsMD5(ja3s), ja3s
+		info["JA3S"], info["JA3S String"] = md5Hex(ja3s), ja3s
 		return
 	}
 	suites := tlsU16List(h.suites)
@@ -36,8 +36,11 @@ func projectTLSFingerprints(info map[string]any, typ byte, body []byte, network 
 		}
 	}
 	ja3 := fmt.Sprintf("%d,%s,%s,%s,%s", version, tlsJoin(suites, 10, "-"), tlsJoin(exts, 10, "-"), tlsJoin(groups, 10, "-"), tlsJoin(formats, 10, "-"))
-	info["JA3"], info["JA3 String"] = tlsMD5(ja3), ja3
+	info["JA3"], info["JA3 String"] = md5Hex(ja3), ja3
 	info["JA4"] = tlsJA4(h, version, suites, exts, network)
+	if offered, err := tlsALPNProtocols(h.ext[16]); err == nil {
+		info["Offered ALPN"] = offered
+	}
 }
 
 func tlsJA4(h *tlsHelloView, version uint16, suites, exts []uint16, network byte) string {
@@ -115,11 +118,6 @@ func tlsJA4Hash(s string) string {
 	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:6])
-}
-
-func tlsMD5(s string) string {
-	sum := md5.Sum([]byte(s))
-	return hex.EncodeToString(sum[:])
 }
 
 // tlsVector16 returns the body of a vector with a two-byte length prefix.
