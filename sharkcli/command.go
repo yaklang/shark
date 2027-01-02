@@ -14,10 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	cli "github.com/yaklang/urfavecli"
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/pcaputil"
+	cli "github.com/yaklang/urfavecli"
 	"golang.org/x/term"
 )
 
@@ -137,7 +136,7 @@ func run(c *cli.Context) (resultErr error) {
 		return err
 	}
 	if c.Bool("list-interfaces") {
-		devices, err := pcap.FindAllDevs()
+		devices, err := pcaputil.ListDevices()
 		if err != nil {
 			return err
 		}

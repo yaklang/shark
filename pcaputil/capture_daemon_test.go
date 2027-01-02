@@ -21,12 +21,12 @@ func TestCachedHandleRemovalStopsPacketReader(t *testing.T) {
 	require.NoError(t, os.WriteFile(name, file.Bytes(), 0o600))
 	handle, err := OpenFile(name)
 	require.NoError(t, err)
-	wrapper := WrapPcapHandle(handle)
+	wrapper := handle
 	wrapper.close() // reads now fail without reporting EOF
 
 	ctx, cancel := context.WithCancel(context.Background())
-	daemon := &daemonCache{handler: wrapper, ctx: ctx, cancel: cancel}
-	packets := daemon.packets(gopacket.NewPacketSource(wrapper, layers.LinkTypeEthernet))
+	daemon := &daemonCache{handler: handle, ctx: ctx, cancel: cancel}
+	packets := daemon.packets(gopacket.NewPacketSource(handle, layers.LinkTypeEthernet))
 	key := t.Name()
 	registerDaemonCache(key, daemon)
 	captureDaemonCache.Remove(key)

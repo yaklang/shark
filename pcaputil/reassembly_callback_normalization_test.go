@@ -41,7 +41,7 @@ func TestTCPCallbacksNormalizeCarriersWithoutProtocolSubscription(t *testing.T) 
 								WithOnTrafficFlowCreated(func(f *TrafficFlow) {
 									mu.Lock()
 									defer mu.Unlock()
-									pools[f.pool] = true
+									pools[f.Pool()] = true
 									endpoints = append(endpoints, [2]string{f.ClientConn.LocalAddr().String(), f.ServerConn.LocalAddr().String()})
 									domains = append(domains, f.CaptureDomain())
 								}), WithOnTrafficFlowPacket(func(f *TrafficFlow, c *TrafficConnection, refs []PacketReference, ts time.Time) {

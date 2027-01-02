@@ -9,74 +9,6 @@ import (
 	"github.com/gopacket/gopacket/layers"
 )
 
-// CaptureDomain is part of the connection identity, not an endpoint role.
-// Encapsulation records observed VLAN/tunnel identifiers in outer-to-inner order.
-type CaptureDomain struct {
-	Section       uint32
-	Interface     int
-	Encapsulation string
-}
-type PacketReference struct {
-	Number uint64
-	Domain CaptureDomain
-}
-
-// ByteSource identifies logical bytes. Packet references identify contributors;
-// they deliberately do not invent offsets for decrypted/reassembled fields.
-type ByteSource struct {
-	Kind       string
-	SHA256     string
-	ParentPDU  uint64
-	ParentPDUs []uint64
-	PacketRefs []PacketReference
-	// CompletedIn is the latest numbered byte contributor of a complete
-	// decoded observation, not necessarily the frame where another dissector
-	// chooses to display it or the later time when context became available.
-	CompletedIn *PacketReference `json:",omitempty"`
-	// Some network observations keep the entire (possibly decapsulated) packet
-	// as Raw. When ProtocolLength is nonzero this is the exact protocol input
-	// within those logical bytes, excluding link headers and link padding.
-	ProtocolOffset int `json:",omitempty"`
-	ProtocolLength int `json:",omitempty"`
-}
-type captureEvidence struct {
-	byteSourceKind string
-	carrierLayers  []string
-	parents        []uint64
-	carrierOwned   bool // refs retain physical domains after pseudowire normalization
-	// Header layers removed by validated tunnel normalization / IP reassembly.
-	// Names carry no synthetic byte offsets or application identity.
-	networkPrefix        []gopacket.LayerType
-	networkPrefixLimited bool
-	tcpMissingTail       uint32 // validated captured TCP payload suffix; no invented bytes
-	tcpACK               uint32 // ACK on this byte contributor, never a later packet's ACK
-	tcpACKKnown          bool
-	Ref                  PacketReference
-	refs                 []PacketReference
-	// Applies to the current IP packet, not an outer tunnel carrier.
-	ipv6Fragment bool
-	// Count normalization across reconstructed outer/inner fragment layers.
-	normalizedTunnels int
-}
-
-func evidenceFrom(ci gopacket.CaptureInfo) captureEvidence {
-	for _, v := range ci.AncillaryData {
-		if e, ok := v.(captureEvidence); ok {
-			return e
-		}
-	}
-	return captureEvidence{Ref: PacketReference{Domain: CaptureDomain{Interface: ci.InterfaceIndex}}}
-}
-func withEvidence(ci gopacket.CaptureInfo, e captureEvidence) gopacket.CaptureInfo {
-	data := make([]interface{}, 0, len(ci.AncillaryData)+1)
-	for _, v := range ci.AncillaryData {
-		if _, ok := v.(captureEvidence); !ok {
-			data = append(data, v)
-		}
-	}
-	ci.AncillaryData = append(data, e)
-	return ci
-}
 func packetEvidence(p gopacket.Packet) captureEvidence {
 	return packetEvidenceMode(p, false)
 }
@@ -271,7 +203,7 @@ func (f *binFlow) contributeCaptured(dir, n int, ref PacketReference, evidence c
 	before := len(d.contributions)
 	f.contribute(dir, n, ref, parent...)
 	if len(d.contributions) > before {
-		d.contributions[before].tcpACK, d.contributions[before].tcpACKKnown = evidence.tcpACK, evidence.tcpACKKnown
+		d.contributions[before].tcpACK, d.contributions[before].tcpACKKnown = evidence.TCPACK, evidence.TCPACKKnown
 	}
 }
 
@@ -375,10 +307,6 @@ func PacketDomain(raw []byte, ci gopacket.CaptureInfo, link layers.LinkType) Cap
 	return packetEvidence(p).Ref.Domain
 }
 
-// CapturePacketReference returns the reader's original record identity. Number
-// is zero for a source that has not assigned packet numbers yet.
-func CapturePacketReference(ci gopacket.CaptureInfo) PacketReference { return evidenceFrom(ci).Ref }
-
 // PacketEventIDs finds retained PDUs contributed by this packet, including
 // PDUs completed by later packets. Evicted history is deliberately unavailable.
 func (v *ProtocolInspector) PacketEventIDs(ref PacketReference, limit int) []uint64 {
@@ -458,8 +386,8 @@ func CapturePacketEvidence(packet gopacket.Packet) PacketReference { return pack
 // CapturePacketReferences also includes contributors to network reassembly.
 func CapturePacketReferences(packet gopacket.Packet) []PacketReference {
 	e := packetEvidence(packet)
-	if len(e.refs) > 0 {
-		return append([]PacketReference(nil), e.refs...)
+	if len(e.Refs) > 0 {
+		return append([]PacketReference(nil), e.Refs...)
 	}
 	if e.Ref.Number == 0 {
 		return nil
@@ -468,28 +396,6 @@ func CapturePacketReferences(packet gopacket.Packet) []PacketReference {
 }
 
 const maxCaptureTransportLayers = 128
-
-func (e *captureEvidence) preserveNetworkPrefix(packet gopacket.Packet, until gopacket.Layer) {
-	if e.networkPrefixLimited {
-		return
-	}
-	prefix := append([]gopacket.LayerType(nil), e.networkPrefix...)
-	for _, layer := range packet.Layers() {
-		if layer == until {
-			break
-		}
-		if layer.LayerType() == gopacket.LayerTypePayload || layer.LayerType() == gopacket.LayerTypeDecodeFailure {
-			continue
-		}
-		if len(prefix) >= maxCaptureTransportLayers {
-			e.networkPrefix = nil
-			e.networkPrefixLimited = true
-			return
-		}
-		prefix = append(prefix, layer.LayerType())
-	}
-	e.networkPrefix = prefix
-}
 
 // CaptureTransportLayers returns owned names of actual header layers through
 // the selected transport, including envelopes removed by network reassembly.
@@ -504,8 +410,8 @@ func CaptureTransportLayers(packet gopacket.Packet) ([]string, bool) {
 	if transport == nil {
 		return nil, false
 	}
-	out := make([]string, 0, len(e.networkPrefix)+8)
-	for _, typ := range e.networkPrefix {
+	out := make([]string, 0, len(e.NetworkPrefix)+8)
+	for _, typ := range e.NetworkPrefix {
 		out = append(out, typ.String())
 	}
 	for _, layer := range packet.Layers() {
@@ -519,5 +425,5 @@ func CaptureTransportLayers(packet gopacket.Packet) ([]string, bool) {
 			break
 		}
 	}
-	return out, !e.networkPrefixLimited
+	return out, !e.NetworkPrefixLimited
 }

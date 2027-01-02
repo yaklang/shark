@@ -70,7 +70,7 @@ func TestTCPOpeningObservationsKeepEveryPacketAndOriginalOpener(t *testing.T) {
 								ids = append(ids, f.Index)
 								sources = append(sources, f.ClientConn.LocalAddr().String())
 								macs = append(macs, f.HardwareSrcMac)
-								pools[f.pool] = true
+								pools[f.Pool()] = true
 							}), WithOnTrafficFlowPacket(func(f *TrafficFlow, _ *TrafficConnection, refs []PacketReference, ts time.Time) {
 								mu.Lock()
 								defer mu.Unlock()
@@ -113,7 +113,7 @@ func openingBudgetFeed(p *TrafficPool, reverse bool, seq, ack uint32, syn, synac
 	}
 	tcp := &layers.TCP{SrcPort: sport, DstPort: dport, Seq: seq, Ack: ack, SYN: syn, ACK: !syn || synack, RST: rst}
 	tcp.Payload = []byte(payload)
-	p.feedEvidence(nil, &layers.IPv4{SrcIP: src, DstIP: dst}, tcp, captureEvidence{Ref: PacketReference{Number: number}}, time.Unix(1, int64(number)))
+	p.FeedEvidence(nil, &layers.IPv4{SrcIP: src, DstIP: dst}, tcp, captureEvidence{Ref: PacketReference{Number: number}}, time.Unix(1, int64(number)))
 }
 
 func TestTCPOpeningObservationBudgetAndLifetime(t *testing.T) {
@@ -129,51 +129,51 @@ func TestTCPOpeningObservationBudgetAndLifetime(t *testing.T) {
 			p := newTrafficPool(context.Background(), options)
 			defer p.Close()
 			var old *TrafficFlow
-			p.onFlowCreated = func(f *TrafficFlow) {
+			p.SetOnFlowCreated(func(f *TrafficFlow) {
 				if old == nil {
 					old = f
 				}
-			}
+			})
 			openingBudgetFeed(p, false, 99, 0, true, false, false, "", 1)
 			openingBudgetFeed(p, true, 499, 100, true, true, false, "", 2)
 			openingBudgetFeed(p, false, 999, 0, true, false, false, "", 3)
-			require.Equal(t, 1, p.pendingSegments)
+			require.Equal(t, 1, p.PendingSegments())
 			openingBudgetFeed(p, false, 999, 0, true, false, false, "", 4)
 			if ending == "per-direction-limit" || ending == "global-limit" {
-				require.Zero(t, p.pendingSegments, "a refused candidate cannot keep an incomplete ownership list")
+				require.Zero(t, p.PendingSegments(), "a refused candidate cannot keep an incomplete ownership list")
 				require.False(t, old.IsClosed(), "untrusted opening metadata cannot evict a valid parser")
-				require.False(t, old.reassemblyIncomplete)
-				require.Positive(t, p.singleDiagnostics.limits.Load())
+				require.False(t, old.ReassemblyIncomplete())
+				require.Positive(t, p.SingleDiagnosticLimits())
 				return
 			}
-			require.Equal(t, 2, p.pendingSegments)
+			require.Equal(t, 2, p.PendingSegments())
 			switch ending {
 			case "confirm":
 				openingBudgetFeed(p, true, 1999, 1000, true, true, false, "", 5)
 			case "replace":
 				openingBudgetFeed(p, false, 2999, 0, true, false, false, "", 5)
-				require.Equal(t, 1, p.pendingSegments)
+				require.Equal(t, 1, p.PendingSegments())
 				openingBudgetFeed(p, true, 3999, 3000, true, true, false, "", 6)
 			case "RST-before-confirm":
 				openingBudgetFeed(p, false, 100, 500, false, false, true, "", 5)
 				require.True(t, old.IsClosed())
-				require.Equal(t, 2, p.pendingSegments, "a retained closed tuple still owns the awaiting opening")
+				require.Equal(t, 2, p.PendingSegments(), "a retained closed tuple still owns the awaiting opening")
 				openingBudgetFeed(p, true, 1999, 1000, true, true, false, "", 6)
 			case "unsupported-opening":
 				openingBudgetFeed(p, false, 2999, 0, true, false, false, "unsupported TFO", 5)
-				require.Zero(t, p.pendingSegments)
+				require.Zero(t, p.PendingSegments())
 				openingBudgetFeed(p, true, 1999, 1000, true, true, false, "", 6)
 				require.False(t, old.IsClosed())
-				require.False(t, old.reassemblyIncomplete)
+				require.False(t, old.ReassemblyIncomplete())
 			case "release":
 				old.Release()
 			case "cancel":
 				p.Close()
 			}
-			require.Zero(t, p.pendingSegments)
-			require.Zero(t, p.pendingBytes)
+			require.Zero(t, p.PendingSegments())
+			require.Zero(t, p.PendingBytes())
 			p.Close()
-			require.Zero(t, p.pendingSegments, "close/release is idempotent")
+			require.Zero(t, p.PendingSegments(), "close/release is idempotent")
 		})
 	}
 }

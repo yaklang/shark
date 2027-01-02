@@ -26,7 +26,7 @@ func TestProtocolTCPGenerationMetadataSurvivesDistinctSessionNumbers(t *testing.
 				owners := map[uint64]uint64{}
 				pools := map[*TrafficPool]bool{}
 				err := ReplayPcap(bytes.NewReader(wire), WithTCPReassemblyStream(64), WithTCPReassemblyWorkers(workers), WithProtocolDeferred(deferred),
-					WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); pools[f.pool] = true }),
+					WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); pools[f.Pool()] = true }),
 					WithOnTrafficFlowPacket(func(f *TrafficFlow, _ *TrafficConnection, refs []PacketReference, _ time.Time) {
 						mu.Lock()
 						defer mu.Unlock()

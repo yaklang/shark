@@ -48,7 +48,7 @@ func TestAudit5013PcapngCaplenMustFitBlockBeforeAllocation(t *testing.T) {
 	w(32)
 	// Safe: only execute the original guard. Do NOT invoke upstream pcapgo's allocator.
 	raw := append([]byte(nil), b.Bytes()...)
-	accepted, err := io.ReadAll(&boundedNgInput{input: bytes.NewReader(raw)})
+	accepted, err := io.ReadAll(newBoundedNgInput(bytes.NewReader(raw)))
 	if err == nil {
 		t.Fatalf("guard forwarded all %d bytes; EPB has 0 packet bytes but caplen=32MiB", len(accepted))
 	}

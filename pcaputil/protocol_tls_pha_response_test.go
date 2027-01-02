@@ -23,8 +23,8 @@ func phaResponseTestFlow(t *testing.T, suite uint16, server int) (*binFlow, *bin
 	// These unit programs model an already delivered bidirectional TCP prefix.
 	// Real capture ordering/ACK propagation is exercised separately.
 	f.captureTCP = true
-	f.transportFlow.ClientConn = &TrafficConnection{initialed: true, synSeen: true, isn: 99, nextSeq: 100}
-	f.transportFlow.ServerConn = &TrafficConnection{initialed: true, synSeen: true, isn: 99, nextSeq: 100}
+	f.transportFlow.ClientConn = NewConnectionWithSequenceState(true, true, 99, 100)
+	f.transportFlow.ServerConn = NewConnectionWithSequenceState(true, true, 99, 100)
 	return f, s
 }
 

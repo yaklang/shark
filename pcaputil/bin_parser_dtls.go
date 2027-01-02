@@ -473,16 +473,10 @@ func (s *binDTLS) message(f *binFlow, dir int, typ byte, b []byte) (map[string]a
 			out["Offered Versions"] = offered
 		}
 		if client {
-			if alpn := hello.ext[16]; len(alpn) >= 2 {
-				offered := []string{}
-				for p := 2; p < len(alpn); {
-					n := int(alpn[p])
-					p++
-					offered = append(offered, string(alpn[p:p+n]))
-					p += n
-				}
-				if len(offered) > f.a.budget.MaxCollectionElements {
-					return nil, protocolError(ErrResourceExceeded, "DTLS offered ALPN")
+			if alpn, ok := hello.ext[16]; ok {
+				offered, err := tlsALPNProtocols(alpn, f.a.budget.MaxCollectionElements)
+				if err != nil {
+					return nil, err
 				}
 				out["Offered ALPN"] = offered
 			}

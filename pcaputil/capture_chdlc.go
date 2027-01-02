@@ -48,4 +48,3 @@ func (captureCiscoHDLCDecoder) Decode(data []byte, b gopacket.PacketBuilder) err
 	b.SetLinkLayer(layer)
 	return b.NextDecoder(proto)
 }
-

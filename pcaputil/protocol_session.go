@@ -106,6 +106,8 @@ type captureSession struct {
 	transport        string
 	bacnetRead       bool
 	bacnetRoutedRead bool
+	sessionObservers []ProtocolSessionObserver
+	closeObservers   []func()
 }
 
 // NewProtocolSession builds an isolated capture flow on the same binFlow
@@ -142,6 +144,11 @@ func NewProtocolSessionWithOptions(budget ParserBudget, options ...ProtocolSessi
 		ProbeBytes:       budget.ProbeBytes,
 		OnEvent: func(e *ProtocolEvent) {
 			s.events = append(s.events, e)
+			for _, obs := range s.sessionObservers {
+				if obs.OnEvent != nil {
+					obs.OnEvent(s.transport, s.f.ports[0], s.f.ports[1], e)
+				}
+			}
 		},
 	})(c)
 	if err != nil {
@@ -526,6 +533,11 @@ func (s *captureSession) Close(reason string) []*ProtocolEvent {
 			} else if e.Source == s.f.endpoints[1] && e.Destination == s.f.endpoints[0] {
 				e.Direction = 1
 			}
+		}
+	}
+	for _, closeObserver := range s.closeObservers {
+		if closeObserver != nil {
+			closeObserver()
 		}
 	}
 	return events

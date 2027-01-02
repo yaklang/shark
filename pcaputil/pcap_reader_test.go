@@ -51,20 +51,20 @@ func TestClassicPcapReader(t *testing.T) {
 					packets = append(packets, bytes.Repeat([]byte{byte(size)}, size))
 				}
 				fixture := classicFixture(order, nano, 1<<20, packets...)
-				r, err := newClassicPcapReader(bytes.NewReader(fixture))
+				r, err := NewBoundedPcapReader(bytes.NewReader(fixture))
 				require.NoError(t, err)
 				ref, err := pcapgo.NewReader(bytes.NewReader(fixture))
 				require.NoError(t, err)
 				for range packets {
 					want, wantCI, err := ref.ReadPacketData()
 					require.NoError(t, err)
-					got, gotCI, err := r.read()
+					got, gotCI, err := r.ReadBorrowed()
 					require.NoError(t, err)
 					wantCI.Timestamp = wantCI.Timestamp.Local()
 					require.Equal(t, wantCI, gotCI)
 					require.Equal(t, want, got)
 				}
-				_, _, err = r.read()
+				_, _, err = r.ReadBorrowed()
 				require.ErrorIs(t, err, io.EOF)
 			})
 		}
@@ -74,23 +74,23 @@ func TestClassicPcapReader(t *testing.T) {
 func TestClassicPcapTruncationAndLengths(t *testing.T) {
 	full := classicFixture(binary.LittleEndian, false, 65535, []byte("abcdef"))
 	for end := 25; end < len(full); end++ {
-		r, err := newClassicPcapReader(bytes.NewReader(full[:end]))
+		r, err := NewBoundedPcapReader(bytes.NewReader(full[:end]))
 		require.NoError(t, err)
-		_, _, err = r.read()
+		_, _, err = r.ReadBorrowed()
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF, "truncation at %d", end)
 	}
 	for _, tc := range []struct{ captured, length uint32 }{{65536, 65536}, {6, 5}, {0xffffffff, 0xffffffff}} {
 		bad := bytes.Clone(full)
 		binary.LittleEndian.PutUint32(bad[32:], tc.captured)
 		binary.LittleEndian.PutUint32(bad[36:], tc.length)
-		r, err := newClassicPcapReader(bytes.NewReader(bad))
+		r, err := NewBoundedPcapReader(bytes.NewReader(bad))
 		require.NoError(t, err)
-		_, _, err = r.read()
+		_, _, err = r.ReadBorrowed()
 		require.ErrorContains(t, err, "invalid pcap record length")
-		require.Empty(t, r.large)
+		require.Zero(t, r.OverflowCapacity())
 	}
 	for _, snap := range []uint32{0, 0xffffffff} {
-		_, err := newClassicPcapReader(bytes.NewReader(classicFixture(binary.LittleEndian, false, snap)))
+		_, err := NewBoundedPcapReader(bytes.NewReader(classicFixture(binary.LittleEndian, false, snap)))
 		require.Error(t, err)
 	}
 	// A complete record header with no payload is a damaged file, not EOF.

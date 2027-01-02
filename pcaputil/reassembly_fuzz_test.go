@@ -48,15 +48,15 @@ func FuzzTCPMalformedPacket(f *testing.F) {
 		p := newTrafficPool(context.Background(), TCPReassemblyOptions{Stream: true, MaxFrameBytes: 64, MaxPendingBytes: 4096, MaxFlows: 4})
 		defer p.Close()
 		var received int
-		p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
+		p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
 		conf := NewDefaultConfig()
 		conf.trafficPool = p
 		d := offlineDecoder{conf: conf, link: link}
 		d.feed(context.Background(), raw, gopacket.CaptureInfo{Timestamp: time.Unix(1, 0), CaptureLength: len(raw), Length: len(raw)})
 		_, _, _ = rawFlowKey(raw, link)
 		p.Close()
-		if received > len(raw) || p.pendingBytes != 0 || p.pendingSegments != 0 {
-			t.Fatalf("invalid byte/budget accounting: delivered=%d raw=%d pending=%d/%d", received, len(raw), p.pendingBytes, p.pendingSegments)
+		if received > len(raw) || p.PendingBytes() != 0 || p.PendingSegments() != 0 {
+			t.Fatalf("invalid byte/budget accounting: delivered=%d raw=%d pending=%d/%d", received, len(raw), p.PendingBytes(), p.PendingSegments())
 		}
 	})
 }
