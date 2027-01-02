@@ -60,6 +60,8 @@ type CaptureEvidence struct {
 	// TCPACK is the ACK on this byte contributor, never a later packet's ACK.
 	TCPACK      uint32
 	TCPACKKnown bool
+	// VLAN is the outermost 802.1Q ID of the captured packet.
+	VLAN uint16
 	// Ref identifies this capture record; Refs includes reassembly contributors.
 	Ref  PacketReference
 	Refs []PacketReference

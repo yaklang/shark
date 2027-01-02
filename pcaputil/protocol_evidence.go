@@ -20,6 +20,7 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 	// encapsulation boundary, preserving direction for PPTP call IDs.
 	var network gopacket.NetworkLayer
 	var ethernet *layers.Ethernet
+	tagged := false
 	outer := func(directional bool) string {
 		if network == nil {
 			return ""
@@ -82,6 +83,9 @@ func packetEvidenceMode(p gopacket.Packet, extendedTunnels bool) captureEvidence
 				e.Ref.Domain.Encapsulation += fmt.Sprintf("/aggregation:%d", v.interfaceID)
 			}
 		case *layers.Dot1Q:
+			if network == nil && !tagged && e.NormalizedTunnels == 0 {
+				e.VLAN, tagged = v.VLANIdentifier, true
+			}
 			e.Ref.Domain.Encapsulation += fmt.Sprintf("/vlan:%d", v.VLANIdentifier)
 		case *layers.VXLAN:
 			if len(v.LayerContents()) >= 7 {

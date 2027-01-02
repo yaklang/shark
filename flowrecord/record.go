@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopacket/gopacket"
@@ -17,6 +18,11 @@ import (
 // sender of the first observed packet, or of the SYN when the TCP opening
 // was captured. Field names, types and order match Omniel's
 // pipeline.FlowRecord, so a struct conversion copies it.
+//
+// A TCP flow closed by FIN in both directions is delivered when the ACK of
+// the last FIN arrives, the grace period expires, or the flow leaves the
+// table. The grace period is one second of elapsed time on live capture or
+// of packet time in the same capture domain on replay. Later packets are ignored.
 type FlowRecord struct {
 	// CommunityID is the Community ID v1 (seed 0) of the client->server tuple.
 	CommunityID string
@@ -27,7 +33,7 @@ type FlowRecord struct {
 	// ICMP flows carry the Community ID port equivalents: the client's type,
 	// then the counterpart type of a request/reply pair or the code.
 	SrcPort, DstPort uint16
-	// VLAN is the outermost 802.1Q ID of the first packet; TCP flows report 0.
+	// VLAN is the outermost 802.1Q ID of the first packet.
 	VLAN        uint16
 	FirstSeenNs int64 // capture time, Unix nanoseconds UTC
 	LastSeenNs  int64
@@ -89,6 +95,7 @@ type datagramFlow struct {
 // Recorder is a serialized non-TCP datagram flow table. It uses bounded clocks
 // and a bounded LRU map with capacity and idle expiry.
 type Recorder struct {
+	active   atomic.Int64 // len(flows), readable without mu
 	mu       sync.Mutex
 	handlers []func(*FlowRecord)
 	limits   FlowRecordLimits
@@ -166,6 +173,9 @@ func (r *Recorder) newMap() *bounded.LRUMap[datagramKey, *datagramFlow] {
 		case bounded.EvictRemoved:
 			reason = "ctx-canceled"
 		}
+		if r.flows != nil {
+			r.active.Store(int64(r.flows.Len()))
+		}
 		r.deliverLocked(ev.Value.record(reason))
 	})
 	return m
@@ -223,6 +233,14 @@ func (r *Recorder) Len() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.flows.Len()
+}
+
+// Active returns the number of resident non-TCP flows without blocking.
+func (r *Recorder) Active() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.active.Load()
 }
 
 // Emit delivers one flow record to all handlers.
@@ -306,6 +324,7 @@ func (r *Recorder) ObserveDatagram(domain pcapio.CaptureDomain, vlan uint16, pro
 	if !ok || f == nil {
 		f = &datagramFlow{key: k, first: now, last: now, clientIsA: senderIsA, vlan: vlan}
 		r.flows.SetAt(k, f, idle)
+		r.active.Store(int64(r.flows.Len()))
 	}
 	dir := 0
 	if senderIsA != f.clientIsA {
@@ -425,6 +444,7 @@ func (r *Recorder) Close() {
 	if r.flows != nil {
 		r.flows.Clear()
 	}
+	r.active.Store(0)
 }
 
 func (f *datagramFlow) record(reason string) *FlowRecord {

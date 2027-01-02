@@ -59,6 +59,11 @@ func (p *TrafficPool) SetHooks(hooks PoolHooks) {
 	}
 	p.mu.Lock()
 	p.hooks = hooks
+	p.liveRecords.Store(hooks.FlowRecorder)
+	for _, w := range p.childPoolsLocked() {
+		w.hooks.FlowRecorder = hooks.FlowRecorder
+		w.liveRecords.Store(hooks.FlowRecorder)
+	}
 	p.mu.Unlock()
 }
 

@@ -4,13 +4,17 @@ import (
 	"encoding/hex"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/stretchr/testify/require"
+	"github.com/yaklang/shark/reassembly"
 )
+
+const tcpFinalACKGrace = reassembly.TCPFinalACKGrace
 
 // Vectors from the Community ID specification baseline (seed 0).
 func TestCommunityIDBaseline(t *testing.T) {
@@ -40,9 +44,10 @@ func TestCommunityIDBaseline(t *testing.T) {
 }
 
 type recordWire struct {
-	t   *testing.T
-	a   *PacketAnalyzer
-	now time.Time
+	t    *testing.T
+	a    *PacketAnalyzer
+	now  time.Time
+	vlan uint16 // tags sent packets when nonzero
 }
 
 func (w *recordWire) send(src, dst string, l4 gopacket.SerializableLayer, proto layers.IPProtocol, payload []byte) {
@@ -54,8 +59,13 @@ func (w *recordWire) send(src, dst string, l4 gopacket.SerializableLayer, proto 
 	}); ok {
 		require.NoError(w.t, l.SetNetworkLayerForChecksum(ip))
 	}
+	all := []gopacket.SerializableLayer{eth, ip, l4, gopacket.Payload(payload)}
+	if w.vlan != 0 {
+		eth.EthernetType = layers.EthernetTypeDot1Q
+		all = append([]gopacket.SerializableLayer{eth, &layers.Dot1Q{VLANIdentifier: w.vlan, Type: layers.EthernetTypeIPv4}}, all[1:]...)
+	}
 	buf := gopacket.NewSerializeBuffer()
-	require.NoError(w.t, gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, l4, gopacket.Payload(payload)))
+	require.NoError(w.t, gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, all...))
 	raw := buf.Bytes()
 	w.now = w.now.Add(time.Second)
 	require.NoError(w.t, w.a.Feed(raw, gopacket.CaptureInfo{Timestamp: w.now, CaptureLength: len(raw), Length: len(raw)}, layers.LinkTypeEthernet))
@@ -73,6 +83,10 @@ func (w *recordWire) tcp(src, dst string, sport, dport uint16, seq, ack uint32, 
 			tcp.FIN = true
 		case 'P':
 			tcp.PSH = true
+		case 'E':
+			tcp.ECE = true
+		case 'C':
+			tcp.CWR = true
 		}
 	}
 	w.send(src, dst, tcp, layers.IPProtocolTCP, []byte(payload))
@@ -244,4 +258,249 @@ func TestFlowRecordLiveIdle(t *testing.T) {
 			t.Fatalf("workers=%d: idle UDP flow was not delivered", workers)
 		}
 	}
+}
+
+// closeTCP opens and closes 40000->80 with a FIN from each side.
+func (w *recordWire) closeTCP(c, s string) {
+	w.tcp(c, s, 40000, 80, 100, 0, "S", "")
+	w.tcp(s, c, 80, 40000, 500, 101, "SA", "")
+	w.tcp(c, s, 40000, 80, 101, 501, "A", "")
+	w.tcp(c, s, 40000, 80, 101, 501, "FA", "")
+	w.tcp(s, c, 80, 40000, 501, 102, "FA", "")
+}
+
+func TestFlowRecordsCountFinalACK(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	w, records := recordAnalyzer(t, true)
+	w.closeTCP(c, s)
+	require.Empty(t, *records, "a FIN record waits for the final ACK")
+	w.tcp(c, s, 40000, 80, 102, 502, "A", "")
+	require.Len(t, *records, 1)
+	r := (*records)[0]
+	require.Equal(t, "fin", r.CloseReason)
+	require.Equal(t, [2]uint64{4, 2}, r.Packets)
+	require.Equal(t, w.now.UnixNano(), r.LastSeenNs)
+	w.tcp(s, c, 80, 40000, 502, 102, "A", "") // late: not counted again
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 1)
+
+	// Without a final ACK, the record leaves once the capture clock passes
+	// the grace period, here on an unrelated TCP packet.
+	w, records = recordAnalyzer(t, true)
+	w.closeTCP(c, s)
+	last := w.now
+	w.now = last.Add(tcpFinalACKGrace/2 - time.Second) // send adds a second
+	w.tcp(c, s, 41000, 80, 7, 0, "S", "")
+	require.Empty(t, *records)
+	w.tcp(c, s, 41000, 80, 7, 0, "S", "") // tcpFinalACKGrace/2 later
+	require.Len(t, *records, 1)
+	require.Equal(t, [3]any{"fin", [2]uint64{3, 2}, last.UnixNano()}, [3]any{(*records)[0].CloseReason, (*records)[0].Packets, (*records)[0].LastSeenNs})
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 2)
+
+	// On live capture the expiry ticker, or the worker flush loop, delivers
+	// it without further packets.
+	for _, workers := range []int{1, 2} {
+		var mu sync.Mutex
+		var live []*FlowRecord
+		a, err := NewPacketAnalyzer(WithTCPReassemblyWorkers(workers), WithOnProtocolMessage(func(*ProtocolEvent) {}), WithOnFlowRecord(func(r *FlowRecord) { mu.Lock(); live = append(live, r); mu.Unlock() }))
+		require.NoError(t, err)
+		w = &recordWire{t: t, a: a, now: time.Now().Add(-10 * time.Second)}
+		w.closeTCP(c, s)
+		require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(live) == 1 }, 5*time.Second, 50*time.Millisecond, "workers=%d", workers)
+		require.NoError(t, a.Close())
+		mu.Lock()
+		require.Len(t, live, 1)
+		require.Equal(t, [2]any{"fin", [2]uint64{3, 2}}, [2]any{live[0].CloseReason, live[0].Packets})
+		mu.Unlock()
+	}
+
+	// Close delivers lingering records with reason fin.
+	w, records = recordAnalyzer(t, false, WithTCPReassemblyWorkers(2))
+	w.closeTCP(c, s)
+	require.NoError(t, w.a.Close())
+	require.Len(t, *records, 1)
+	require.Equal(t, [2]any{"fin", [2]uint64{3, 2}}, [2]any{(*records)[0].CloseReason, (*records)[0].Packets})
+}
+
+func TestFlowRecordsTCPVLAN(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		var options []CaptureOption
+		if fallback {
+			options = append(options, WithEveryPacket(func(gopacket.Packet) {})) // decodes through gopacket
+		}
+		w, records := recordAnalyzer(t, true, options...)
+		w.vlan = 42
+		w.closeTCP("192.0.2.10", "198.51.100.20")
+		w.udp("192.0.2.10", "198.51.100.20", 53000, 53, []byte("x"))
+		require.NoError(t, w.a.Close())
+		require.Len(t, *records, 2)
+		for _, r := range *records {
+			require.Equal(t, uint16(42), r.VLAN, "fallback=%v %s", fallback, r.Transport)
+		}
+	}
+}
+
+func TestPacketAnalyzerActiveFlows(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	for _, workers := range []int{1, 3} {
+		w, _ := recordAnalyzer(t, true, WithTCPReassemblyWorkers(workers))
+		drain := func() {
+			if workers > 1 {
+				w.a.pool.SynchronizeProtocolContext()
+			}
+		}
+		require.Zero(t, w.a.ActiveFlows())
+		for i := 0; i < 5; i++ {
+			w.tcp(c, s, uint16(30000+i), 443, 1, 0, "S", "")
+		}
+		w.udp(c, s, 53000, 53, []byte("x"))
+		w.icmp(c, s, 8)
+		drain()
+		require.Equal(t, 7, w.a.ActiveFlows())
+		w.closeTCP(c, s)
+		drain()
+		require.Equal(t, 7, w.a.ActiveFlows(), "a FIN-closed flow is no longer active")
+		require.NoError(t, w.a.Close())
+		require.Zero(t, w.a.ActiveFlows())
+	}
+	// Without flow records only TCP is tracked.
+	a, err := NewPacketAnalyzer(WithOnProtocolMessage(func(*ProtocolEvent) {}), WithCaptureReplayClock())
+	require.NoError(t, err)
+	w := &recordWire{t: t, a: a, now: time.Unix(1700000000, 0).UTC()}
+	w.tcp(c, s, 30000, 443, 1, 0, "S", "")
+	w.udp(c, s, 53000, 53, []byte("x"))
+	require.Equal(t, 1, a.ActiveFlows())
+	require.NoError(t, a.Close())
+}
+
+// On live capture the expiry ticker closes quiet datagram flows without
+// further packets, next to TCP, and ages them on the monotonic clock rather
+// than on packet timestamps.
+func TestFlowRecordsLiveDatagramExpiry(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	for _, workers := range []int{1, 3} {
+		var mu sync.Mutex
+		var records []*FlowRecord
+		a, err := NewPacketAnalyzer(
+			WithTCPReassemblyOptions(TCPReassemblyOptions{Workers: workers, IdleTimeout: 400 * time.Millisecond, AllowIncomplete: true}),
+			WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: 300 * time.Millisecond}),
+			WithOnProtocolMessage(func(*ProtocolEvent) {}),
+			WithOnFlowRecord(func(r *FlowRecord) { mu.Lock(); records = append(records, r); mu.Unlock() }))
+		require.NoError(t, err)
+		// Packet timestamps far from the wall clock, stepping by an hour.
+		w := &recordWire{t: t, a: a, now: time.Unix(1700000000, 0).UTC()}
+		w.tcp(c, s, 40000, 443, 1, 0, "S", "")
+		w.udp(c, s, 53000, 53, []byte("x"))
+		udpSeen := w.now.UnixNano()
+		w.now = w.now.Add(time.Hour)
+		w.icmp(c, s, 8)
+		require.Equal(t, 3, a.ActiveFlows(), "a packet clock step closes nothing")
+
+		// A flow leaves ActiveFlows just before its record is delivered.
+		require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(records) == 3 }, 5*time.Second, 20*time.Millisecond, "workers=%d", workers)
+		require.Zero(t, a.ActiveFlows())
+		mu.Lock()
+		got := map[string]*FlowRecord{}
+		for _, r := range records {
+			got[r.Transport] = r
+		}
+		mu.Unlock()
+		for _, transport := range []string{"tcp", "udp", "icmp"} {
+			require.Equal(t, "inactive", got[transport].CloseReason, "workers=%d %s", workers, transport)
+		}
+		require.Equal(t, udpSeen, got["udp"].LastSeenNs, "records keep capture time")
+		require.NoError(t, a.Close())
+		require.Len(t, records, 3)
+	}
+
+	// Replay ages flows on packet timestamps only: no wall-clock expiry.
+	w, records := recordAnalyzer(t, false, WithFlowRecordLimits(FlowRecordLimits{IdleTimeout: time.Millisecond}))
+	w.udp(c, s, 53000, 53, []byte("x"))
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, 1, w.a.ActiveFlows())
+	require.Empty(t, *records)
+	require.NoError(t, w.a.Close())
+	require.Equal(t, "ctx-canceled", (*records)[0].CloseReason)
+}
+
+func TestFlowRecordFinalACKBoundary(t *testing.T) {
+	const c, s = "192.0.2.10", "198.51.100.20"
+	t.Run("ACK after deadline", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.closeTCP(c, s)
+		last := w.now
+		w.now = last.Add(4 * time.Second)
+		w.tcp(c, s, 40000, 80, 102, 502, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, last.UnixNano(), (*records)[0].LastSeenNs)
+		require.Equal(t, [2]uint64{3, 2}, (*records)[0].Packets)
+	})
+	t.Run("duplicate and stale ACKs", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.closeTCP(c, s)
+		// send advances one second. Space these packets 100 ms apart.
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(s, c, 80, 40000, 501, 102, "A", "")
+		require.Empty(t, *records)
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(c, s, 40000, 80, 102, 501, "A", "")
+		require.Empty(t, *records)
+		w.now = w.now.Add(-900 * time.Millisecond)
+		w.tcp(c, s, 40000, 80, 102, 502, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, [2]uint64{5, 3}, (*records)[0].Packets)
+		require.Equal(t, w.now.UnixNano(), (*records)[0].LastSeenNs)
+	})
+	for _, flags := range []string{"A", "AE", "AC", "PA"} {
+		t.Run("ACK flags "+flags, func(t *testing.T) {
+			w, records := recordAnalyzer(t, true)
+			defer w.a.Close()
+			w.closeTCP(c, s)
+			// recordWire.send adds a second. Stay inside the grace period.
+			w.now = w.now.Add(10*time.Millisecond - time.Second)
+			w.tcp(c, s, 40000, 80, 102, 502, flags, "")
+			require.Len(t, *records, 1)
+			require.Equal(t, [2]uint64{4, 2}, (*records)[0].Packets)
+			require.Equal(t, w.now.UnixNano(), (*records)[0].LastSeenNs)
+		})
+	}
+	t.Run("client FIN last", func(t *testing.T) {
+		w, records := recordAnalyzer(t, true)
+		defer w.a.Close()
+		w.tcp(c, s, 40000, 80, 100, 0, "S", "")
+		w.tcp(s, c, 80, 40000, 500, 101, "SA", "")
+		w.tcp(c, s, 40000, 80, 101, 501, "A", "")
+		w.tcp(s, c, 80, 40000, 501, 101, "FA", "")
+		w.tcp(c, s, 40000, 80, 101, 502, "FA", "")
+		require.Empty(t, *records)
+		w.tcp(s, c, 80, 40000, 502, 102, "A", "")
+		require.Len(t, *records, 1)
+		require.Equal(t, [2]uint64{3, 3}, (*records)[0].Packets)
+	})
+}
+
+func TestFlowRecordL2TPVLAN(t *testing.T) {
+	w, records := recordAnalyzer(t, true)
+	feed := func(raw []byte) {
+		w.now = w.now.Add(time.Second)
+		raw = n14AuditVLAN(raw, 42)
+		require.NoError(t, w.a.Feed(raw, gopacket.CaptureInfo{Timestamp: w.now, CaptureLength: len(raw), Length: len(raw)}, layers.LinkTypeEthernet))
+	}
+	for i, control := range l2tp3TestSetup(false, 100, 200, 300, 400, nil, nil, 0) {
+		feed(l2tp3TestCarrier(t, control, false, []int{0, 1, 0, 0, 1, 0}[i], i == 0))
+	}
+	inner := l2tp3TestEthernet(t, nil, layers.IPProtocolTCP, "198.51.100.1", "198.51.100.2", 41000, 1883, true)
+	data := append(l2tp3TestData(false, 400, nil, 0)[:8], n14AuditVLAN(inner, 99)...)
+	feed(l2tp3TestCarrier(t, data, false, 0, false))
+	require.NoError(t, w.a.Close())
+	for _, r := range *records {
+		if r.Transport == "tcp" {
+			require.Equal(t, uint16(42), r.VLAN)
+			return
+		}
+	}
+	t.Fatal("missing pseudowire TCP flow")
 }

@@ -266,6 +266,7 @@ func (d *offlineDecoder) feedWithEvidence(ctx context.Context, raw []byte, ci go
 		}
 		if vlan != "" {
 			evidence.Ref.Domain.Encapsulation += vlan
+			evidence.VLAN = d.vlanIDs[0]
 		}
 		feeding = true
 		d.conf.trafficPool.FeedEvidence(ethernet, network, &d.tcp, evidence, ci.Timestamp)
