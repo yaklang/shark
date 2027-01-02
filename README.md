@@ -181,6 +181,40 @@ without building the whole field tree. For opaque TLS application data it can
 postpone projecting record metadata. Calling `Fields()` leaves the original
 status and statistics unchanged. Always check the returned error.
 
+### Extract transferred files
+
+`pcaputil.WithOnFile` rebuilds files from HTTP/1.x bodies (including HTTPS
+decrypted with `WithTLSSecrets`), SMB2 READ/WRITE, FTP-DATA and TFTP. Each
+`shark.File` carries the protocol, direction, Community ID, filename or URI,
+declared and observed sizes, MD5/SHA1/SHA256 and a sniffed MIME type.
+
+```go
+stats, err := shark.Analyze(ctx, r, nil,
+    pcaputil.WithFileExtraction(pcaputil.FileExtraction{MaxContentBytes: 8 << 20}),
+    pcaputil.WithOnFile(func(f *shark.File) {
+        fmt.Println(f.Protocol, f.Filename, f.Size, f.Complete, f.SHA256)
+    }))
+```
+
+Hashes are computed while bytes arrive and cover the decoded content: chunked
+and gzip/deflate HTTP bodies are decoded unless `RawEncoding` is set. A file
+is never an error. Range responses, gaps, short SMB2 reads, bodies beyond the
+parser message limit, idle SMB2 opens and anything cut off at the end of the
+capture are delivered with `Complete == false` and a reason in `Incomplete`.
+`MaxContentBytes` keeps content in memory; `Writer` streams it elsewhere.
+Without either, only hashes are kept. SMB2 named pipes and encrypted SMB3 are
+skipped, and an SMB2 file needs its CREATE in the capture. SMB2 writes count
+once the server accepts them and wait in memory until then. Filenames come
+from the peers; sanitize them before using one as a path.
+
+FTP and TFTP files are not streamed. They are assembled in memory first, up
+to 16 MiB each, within the parser's `MaxBufferedBytes`, and from no more data
+segments or blocks than its collection limit (4096), so a file sent in small
+packets hits that limit sooner. A transfer which exceeds a limit, has a gap or
+never completes is not reported at all, unlike the other protocols. Use
+`WithProtocolFTPFileAssembly` or `WithProtocolTFTPFileAssembly` for other
+limits; TFTP is otherwise recognized on port 69 only.
+
 
 ## Reassembly and framing
 

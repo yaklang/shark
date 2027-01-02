@@ -77,6 +77,7 @@ type ProtocolEvent struct {
 	ocpp                               bool
 	applicationMessagePacketRefs       []PacketReference
 	applicationObjectDirection         string
+	announcedFileSize                  *int64 // FTP 150 reply or TFTP tsize
 	applicationObjectURI               string
 	applicationObjectAuthority         string
 	applicationObjectMethod            string
@@ -828,6 +829,7 @@ type binParser struct {
 	tlsCerts                                                                   tlsCertificateCache
 	view                                                                       bool
 	flowRecords                                                                *flowRecorder
+	files                                                                      *fileExtractor
 	l2tp3Mu                                                                    sync.Mutex
 	l2tp3                                                                      *l2tp3Store
 	extendedTunnels                                                            bool
@@ -917,7 +919,11 @@ func (c *CaptureConfig) prepareBinParser() error {
 	if c.binParserConfig != nil && c.binParserConfig.ValidateMMSDescriptions && (!c.binParserConfig.DecodeMMSServiceValues || len(c.binParserConfig.MMSISOPorts) == 0) {
 		return fmt.Errorf("MMS description validation requires explicit service/value ports")
 	}
-	needsFullParser := c.binParserConfig != nil && (c.binParserConfig.OnEvent != nil || c.binParserConfig.OnStats != nil || c.protocolParserRequired)
+	files := c.files.active()
+	if files != nil && c.binParserConfig == nil {
+		c.binParserConfig = &BinParserConfig{}
+	}
+	needsFullParser := files != nil || c.binParserConfig != nil && (c.binParserConfig.OnEvent != nil || c.binParserConfig.OnStats != nil || c.protocolParserRequired)
 	if !needsFullParser {
 		if !c.DisableAssembly {
 			// Network validation, tunnel admission and bounded IP reassembly are
@@ -956,6 +962,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 	}
 	if config.ProbeBytes == 0 {
 		config.ProbeBytes = 64
+	}
+	if files != nil {
+		files.prepare(&config, c.datagramDecodeAs[69])
 	}
 	if config.TFTPFilePort != 0 && c.datagramDecodeAs[config.TFTPFilePort] != "" {
 		return fmt.Errorf("TFTP file service conflicts with explicit DecodeAs")
@@ -1014,6 +1023,9 @@ func (c *CaptureConfig) prepareBinParser() error {
 		a.canDecodeAs[k] = v
 	}
 	a.flowRecords = c.flowRecords
+	if files != nil {
+		a.files, files.a = files, a
+	}
 	c.binParser = a
 	c.reassemblyOptions.Stream = true
 	return nil
@@ -1110,6 +1122,9 @@ func (a *binParser) emit(e *BinParserEvent) {
 		a.observeRTSPMedia(e)
 	}
 	NoteDatagramProtocol(a.flowRecords, e)
+	if a.files != nil {
+		a.files.observeAssembled(e)
+	}
 	if a.config.OnEvent == nil && len(a.observers) == 0 {
 		return
 	}
@@ -1314,6 +1329,7 @@ type binFlow struct {
 	httpWSExtensions  []string
 	httpWSProtocols   []string
 	httpMethods       []string
+	httpTargets       []httpTarget // only while files are extracted
 	a                 *binParser
 	transportFlow     *TrafficFlow // serialized native capture context; nil for explicit sessions
 	id                uint64
@@ -1736,6 +1752,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 		if d.stopped {
 			// Emitted events own their header evidence. A stopped direction
 			// must not retain another copy until the TCP flow is evicted.
+			f.finishHTTPFile(d.http, "parsing stopped before the body ended")
 			d.http = nil
 		}
 	}()
@@ -1837,6 +1854,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 				return
 			}
 			if done {
+				f.finishHTTPFile(h, "")
 				f.finishHTTP(dir)
 				d.ts = ts
 				continue
@@ -2340,6 +2358,7 @@ func (f *binFlow) feed(dir int, data []byte, ts time.Time) {
 			}
 			observedWCFPDU = e.ID // A public callback cannot replace context identity.
 		}
+		f.observeFiles(e)
 		a.emit(e)
 		if observedWCFPDU != 0 && f.wcf != nil {
 			f.wcf.lastPDU = observedWCFPDU
@@ -2484,6 +2503,7 @@ func (f *binFlow) close(reason TrafficFlowCloseReason) {
 			continue
 		}
 		if h := d.http; h != nil && h.omitted {
+			f.finishHTTPFile(h, string(reason)+": body boundary was not reached")
 			e := f.event(dir, nil, "incomplete", string(reason)+": omitted HTTP body boundary was not reached")
 			e.TransactionID = h.requestID
 			if h.response && len(f.httpIDs) > 0 {

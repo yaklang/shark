@@ -82,6 +82,7 @@ type CaptureConfig struct {
 	onUDPDatagram               []func(UDPDatagramObservation)
 	flowRecords                 *flowrecord.Recorder
 	flowRecordLimits            FlowRecordLimits
+	files                       *fileExtractor
 	Debug                       bool // output debug info
 	EnableCache                 bool //  cache for handler cache
 	EmptyDeviceStop             bool

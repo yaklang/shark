@@ -1657,6 +1657,7 @@ func (f *binFlow) invalidateSession(dir int) {
 }
 
 func (f *binFlow) closeSession() {
+	f.closeFiles("connection ended before the file did")
 	f.ipfixTCP = nil
 	f.ldp = nil
 	f.bgp = nil

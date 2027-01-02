@@ -266,6 +266,7 @@ func (a *binParser) decodeTFTPDatagram(e *ProtocolEvent, w []byte) bool {
 				e.Session, err = t.consume(dir, w, sessionCollectionLimit(a.budget.MaxCollectionElements), tftpFileEvidence{ID: e.ID, Refs: e.SourceBytes.PacketRefs})
 				if err == nil && e.Session != nil {
 					if _, complete := e.Session["File Bytes"]; complete {
+						e.announcedFileSize = t.size
 						e.applicationObjectDirection = "download"
 						if t.write {
 							e.applicationObjectDirection = "upload"
@@ -281,6 +282,8 @@ func (a *binParser) decodeTFTPDatagram(e *ProtocolEvent, w []byte) bool {
 				}
 				if err != nil && t.file != nil {
 					t.file.abort()
+				}
+				if err != nil && t.file != nil && !t.file.hidden {
 					t.ambiguous = true
 					t.futureAmbiguous = true
 				}
@@ -294,8 +297,10 @@ func (a *binParser) decodeTFTPDatagram(e *ProtocolEvent, w []byte) bool {
 			e.Session["Server Transfer ID"] = t.server
 		}
 	}
-	if el != nil && el.Value.(*binUDPEntry).flow.tftp.file != nil {
-		e.Profile = "tftp-octet-file"
+	if el != nil {
+		if file := el.Value.(*binUDPEntry).flow.tftp.file; file != nil && !file.hidden {
+			e.Profile = "tftp-octet-file"
+		}
 	}
 	a.finishProtocolDatagram(e, w, a.specs["tftp/TFTP"], err)
 	return true

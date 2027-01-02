@@ -91,6 +91,7 @@ func (e tftpFileEvidence) numbers() []uint64 {
 
 type binTFTPFile struct {
 	limit                              int
+	hidden                             bool // see refused
 	data                               []byte
 	blocked                            bool
 	requestID, negotiationID           uint64
@@ -146,7 +147,28 @@ func (a *binParser) newTFTPFile(peer string) *binTFTPFile {
 			return nil
 		}
 	}
-	return &binTFTPFile{limit: a.config.TFTPFileBytesLimit}
+	return &binTFTPFile{limit: a.config.TFTPFileBytesLimit, hidden: a.files != nil && a.files.hideTFTP}
+}
+
+// refused handles a file which cannot be assembled. Assembly the caller asked
+// for reports why; a hidden one only for WithOnFile is dropped, because the
+// transfer itself is fine and its events must not change.
+func (s *binTFTP) refused(err error) error {
+	if err == nil || s.file == nil || !s.file.hidden {
+		return err
+	}
+	s.file.abort()
+	s.file = nil
+	return nil
+}
+
+func tftpAnnouncedSize(options map[string]string) *int64 {
+	n, err := strconv.ParseUint(options["tsize"], 10, 63)
+	if err != nil {
+		return nil
+	}
+	size := int64(n)
+	return &size
 }
 
 func (s *binTFTPFile) append(w []byte, e tftpFileEvidence, max int) error {
