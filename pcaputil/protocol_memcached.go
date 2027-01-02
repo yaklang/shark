@@ -12,10 +12,11 @@ import (
 // octets delimited by declared byte lengths, never by searching their contents.
 // References: upstream memcached doc/protocol.txt and protocols/binary/.
 type memcachedPending struct {
-	command string
-	keys    []string
-	key     []byte
-	opcode  byte
+	command  string
+	keys     []string
+	key      []byte
+	opcode   byte
+	keyBytes int64
 }
 type memcachedOpaquePending struct {
 	opaque  uint32
@@ -34,14 +35,15 @@ func (c *memcachedFrameCursor) reset() {
 }
 
 type binMemcached struct {
-	clientDir     int
-	format        string
-	maxPending    int
-	reserveMemory func(int64) error
-	text          []memcachedPending
-	binary        []memcachedOpaquePending
-	framing       [2]memcachedFrameCursor
-	closed        bool
+	clientDir       int
+	format          string
+	maxPending      int
+	reserveMemory   func(int64) error
+	text            []memcachedPending
+	binary          []memcachedOpaquePending
+	pendingKeyBytes int64
+	framing         [2]memcachedFrameCursor
+	closed          bool
 }
 
 func newBinMemcached(clientDir int, format string, maxPending int, reserveMemory func(int64) error) *binMemcached {
@@ -53,21 +55,11 @@ func (s *binMemcached) sessionBytes() int64 {
 	}
 	// Account retained slice capacity after replies, plus all owned key bytes.
 	// 80 bytes conservatively covers each pending record on supported targets.
-	n := int64(256 + cap(s.text)*80 + cap(s.binary)*80)
-	for _, p := range s.text {
-		n += int64(cap(p.keys) * 16)
-		for _, k := range p.keys {
-			n += int64(len(k))
-		}
-	}
-	for _, p := range s.binary {
-		n += int64(cap(p.request.key))
-	}
-	return n
+	return int64(256+cap(s.text)*80+cap(s.binary)*80) + s.pendingKeyBytes
 }
 func (s *binMemcached) outstanding() int { return len(s.text) + len(s.binary) }
 func (s *binMemcached) close() {
-	s.text, s.binary, s.reserveMemory, s.closed = nil, nil, nil, true
+	s.text, s.binary, s.reserveMemory, s.pendingKeyBytes, s.closed = nil, nil, nil, 0, true
 	s.framing[0].reset()
 	s.framing[1].reset()
 }
@@ -489,7 +481,9 @@ func (s *binMemcached) consumeBinary(dir int, raw []byte) (map[string]any, error
 			copy(grown, s.binary)
 			s.binary = grown
 		}
-		s.binary = append(s.binary, memcachedOpaquePending{opaque: opaque, request: memcachedPending{command: name, key: owned, opcode: op}})
+		keyCost := int64(cap(owned))
+		s.binary = append(s.binary, memcachedOpaquePending{opaque: opaque, request: memcachedPending{command: name, key: owned, opcode: op, keyBytes: keyCost}})
+		s.pendingKeyBytes += keyCost
 		out["Role"], out["Key"] = "request", bytes.Clone(owned)
 		out["VBucket ID"] = uint64(binary.BigEndian.Uint16(raw[6:8]))
 		if op == 1 {
@@ -513,6 +507,7 @@ func (s *binMemcached) consumeBinary(dir int, raw []byte) (map[string]any, error
 		if matched {
 			out["In Reply To"] = req.command
 			out["Key"] = bytes.Clone(req.key)
+			s.pendingKeyBytes -= req.keyBytes
 			copy(s.binary[idx:], s.binary[idx+1:])
 			s.binary[len(s.binary)-1] = memcachedOpaquePending{}
 			s.binary = s.binary[:len(s.binary)-1]
@@ -564,15 +559,18 @@ func (s *binMemcached) consumeText(dir int, raw []byte) (map[string]any, error) 
 				return nil, err
 			}
 			keys := make([]string, len(p.keys))
+			keyCost := int64(cap(keys) * 16)
 			for i, k := range p.keys {
 				keys[i] = strings.Clone(k)
+				keyCost += int64(len(keys[i]))
 			}
 			if len(s.text) == cap(s.text) {
 				grown := make([]memcachedPending, len(s.text), capacity)
 				copy(grown, s.text)
 				s.text = grown
 			}
-			s.text = append(s.text, memcachedPending{command: p.command, keys: keys})
+			s.text = append(s.text, memcachedPending{command: p.command, keys: keys, keyBytes: keyCost})
+			s.pendingKeyBytes += keyCost
 		}
 	} else {
 		out["Role"] = "response"
@@ -631,6 +629,7 @@ func (s *binMemcached) consumeText(dir int, raw []byte) (map[string]any, error) 
 			out["Error Message"] = string(raw[:i])
 		}
 		if matched {
+			s.pendingKeyBytes -= req.keyBytes
 			copy(s.text, s.text[1:])
 			s.text[len(s.text)-1] = memcachedPending{}
 			s.text = s.text[:len(s.text)-1]
