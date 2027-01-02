@@ -19,7 +19,6 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/utils"
 )
 
@@ -35,7 +34,7 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 	packet := gopacket.NewPacket(make([]byte, 60), layers.LayerTypeEthernet, gopacket.Lazy)
 	interrupted := func(n int) (steps []error) {
 		for range n {
-			steps = append(steps, pcap.NextErrorReadError)
+			steps = append(steps, ErrCaptureRead)
 		}
 		return steps
 	}
@@ -46,8 +45,8 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 	}{
 		{"one-error", append([]error{nil}, append(interrupted(1), nil, io.EOF)...)},
 		{"repeated-errors", append([]error{nil}, append(interrupted(10), nil, io.EOF)...)},
-		{"idle-timeouts-between-errors", []error{nil, pcap.NextErrorReadError, pcap.NextErrorTimeoutExpired, pcap.NextErrorReadError, nil, io.EOF}},
-		{"blocked-reads-between-errors", []error{nil, pcap.NextErrorReadError, idle, pcap.NextErrorReadError, idle, pcap.NextErrorReadError, nil, io.EOF}},
+		{"idle-timeouts-between-errors", []error{nil, ErrCaptureRead, ErrCaptureTimeout, ErrCaptureRead, nil, io.EOF}},
+		{"blocked-reads-between-errors", []error{nil, ErrCaptureRead, idle, ErrCaptureRead, idle, ErrCaptureRead, nil, io.EOF}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := tc.steps
@@ -71,9 +70,9 @@ func TestLiveReaderRecoversAfterInterruption(t *testing.T) {
 }
 
 func TestLiveReaderReportsPersistentErrors(t *testing.T) {
-	r := liveTestReader(func() (gopacket.Packet, error) { return nil, pcap.NextErrorReadError })
+	r := liveTestReader(func() (gopacket.Packet, error) { return nil, ErrCaptureRead })
 	start := time.Now()
-	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), pcap.NextErrorReadError)
+	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), ErrCaptureRead)
 	require.GreaterOrEqual(t, time.Since(start), r.limit)
 }
 
@@ -85,10 +84,10 @@ func TestLiveReaderReportsRemovedDevice(t *testing.T) {
 		if reads.Add(1) > 1 {
 			<-release // a removed device reports one error and then stays silent
 		}
-		return nil, pcap.NextErrorReadError
+		return nil, ErrCaptureRead
 	})
 	r.device = func() liveDeviceState { return liveDeviceGone }
-	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), pcap.NextErrorReadError)
+	require.ErrorIs(t, r.run(context.Background(), func(gopacket.Packet) {}), ErrCaptureRead)
 }
 
 func TestLiveReaderCancellation(t *testing.T) {
@@ -116,8 +115,8 @@ func TestLiveCaptureReportsReadErrorAtEndOfInput(t *testing.T) {
 	conf := NewDefaultConfig()
 	conf.trafficPool = newTrafficPool(ctx, conf.tcpPoolOptions())
 	defer conf.trafficPool.Close()
-	err = _open(conf, ctx, WrapPcapHandle(handle))
-	require.ErrorIs(t, err, pcap.NextErrorReadError)
+	err = _open(conf, ctx, handle)
+	require.ErrorIs(t, err, ErrCaptureRead)
 	require.ErrorContains(t, err, "truncated")
 }
 
@@ -129,7 +128,7 @@ func TestLiveReaderStopsWatchingWorkingDevice(t *testing.T) {
 	r := liveTestReader(func() (gopacket.Packet, error) {
 		switch reads.Add(1) {
 		case 1:
-			return nil, pcap.NextErrorReadError
+			return nil, ErrCaptureRead
 		case 2:
 			return packet, nil // may have been captured before the failure
 		}
@@ -155,9 +154,9 @@ func TestLiveWorkerReadErrors(t *testing.T) {
 	udp := &layers.UDP{SrcPort: 40000, DstPort: 514}
 	require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
 	raw := m1Serialize(t, ip, udp, gopacket.Payload("<34>1 2003-10-11T22:14:15.003Z host app - - - ok"))
-	first := fmt.Errorf("first: %w", pcap.NextErrorReadError)
-	second := fmt.Errorf("second: %w", pcap.NextErrorReadError)
-	timeout := error(pcap.NextErrorTimeoutExpired)
+	first := fmt.Errorf("first: %w", ErrCaptureRead)
+	second := fmt.Errorf("second: %w", ErrCaptureRead)
+	timeout := ErrCaptureTimeout
 	up, down, gone := liveDeviceUp, liveDeviceDown, liveDeviceGone
 	for _, tc := range []struct {
 		name    string
@@ -227,6 +226,55 @@ func TestLiveWorkerReadErrors(t *testing.T) {
 	}
 }
 
+type timeoutDriver struct {
+	NativeCaptureDriver
+	timeout time.Duration
+}
+
+func (d *timeoutDriver) OpenLive(_ string, opts NativeLiveOptions) (NativeCaptureHandle, error) {
+	d.timeout = opts.Timeout
+	return nil, io.ErrClosedPipe
+}
+
+// Only a positive timeout lets a silent read return, so that close can finish.
+func TestLiveHandlesUseFiniteReadTimeout(t *testing.T) {
+	interfaces, err := net.Interfaces()
+	require.NoError(t, err)
+	var device CaptureDevice
+	for _, i := range interfaces {
+		if i.Flags&net.FlagLoopback == 0 {
+			continue
+		}
+		addrs, err := i.Addrs()
+		require.NoError(t, err)
+		device = CaptureDevice{Name: i.Name}
+		for _, addr := range addrs {
+			device.Addresses = append(device.Addresses, CaptureDeviceAddress{IP: addr.(*net.IPNet).IP})
+		}
+		break
+	}
+	if len(device.Addresses) == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs a loopback interface with an address")
+	}
+	original, err := nativeCaptureDriver()
+	require.NoError(t, err)
+	devices := cachedFindAllDevs
+	t.Cleanup(func() {
+		cachedFindAllDevs = devices
+		RegisterNativeCaptureDriver(original)
+	})
+	cachedFindAllDevs = func() ([]CaptureDevice, error) { return []CaptureDevice{device}, nil }
+	for _, cached := range []bool{false, true} {
+		driver := &timeoutDriver{NativeCaptureDriver: original}
+		RegisterNativeCaptureDriver(driver)
+		conf := NewDefaultConfig()
+		conf.EnableCache = cached
+		_, _, err := getInterfaceHandlerFromConfig(device.Name, conf)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		require.Positive(t, driver.timeout, "cached=%v", cached)
+	}
+}
+
 // Opt in inside a disposable network namespace, for example:
 // PCAPX_LIVE_TEST_NETNS=1 unshare -Urn go test ./pcaputil -run TestLiveCaptureLink
 func TestLiveCaptureLinkDownAndRemoval(t *testing.T) {
@@ -251,7 +299,7 @@ func testLiveCaptureLinkDownAndRemoval(t *testing.T, exclusive bool, options ...
 		ip("link", "set", name, "up")
 	}
 	devices := cachedFindAllDevs
-	cachedFindAllDevs = utils.CacheFunc(60, pcap.FindAllDevs)
+	cachedFindAllDevs = utils.CacheFunc(60, findNativeDevices)
 	t.Cleanup(func() { cachedFindAllDevs = devices })
 	start := func(devices ...string) (*atomic.Int64, chan error) {
 		packets, done := new(atomic.Int64), make(chan error, 1)
@@ -265,7 +313,7 @@ func testLiveCaptureLinkDownAndRemoval(t *testing.T, exclusive bool, options ...
 		return packets, done
 	}
 	send := func(name string) {
-		h, err := pcap.OpenLive(name, 65535, false, pcap.BlockForever)
+		h, err := OpenIfaceLive(name, WithSnapLen(65535))
 		require.NoError(t, err)
 		defer h.Close()
 		require.NoError(t, h.WritePacketData(make([]byte, 60)))
@@ -292,7 +340,7 @@ func testLiveCaptureLinkDownAndRemoval(t *testing.T, exclusive bool, options ...
 	ip("link", "del", "shark0")
 	select {
 	case err := <-singleDone:
-		require.ErrorIs(t, err, pcap.NextErrorReadError)
+		require.ErrorIs(t, err, ErrCaptureRead)
 		require.ErrorContains(t, err, "shark0")
 	case <-time.After(5 * time.Second):
 		t.Fatal("capture did not report the removed device")
@@ -301,7 +349,7 @@ func testLiveCaptureLinkDownAndRemoval(t *testing.T, exclusive bool, options ...
 		// Losing one device ends a capture that owns its handles.
 		select {
 		case err := <-bothDone:
-			require.ErrorIs(t, err, pcap.NextErrorReadError)
+			require.ErrorIs(t, err, ErrCaptureRead)
 			require.ErrorContains(t, err, "shark0")
 		case <-time.After(5 * time.Second):
 			t.Fatal("capture did not report the removed device")

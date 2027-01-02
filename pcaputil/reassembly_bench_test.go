@@ -28,7 +28,7 @@ func BenchmarkTrafficPool(b *testing.B) {
 			for n := 0; n < b.N; n++ {
 				p := NewTrafficPool(context.Background())
 				var received int
-				p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
+				p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
 				tcp := &layers.TCP{SrcPort: 12345, DstPort: 80, SYN: true, Seq: 0}
 				p.Feed(nil, ip, tcp, ts)
 				tcp.SYN, tcp.ACK, tcp.Seq = false, true, 1
@@ -47,8 +47,8 @@ func BenchmarkTrafficPool(b *testing.B) {
 				if received != packets*len(payload) {
 					b.Fatalf("received %d bytes", received)
 				}
-				p.flowCache.ForEach(func(_ string, f *TrafficFlow) { f.Close() })
-				p.flowCache.Close()
+				p.ForEachFlow(func(_ string, f *TrafficFlow) { f.Close() })
+				p.CloseFlowCache()
 			}
 		})
 	}
@@ -122,7 +122,7 @@ func BenchmarkTrafficPoolManyFlows(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		p := NewTrafficPool(context.Background())
 		var received int
-		p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
+		p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { received += len(f.Payload) })
 		for i := 0; i < flows; i++ {
 			p.Feed(nil, ip, &layers.TCP{SrcPort: layers.TCPPort(10000 + i), DstPort: 80, SYN: true}, ts)
 		}
@@ -136,7 +136,7 @@ func BenchmarkTrafficPoolManyFlows(b *testing.B) {
 		if received != flows*packets*len(payload) {
 			b.Fatalf("received %d bytes", received)
 		}
-		p.flowCache.ForEach(func(_ string, f *TrafficFlow) { f.Close() })
-		p.flowCache.Close()
+		p.ForEachFlow(func(_ string, f *TrafficFlow) { f.Close() })
+		p.CloseFlowCache()
 	}
 }

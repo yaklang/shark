@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/gopacket/gopacket"
-	"github.com/yaklang/pcap"
 )
 
 // liveErrorPolicy decides how long a live capture rides out read errors. Both
@@ -46,7 +45,7 @@ func (f *readFailures) add(p *liveErrorPolicy, err error, now time.Time) bool {
 		f.since = now
 	}
 	f.err, f.last = err, now
-	return !errors.Is(err, pcap.NextErrorReadError) || now.Sub(f.since) >= p.limit
+	return !errors.Is(err, ErrCaptureRead) || now.Sub(f.since) >= p.limit
 }
 
 // deviceWatch checks the device after a read error. libpcap may report a removed
@@ -165,7 +164,7 @@ func (r *livePacketReader) produce(ctx context.Context, packets chan<- livePacke
 			send(livePacket{err: failures.err, final: true})
 			return
 		}
-		if errors.Is(err, pcap.NextErrorTimeoutExpired) {
+		if errors.Is(err, ErrCaptureTimeout) {
 			failures = readFailures{}
 			continue
 		}
@@ -180,7 +179,7 @@ func (r *livePacketReader) produce(ctx context.Context, packets chan<- livePacke
 
 // describeReadError adds the libpcap detail that the read status leaves out.
 func (w *PcapHandleWrapper) describeReadError(err error) error {
-	if !errors.Is(err, pcap.NextErrorReadError) {
+	if !errors.Is(err, ErrCaptureRead) {
 		return err
 	}
 	w.mutex.RLock() // the native error buffer is freed by close
@@ -189,9 +188,9 @@ func (w *PcapHandleWrapper) describeReadError(err error) error {
 		return err
 	}
 	if w.device == "" {
-		return fmt.Errorf("%w: %v", err, w.Error())
+		return fmt.Errorf("%w: %v", err, nativeHandleError(w.handle))
 	}
-	return fmt.Errorf("read device %s: %w: %v", w.device, err, w.Error())
+	return fmt.Errorf("read device %s: %w: %v", w.device, err, nativeHandleError(w.handle))
 }
 
 // deviceState matches by index: a renamed device still captures, while a

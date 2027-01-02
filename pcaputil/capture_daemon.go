@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"github.com/gopacket/gopacket"
-	"github.com/yaklang/shark/internal/log"
-	"github.com/yaklang/shark/internal/utils"
-	"github.com/yaklang/shark/internal/omap"
 	"github.com/yaklang/shark/internal/codec"
-	"github.com/yaklang/pcap"
+	"github.com/yaklang/shark/internal/log"
+	"github.com/yaklang/shark/internal/omap"
+	"github.com/yaklang/shark/internal/utils"
 	"net"
 	"sync"
 	"time"
@@ -97,7 +96,7 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 	// BlockForever uses for buffering.
 	defLiveOpts = append(defLiveOpts, func(o *OpenIfaceLiveOptions) {
 		if o.Timeout <= 0 {
-			o.Timeout = -pcap.BlockForever
+			o.Timeout = -NativeBlockForever
 		}
 	})
 	if conf.mock == nil {
@@ -142,8 +141,8 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 			if err != nil {
 				return "", nil, err
 			}
-
-			handler = WrapPcapHandle(pcapHandler, loop)
+			pcapHandler.isLoopback = loop
+			handler = pcapHandler
 			operation = handler
 		}
 		if bpf != "" {
@@ -256,7 +255,8 @@ func getInterfaceHandlerFromConfig(ifaceName string, conf *CaptureConfig) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	handler := WrapPcapHandle(pcapHandler, loop)
+	pcapHandler.isLoopback = loop
+	handler := pcapHandler
 	handler.device, handler.ifIndex = dev, ifIndex
 	err = handler.SetBPFFilter(bpf)
 	if err != nil {

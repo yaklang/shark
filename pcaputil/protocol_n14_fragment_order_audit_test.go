@@ -313,6 +313,6 @@ func TestN14FragmentByteBudgetReleaseAndExactTailRetry(t *testing.T) {
 	require.False(t, consumed)
 	require.NotNil(t, q)
 	require.Len(t, events, 1)
-	require.Equal(t, []PacketReference{{Number: 1}, {Number: 3}}, packetEvidence(q).refs)
+	require.Equal(t, []PacketReference{{Number: 1}, {Number: 3}}, packetEvidence(q).Refs)
 	require.Zero(t, a.buffered.Load())
 }

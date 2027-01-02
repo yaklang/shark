@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gopacket/gopacket"
-	"github.com/yaklang/pcap"
 	"github.com/yaklang/shark/internal/log"
 	"github.com/yaklang/shark/internal/omap"
 	"github.com/yaklang/shark/internal/utils"
@@ -48,7 +47,7 @@ func _open(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper)
 			if err != nil {
 				return err
 			}
-			conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
+			conf.trafficPool.ObserveCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
 			if conf.recorder != nil {
 				if err := conf.recorder.write(packet.Data(), packet.Metadata().CaptureInfo, handler.LinkType()); err != nil {
 					return err
@@ -59,7 +58,7 @@ func _open(conf *CaptureConfig, ctx context.Context, handler *PcapHandleWrapper)
 		return nil
 	}
 	return newLivePacketReader(packetSource, handler).run(innerCtx, func(packet gopacket.Packet) {
-		conf.trafficPool.observeCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
+		conf.trafficPool.ObserveCaptureInfo(len(packet.Data()), packet.Metadata().CaptureInfo)
 		conf.packetHandlerWithLink(innerCtx, packet, handler.LinkType())
 	})
 }
@@ -124,15 +123,14 @@ func Start(opt ...CaptureOption) (resultErr error) {
 		pcapHandler, err := OpenFile(conf.Filename)
 		if err != nil {
 			return err
-		} else {
-			if conf.BPFFilter != "" {
-				if err := pcapHandler.SetBPFFilter(conf.BPFFilter); err != nil {
-					pcapHandler.Close()
-					return err
-				}
-			}
-			handlers.Set(conf.Filename, WrapPcapHandle(pcapHandler))
 		}
+		if conf.BPFFilter != "" {
+			if err := pcapHandler.SetBPFFilter(conf.BPFFilter); err != nil {
+				pcapHandler.close()
+				return err
+			}
+		}
+		handlers.Set(conf.Filename, pcapHandler)
 	} else if len(conf.DeviceAdapter) > 0 {
 		for _, adapter := range conf.DeviceAdapter {
 			pcapIface, err := IfaceNameToPcapIfaceName(adapter.DeviceName)
@@ -181,7 +179,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 			return utils.Errorf("no device found")
 		}
 
-		ifs, err := pcap.FindAllDevs()
+		ifs, err := findNativeDevices()
 		if err != nil {
 			return utils.Errorf("(pcap) find all devs failed: %s", err)
 		}
@@ -218,7 +216,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 	}
 	ctx, cancel := context.WithCancel(conf.Context)
 	conf.trafficPool = newTrafficPool(ctx, conf.tcpPoolOptions())
-	conf.trafficPool.captureAccountingAvailable = !conf.EnableCache
+	conf.trafficPool.SetCaptureAccountingAvailable(!conf.EnableCache)
 	defer func() {
 		conf.trafficPool.Close()
 		cancel()
@@ -231,11 +229,11 @@ func Start(opt ...CaptureOption) (resultErr error) {
 		resultErr = errors.Join(resultErr, conf.finishBinParser())
 	}()
 
-	conf.trafficPool.bindCapture(conf)
+	bindCapture(conf.trafficPool, conf)
 	for _, p := range conf.onPoolCreated {
 		p(conf.trafficPool)
 	}
-	conf.trafficPool.startWorkers()
+	conf.trafficPool.StartWorkers()
 
 	if conf.EnableCache {
 		// keep cache
@@ -283,7 +281,7 @@ func Start(opt ...CaptureOption) (resultErr error) {
 			}
 			defer func() {
 				if conf.Filename == "" && conf.requiresExclusiveHandle() {
-					conf.trafficPool.deviceStats(handler)
+					recordDeviceStats(conf.trafficPool, handler)
 				}
 				handler.close()
 			}()

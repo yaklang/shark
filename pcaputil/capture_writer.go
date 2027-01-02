@@ -2,36 +2,10 @@ package pcaputil
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"sync"
-
-	"github.com/gopacket/gopacket"
-	"github.com/gopacket/gopacket/layers"
-	"github.com/gopacket/gopacket/pcapgo"
 )
-
-func (p *TrafficPool) observeCapture(size int) {
-	p.capturedPackets.Add(1)
-	p.capturedBytes.Add(uint64(size))
-}
-
-// Capture loss is a reader fact, independent of TCP, worker count or observers.
-// Account for it once at ingress, before packet normalization or dispatch.
-func (p *TrafficPool) observeCaptureInfo(size int, ci gopacket.CaptureInfo) {
-	p.observeCapture(size)
-	if ci.CaptureLength >= ci.Length {
-		return
-	}
-	if p.parallel != nil {
-		p.parallel.checkTruncation(ci)
-	} else {
-		p.singleDiagnostics.truncated.Add(1)
-		p.reassemblyFailure(fmt.Sprintf("capture contains truncated packets (captured %d of %d bytes)", ci.CaptureLength, ci.Length))
-	}
-}
 
 func (c *CaptureConfig) requiresExclusiveHandle() bool {
 	return c.reassemblyOptions.Workers > 1 || c.binParser != nil || c.recorder != nil || c.captureBuffer > 0
@@ -114,46 +88,4 @@ func (c *CaptureConfig) openCaptureOutput() (func() error, error) {
 	buffer := bufio.NewWriterSize(f, 256<<10)
 	c.recorder = &captureWriter{output: buffer}
 	return func() error { return flushCaptureOutput(buffer, f) }, nil
-}
-
-type captureWriter struct {
-	mu     sync.Mutex
-	output io.Writer
-	writer *pcapgo.Writer
-	link   layers.LinkType
-	err    error
-}
-
-func (r *captureWriter) initLocked(link layers.LinkType) error {
-	if r.err != nil {
-		return r.err
-	}
-	if r.writer == nil {
-		r.writer, r.link = pcapgo.NewWriterNanos(r.output), link
-		r.err = r.writer.WriteFileHeader(16<<20, link)
-	} else if link != r.link {
-		r.err = fmt.Errorf("capture writer: link type changed from %v to %v; record interfaces separately", r.link, link)
-	}
-	return r.err
-}
-
-func (r *captureWriter) init(link layers.LinkType) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.initLocked(link)
-}
-
-func (r *captureWriter) write(raw []byte, ci gopacket.CaptureInfo, link layers.LinkType) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.initLocked(link); err != nil {
-		return err
-	}
-	r.err = r.writer.WritePacket(ci, raw)
-	return r.err
-}
-
-// Always close the owned file, including after a buffered write failure.
-func flushCaptureOutput(buffer *bufio.Writer, file io.Closer) error {
-	return errors.Join(buffer.Flush(), file.Close())
 }

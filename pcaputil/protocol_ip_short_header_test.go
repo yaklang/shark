@@ -149,7 +149,7 @@ func TestIncompleteIPHeaderCannotExpirePendingFragments(t *testing.T) {
 			out, consumed = a.networkPacket(fragmentClockPacket(original[1], domain, 3, time.Unix(101, 0), false))
 			require.False(t, consumed)
 			require.NotNil(t, out)
-			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(out).refs)
+			require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(out).Refs)
 		})
 	}
 }
@@ -237,6 +237,6 @@ func FuzzIncompleteIPHeaderCannotMutateFragmentState(f *testing.F) {
 		out, consumed = a.networkPacket(fragmentClockPacket(original[1], domain, 3, time.Unix(101, 0), false))
 		require.False(t, consumed)
 		require.NotNil(t, out)
-		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(out).refs)
+		require.ElementsMatch(t, []PacketReference{{Number: 1, Domain: domain}, {Number: 3, Domain: domain}}, packetEvidence(out).Refs)
 	})
 }

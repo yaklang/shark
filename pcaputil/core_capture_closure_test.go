@@ -57,7 +57,7 @@ func TestCoreCaptureOffloadAndHalfCloseSealed(t *testing.T) {
 				input := bytes.Clone(wire)
 				var assembly TCPReassemblyStats
 				pools := map[*TrafficPool]bool{}
-				opts := []CaptureOption{WithProtocolDeferred(deferred), WithOnTCPReassemblyStats(func(s TCPReassemblyStats) { assembly = s }), WithOnTrafficFlowCreated(func(f *TrafficFlow) { pools[f.pool] = true })}
+				opts := []CaptureOption{WithProtocolDeferred(deferred), WithOnTCPReassemblyStats(func(s TCPReassemblyStats) { assembly = s }), WithOnTrafficFlowCreated(func(f *TrafficFlow) { pools[f.Pool()] = true })}
 				if observe {
 					opts = append(opts, WithEveryPacket(func(gopacket.Packet) {}))
 				}

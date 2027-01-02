@@ -15,8 +15,8 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/stretchr/testify/require"
-	"github.com/yaklang/shark/pcaputil"
 	"github.com/yaklang/shark/internal/trafficfixture"
+	"github.com/yaklang/shark/pcaputil"
 )
 
 const top30Sessions = "../pcaputil/testdata/protocol-sessions/"

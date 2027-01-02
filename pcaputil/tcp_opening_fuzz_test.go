@@ -46,7 +46,7 @@ func FuzzTCPOpeningObservationSourceIsolation(f *testing.F) {
 		observed := map[uint64]uint64{}
 		pools := map[*TrafficPool]bool{}
 		err := ReplayPcap(bytes.NewReader(binTestPcap(t, steps, 135, ipv6, true)), WithTCPReassemblyStream(64),
-			WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); ids = append(ids, f.Index); pools[f.pool] = true }),
+			WithOnTrafficFlowCreated(func(f *TrafficFlow) { mu.Lock(); defer mu.Unlock(); ids = append(ids, f.Index); pools[f.Pool()] = true }),
 			WithOnTrafficFlowPacket(func(f *TrafficFlow, _ *TrafficConnection, refs []PacketReference, _ time.Time) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -75,23 +75,23 @@ func TestTCPOpeningMetadataSharesDirectionBudgetWithQueuedBytes(t *testing.T) {
 	defer p.Close()
 	var old *TrafficFlow
 	var body string
-	p.onFlowCreated = func(f *TrafficFlow) {
+	p.SetOnFlowCreated(func(f *TrafficFlow) {
 		if old == nil {
 			old = f
 		}
-	}
-	p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { body += string(f.Payload) })
+	})
+	p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { body += string(f.Payload) })
 	openingBudgetFeed(p, false, 99, 0, true, false, false, "", 1)
 	openingBudgetFeed(p, true, 499, 100, true, true, false, "", 2)
 	openingBudgetFeed(p, false, 110, 500, false, false, false, "later", 3)
 	openingBudgetFeed(p, false, 999, 0, true, false, false, "", 4)
-	require.Equal(t, 2, p.pendingSegments)
+	require.Equal(t, 2, p.PendingSegments())
 	openingBudgetFeed(p, false, 999, 0, true, false, false, "", 5)
-	require.Equal(t, 1, p.pendingSegments)
+	require.Equal(t, 1, p.PendingSegments())
 	require.False(t, old.IsClosed())
-	require.False(t, old.reassemblyIncomplete)
+	require.False(t, old.ReassemblyIncomplete())
 	openingBudgetFeed(p, false, 100, 500, false, false, false, "0123456789", 6)
 	require.Equal(t, "0123456789later", body)
-	require.Zero(t, p.pendingSegments)
-	require.Zero(t, p.pendingBytes)
+	require.Zero(t, p.PendingSegments())
+	require.Zero(t, p.PendingBytes())
 }

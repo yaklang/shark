@@ -110,8 +110,8 @@ func TestTCPUnconfirmedOpeningCannotEvictEstablishedFlow(t *testing.T) {
 				defer p.Close()
 				var ids []uint64
 				var data []string
-				p.onFlowCreated = func(f *TrafficFlow) { ids = append(ids, f.Index) }
-				p.onFlowFrameDataFrameArrived = append(p.onFlowFrameDataFrameArrived, func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { data = append(data, string(f.Payload)) })
+				p.SetOnFlowCreated(func(f *TrafficFlow) { ids = append(ids, f.Index) })
+				p.AddFrameArrivedHandler(func(_ *TrafficFlow, _ *TrafficConnection, f *TrafficFrame) { data = append(data, string(f.Payload)) })
 				feed := func(reverse bool, seq, ack uint32, syn, synack bool, payload string) {
 					src, dst, sport, dport := net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2"), layers.TCPPort(12345), layers.TCPPort(135)
 					if reverse {

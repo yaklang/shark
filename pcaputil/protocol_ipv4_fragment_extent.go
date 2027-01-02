@@ -21,8 +21,8 @@ func (a *binParser) refuseIPv4FragmentExtent(p gopacket.Packet, evidence capture
 		if len(h) < 20 || h[0]>>4 != 4 || int(h[0]&15)*4 != len(h) || binary.BigEndian.Uint16(h[2:4]) != 0 {
 			continue
 		}
-		names := make([]string, 0, len(evidence.networkPrefix)+8)
-		for _, kind := range evidence.networkPrefix {
+		names := make([]string, 0, len(evidence.NetworkPrefix)+8)
+		for _, kind := range evidence.NetworkPrefix {
 			names = append(names, kind.String())
 		}
 		for _, prefix := range p.Layers() {
@@ -47,7 +47,7 @@ func (a *binParser) refuseIPv4FragmentExtent(p gopacket.Packet, evidence capture
 		const reason = "IPv4 fragment Total Length is zero; datagram extent unavailable; reassembly not admitted"
 		a.emit(&ProtocolEvent{Timestamp: ci.Timestamp, Transport: "network", Protocol: "ip", Profile: "ipv4-fragment-extent-refusal", Domain: evidence.Ref.Domain,
 			Status: "malformed", Completeness: "headers", ExpertCode: "IPv4FragmentExtentUnavailable", Error: reason, Summary: reason,
-			Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.carrierLayers...)})
+			Session: cloneSession(fields), semanticSession: cloneSession(fields), SourceBytes: networkObservationSource(evidence), CarrierLayers: append([]string(nil), evidence.CarrierLayers...)})
 		return true
 	}
 	return false
