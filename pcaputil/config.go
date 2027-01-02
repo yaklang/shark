@@ -499,10 +499,9 @@ func WithHTTPFlow(h func(flow *TrafficFlow, req *http.Request, rsp *http.Respons
 					go func() {
 						defer flow.HTTPWGDone()
 						defer func() {
-							if flow.Pool().HasWorkers() {
-								if err := recover(); err != nil {
-									flow.Pool().NotePanic(err)
-								}
+							if err := recover(); err != nil {
+								log.Errorf("http flow panic with: %v", err)
+								flow.Pool().NotePanic(err)
 							}
 						}()
 						reader := bufio.NewReader(requestConn.Stream())

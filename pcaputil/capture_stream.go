@@ -36,6 +36,9 @@ func NewPacketAnalyzer(options ...CaptureOption) (*PacketAnalyzer, error) {
 	if err := c.prepareBinParser(); err != nil {
 		return nil, err
 	}
+	if c.reassemblyOptions.Stream && c.requiresFullStream {
+		return nil, fmt.Errorf("TCP streaming cannot be combined with built-in HTTP/TLS parsers")
+	}
 	// Stream/session observers use the lightweight transport normalizer, while
 	// protocol subscribers use the full BIN parser.
 	if c.binParser == nil && c.transportNormalizer == nil {
